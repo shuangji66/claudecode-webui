@@ -1172,6 +1172,16 @@ export interface ClaudeJob {
 /** claude 平台包的下载源标识（与后端 claudebin.Sources 一致）。 */
 export type ClaudeSource = "npmmirror" | "tencent" | "huawei" | "official";
 
+/** 一轮版本维护的账：界面靠它解释「刚才那轮做了什么」。 */
+export interface ClaudeMaintenance {
+  at: string;
+  switch_to?: string;
+  delete?: string[];
+  skip_in_use?: string[];
+  failed?: { version: string; error: string }[];
+  reason?: string;
+}
+
 /** 「设置 → 部署」的状态快照。 */
 export interface ClaudeStatus {
   /** 本机对应的 npm 平台包后缀，例如 linux-x64、linux-arm64-musl。 */
@@ -1185,6 +1195,21 @@ export interface ClaudeStatus {
   latest: string;
   update_available: boolean;
   job: ClaudeJob | null;
+
+  /** 收藏的版本：不参与自动清理；若是生效版本，自动切换也不换走它。 */
+  favorites: string[];
+  /** 收藏了但目录已经不在的版本号（界面显示「收藏已失效」并允许一键清除）。 */
+  dangling_favorites?: string[];
+  /** 上一次生效版本（回滚靶子）；空表示没有。 */
+  previous_active?: string;
+  /** 无回合在跑时是否自动切到已安装的最新版。 */
+  auto_switch: boolean;
+  /** 一共保留几个版本目录（含当前生效），2–10。 */
+  keep_versions: number;
+  /** 发现新版本是否自动下载安装（默认关闭）。 */
+  auto_install: boolean;
+  /** 最近一轮维护的账。 */
+  maintenance?: ClaudeMaintenance;
 }
 
 /** /api/claude/check 的返回。 */

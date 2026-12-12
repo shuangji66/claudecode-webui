@@ -408,6 +408,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/claude/version", s.authed(s.handleClaudeDelete))
 	s.mux.HandleFunc("POST /api/claude/active", s.authed(s.handleClaudeActive))
 	s.mux.HandleFunc("POST /api/claude/source", s.authed(s.handleClaudeSource))
+	// 版本维护：收藏 / 自动切换与保留数 / 立即维护 / 回滚到上一个生效版本。
+	s.mux.HandleFunc("POST /api/claude/favorite", s.authed(s.handleClaudeFavorite))
+	s.mux.HandleFunc("POST /api/claude/maintenance/config", s.authed(s.handleClaudeMaintenanceConfig))
+	s.mux.HandleFunc("POST /api/claude/maintenance/now", s.authed(s.handleClaudeMaintenanceNow))
+	s.mux.HandleFunc("POST /api/claude/rollback", s.authed(s.handleClaudeRollback))
 	s.mux.HandleFunc("GET /ws", s.handleWS)
 	s.mux.HandleFunc("GET /ws/terminal", s.handleTerminalWS)
 	// 内置终端的占用情况：前端建连前先查，满了就给出可读提示（WS 握手失败的

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -23,6 +24,57 @@ type updateChecker interface {
 // updateNotifier 是推送出口（网关的系统通道广播）。
 type updateNotifier interface {
 	BroadcastClaudeUpdate()
+}
+
+// maintainer 是「一轮版本维护」的入口（切到已装最新 + 清理旧版）。
+type maintainer interface {
+	// 参数 force 表示「人工触发的这一轮」：无事可做时不落账，但强制时
+	// 也要落一条说明「为什么没动」。
+	HandleClaudeMaintenance(force bool) error
+}
+
+// installer 是自动安装的入口：只负责「把已知道的最新版装上」，不参与切换决策。
+type installer interface {
+	StartInstall(version, source string) error
+}
+
+// autoInstallGate 回答「现在要不要自动装最新版」。
+//
+// 拆成函数而不是直接读 Manager，是为了让测试能精确地控制「开关 + 有没有可装版本」，
+// 不用去拼一个真实 registry。
+type autoInstallGate func() (version string, want bool)
+
+// startClaudeMaintenanceWatch 周期性跑版本维护与自动安装。
+//
+// 与「检查更新」分开一个 ticker、但同一条链路：更新检查负责「registry 有没有新版」，
+// 这里负责「已装的要不要切 / 旧的要不要清 / 开了自动安装就把新版装上」。
+// 两个 ticker 都是 1 小时，维护这一路启动后先等一个周期再动手——
+// 启动瞬间去删目录、切版本，会让「刚重启完」的用户看到一个自己没要求的变动。
+func startClaudeMaintenanceWatch(ctx context.Context, m maintainer, gate autoInstallGate, inst installer, interval time.Duration, logger *log.Logger) {
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if inst != nil && gate != nil {
+					if version, want := gate(); want && version != "" {
+						if err := inst.StartInstall(version, ""); err != nil && !errors.Is(err, claudebin.ErrInstalled) {
+							logger.Printf("自动安装 claude %s 失败: %v", version, err)
+						}
+					}
+				}
+				if m == nil {
+					continue
+				}
+				if err := m.HandleClaudeMaintenance(false); err != nil {
+					logger.Printf("版本维护失败: %v", err)
+				}
+			}
+		}
+	}()
 }
 
 // startClaudeUpdateWatch 启动后台检查：启动即查一次，之后每 interval 一次。

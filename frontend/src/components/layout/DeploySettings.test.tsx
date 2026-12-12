@@ -16,6 +16,10 @@ const clearClaudeJob = vi.fn();
 const deleteClaudeVersion = vi.fn();
 const setClaudeActive = vi.fn();
 const setClaudeSource = vi.fn();
+const setClaudeFavorite = vi.fn();
+const saveClaudeMaintenance = vi.fn();
+const runClaudeMaintenance = vi.fn();
+const rollbackClaude = vi.fn();
 
 const STATUS: ClaudeStatus = {
   platform: "linux-x64",
@@ -29,6 +33,10 @@ const STATUS: ClaudeStatus = {
   latest: "2.1.325",
   update_available: false,
   job: null,
+  favorites: [],
+  auto_switch: true,
+  keep_versions: 3,
+  auto_install: false,
 };
 
 beforeEach(() => {
@@ -40,6 +48,10 @@ beforeEach(() => {
   deleteClaudeVersion.mockReset().mockResolvedValue(true);
   setClaudeActive.mockReset().mockResolvedValue(true);
   setClaudeSource.mockReset().mockResolvedValue(true);
+  setClaudeFavorite.mockReset().mockResolvedValue(true);
+  saveClaudeMaintenance.mockReset().mockResolvedValue(true);
+  runClaudeMaintenance.mockReset().mockResolvedValue(true);
+  rollbackClaude.mockReset().mockResolvedValue(true);
   useAppStore.setState({
     claude: STATUS,
     claudeError: null,
@@ -51,6 +63,10 @@ beforeEach(() => {
     deleteClaudeVersion,
     setClaudeActive,
     setClaudeSource,
+    setClaudeFavorite,
+    saveClaudeMaintenance,
+    runClaudeMaintenance,
+    rollbackClaude,
   });
 });
 
@@ -225,13 +241,16 @@ describe("DeploySettings", () => {
     expect(within(controls as HTMLElement).getByText("已安装")).toBeTruthy();
   });
 
-  // 生效版本那一行没有任何操作控件：它不能删、也不需要「切换」到自己。
-  it("生效版本行没有按钮", () => {
+  // 生效版本那一行没有「切换 / 删除」，但**有收藏**：收藏生效版本等于「钉住它」，
+  // 自动切换不会把它换走——这是唯一对生效版本有意义的操作。
+  it("生效版本行只有收藏、没有切换与删除", () => {
     render(<DeploySettings />);
     const row = screen.getByText("2.1.311").closest("li")!;
     expect(within(row).getByRole("button", { name: "切换到此版本" })).toBeTruthy();
     const activeRow = screen.getByText("使用中").closest("li")!;
-    expect(within(activeRow).queryByRole("button")).toBeNull();
+    expect(within(activeRow).queryByRole("button", { name: "切换到此版本" })).toBeNull();
+    expect(within(activeRow).queryByRole("button", { name: /删除版本/ })).toBeNull();
+    expect(within(activeRow).getByRole("button", { name: /收藏/ })).toBeTruthy();
   });
 });
 
@@ -252,5 +271,71 @@ describe("ClaudeInstallPrompt", () => {
     fireEvent.click(screen.getByRole("button", { name: "稍后" }));
     expect(onClose).toHaveBeenCalled();
     expect(onGoDeploy).not.toHaveBeenCalled();
+  });
+});
+
+// ── 版本维护：收藏 / 自动切换 / 保留数 / 回滚 / 上一轮账 ──
+
+describe("版本维护", () => {
+  it("星标点一下收藏、再点一下取消", async () => {
+    useAppStore.setState({ claude: { ...STATUS, favorites: ["2.1.311"] } });
+    render(<DeploySettings />);
+    const row = screen.getByText("2.1.311").closest("li")!;
+    // 已收藏：徽章在，按钮语义是「取消收藏」。
+    expect(within(row).getByText("收藏")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "取消收藏 2.1.311" }));
+    await waitFor(() => expect(setClaudeFavorite).toHaveBeenCalledWith("2.1.311", false));
+  });
+
+  it("自动切换与自动安装是两个独立开关", async () => {
+    render(<DeploySettings />);
+    fireEvent.click(screen.getByRole("button", { name: "自动切换" }));
+    fireEvent.click(await screen.findByRole("option", { name: "关闭" }));
+    await waitFor(() => expect(saveClaudeMaintenance).toHaveBeenCalledWith({ auto_switch: false }));
+  });
+
+  it("保留数用步进器，改完立刻保存", async () => {
+    render(<DeploySettings />);
+    fireEvent.click(screen.getByRole("button", { name: "增加保留版本数" }));
+    await waitFor(() => expect(saveClaudeMaintenance).toHaveBeenCalledWith({ keep_versions: 4 }));
+  });
+
+  it("有回滚点且该版本还在时才给回滚按钮", () => {
+    useAppStore.setState({ claude: { ...STATUS, previous_active: "2.1.311" } });
+    const { unmount } = render(<DeploySettings />);
+    fireEvent.click(screen.getByRole("button", { name: "回滚到 2.1.311" }));
+    unmount();
+
+    // 靶子不在本机时不出现按钮：点了只会报错。
+    useAppStore.setState({ claude: { ...STATUS, previous_active: "9.9.9" } });
+    render(<DeploySettings />);
+    expect(screen.queryByRole("button", { name: /回滚到/ })).toBeNull();
+  });
+
+  it("上一轮的账要显示清理了谁、跳过了谁", () => {
+    useAppStore.setState({
+      claude: {
+        ...STATUS,
+        maintenance: {
+          at: "2026-12-12T21:00:00Z",
+          switch_to: "2.1.325",
+          delete: ["2.1.311"],
+          skip_in_use: ["2.1.300"],
+          reason: "清理 2.1.311",
+        },
+      },
+    });
+    render(<DeploySettings />);
+    expect(screen.getByText(/已清理：2\.1\.311/)).toBeTruthy();
+    expect(screen.getByText(/本轮跳过（仍在使用）：2\.1\.300/)).toBeTruthy();
+    expect(screen.getByText(/上一轮：清理 2\.1\.311/)).toBeTruthy();
+  });
+
+  it("悬空收藏显示「收藏已失效」并给清除", async () => {
+    useAppStore.setState({ claude: { ...STATUS, dangling_favorites: ["2.1.300"] } });
+    render(<DeploySettings />);
+    expect(screen.getByText(/收藏已失效/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
+    await waitFor(() => expect(setClaudeFavorite).toHaveBeenCalledWith("2.1.300", false));
   });
 });

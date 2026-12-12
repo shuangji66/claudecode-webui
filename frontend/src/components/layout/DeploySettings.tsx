@@ -27,10 +27,11 @@ import {
   IconClose,
   IconDownload,
   IconRefresh,
+  IconStar,
   IconTrash,
 } from "../common/Icons";
 import type { ClaudeJobPhase, ClaudeVersion } from "../../transport/types";
-import { Section, SettingRow, SettingRows, SettingsPage } from "./settings/Section";
+import { Section, SettingRow, SettingRows, SettingsPage, Stepper } from "./settings/Section";
 import { SOURCES } from "./settings/sources";
 
 /** 阶段 → 文案。phase 是后端定义的字符串，映射不到时原样显示。 */
@@ -95,6 +96,10 @@ export function DeploySettings() {
   const deleteClaudeVersion = useAppStore((s) => s.deleteClaudeVersion);
   const setClaudeActive = useAppStore((s) => s.setClaudeActive);
   const setClaudeSource = useAppStore((s) => s.setClaudeSource);
+  const setClaudeFavorite = useAppStore((s) => s.setClaudeFavorite);
+  const saveClaudeMaintenance = useAppStore((s) => s.saveClaudeMaintenance);
+  const runClaudeMaintenance = useAppStore((s) => s.runClaudeMaintenance);
+  const rollbackClaude = useAppStore((s) => s.rollbackClaude);
   // 命令沙箱依赖（bubblewrap）：沙箱是「工作区内命令免审批」的前提，
   // 但它要一个额外的可执行文件，所以装在这里、开关在「设置 → CLI」。
   const sandbox = useAppStore((s) => s.sandbox);
@@ -127,6 +132,15 @@ export function DeploySettings() {
   const job = claude?.job ?? null;
   const busy = installing || (job !== null && (job.phase === "downloading" || job.phase === "extracting" || job.phase === "verifying"));
   const outdated = Boolean(claude?.update_available && latest && active);
+  const favorites = claude?.favorites ?? [];
+  const danglingFavorites = claude?.dangling_favorites ?? [];
+  const previousActive = claude?.previous_active ?? "";
+  const autoSwitch = claude?.auto_switch ?? true;
+  const autoInstall = claude?.auto_install ?? false;
+  const keepVersions = claude?.keep_versions ?? 3;
+  const maintenance = claude?.maintenance;
+  // 回滚只在「靶子还在本机」时给按钮：靶子已被删时那颗按钮点了只会报错。
+  const canRollback = Boolean(previousActive) && installed.some((v) => v.version === previousActive);
 
   const check = async () => {
     setChecking(true);
@@ -264,6 +278,12 @@ export function DeploySettings() {
                     ) : (
                       v.version === latest && <StatusPill tone="muted">{t("最新", "Latest")}</StatusPill>
                     )}
+                    {favorites.includes(v.version) && (
+                      <StatusPill tone="muted">{t("收藏", "Favorite")}</StatusPill>
+                    )}
+                    {previousActive === v.version && (
+                      <StatusPill tone="muted">{t("回滚点", "Rollback point")}</StatusPill>
+                    )}
                     {(v.in_use ?? 0) > 0 && (
                       <StatusPill tone="muted">{t(`${v.in_use} 个对话使用中`, `${v.in_use} in use`)}</StatusPill>
                     )}
@@ -271,6 +291,27 @@ export function DeploySettings() {
                     {/* 生效版本那一行**没有按钮**：以前这里摆一颗禁用的「当前」，
                         它在视觉上就是一颗灰掉的按钮，读起来像「点了没反应」而不是
                         「不需要操作」。这一行的状态已经由「使用中」那枚徽章说清楚了。 */}
+                    <button
+                      type="button"
+                      onClick={() => void setClaudeFavorite(v.version, !favorites.includes(v.version))}
+                      disabled={busy}
+                      className={`rounded-md p-1.5 transition disabled:opacity-30 ${
+                        favorites.includes(v.version)
+                          ? "text-warn hover:bg-warn/10"
+                          : "text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/10"
+                      }`}
+                      aria-label={
+                        favorites.includes(v.version)
+                          ? t(`取消收藏 ${v.version}`, `Unfavorite ${v.version}`)
+                          : t(`收藏 ${v.version}`, `Favorite ${v.version}`)
+                      }
+                      title={t(
+                        "收藏：不参与自动清理；若它正在使用，自动切换也不会把它换走",
+                        "Favorite: exempt from auto-cleanup; if active, auto-switch will not replace it",
+                      )}
+                    >
+                      <IconStar filled={favorites.includes(v.version)} />
+                    </button>
                     {!isActive && (
                       <div className="flex shrink-0 items-center gap-1">
                         {/* 行内按钮的**可见文字只有两个字**（「切换」），完整说法放
@@ -302,6 +343,149 @@ export function DeploySettings() {
               })}
             </ul>
           )}
+        </Section>
+
+        {/* 版本维护：自动切换 / 自动安装 / 保留数 / 回滚 / 立即维护。
+            **放在「已安装版本」之后**：先看见现有的有哪些，再决定自动流程怎么管它们。
+            三个开关里只有「自动切换」默认开（装好就该用上），自动安装默认关——
+            那是出网 + 落盘 190MB 的动作，信任量级不同，必须显式打开。 */}
+        <Section
+          title={t("版本维护", "Version maintenance")}
+          desc={t(
+            "没有回合在跑时自动切到已安装的最新版；旧版本按保留数自动清理。收藏的版本不参与清理。",
+            "Switch to the newest installed version when no turn is running; older versions are pruned down to the keep count. Favorites are never pruned.",
+          )}
+        >
+          <SettingRows>
+            <SettingRow
+              title={t("自动切换", "Auto switch")}
+              desc={t(
+                "没有回合在跑时，把生效版本切到已安装的最新版。不自动降级；当前生效版本被收藏时不切。",
+                "When no turn is running, switch the active binary to the newest installed version. Never downgrades; skipped if the active version is favorited.",
+              )}
+            >
+              <Select
+                variant="pill"
+                value={autoSwitch ? "on" : "off"}
+                options={[
+                  { value: "on", label: t("开启", "On") },
+                  { value: "off", label: t("关闭", "Off") },
+                ]}
+                ariaLabel={t("自动切换", "Auto switch")}
+                menuWidth={140}
+                onChange={(next) => void saveClaudeMaintenance({ auto_switch: next === "on" })}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={t("自动安装", "Auto install")}
+              desc={t(
+                "发现新版本就自动下载并校验安装（约 190MB）。默认关闭——它会出网下载，与「切不切」不是一个量级的信任。",
+                "Download and verify new versions automatically (~190MB). Off by default — it reaches out to the network, a bigger trust step than switching.",
+              )}
+            >
+              <Select
+                variant="pill"
+                value={autoInstall ? "on" : "off"}
+                options={[
+                  { value: "on", label: t("开启", "On") },
+                  { value: "off", label: t("关闭", "Off") },
+                ]}
+                ariaLabel={t("自动安装", "Auto install")}
+                menuWidth={140}
+                onChange={(next) => void saveClaudeMaintenance({ auto_install: next === "on" })}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={t("保留版本数", "Versions to keep")}
+              desc={t(
+                `一共保留几个版本目录（含当前生效，2–10）。收藏的版本、回滚点与还在用的版本不受这个数限制。`,
+                `How many version directories to keep in total, active included (2–10). Favorites, the rollback point and in-use versions are exempt.`,
+              )}
+            >
+              <div className="flex items-center gap-1.5">
+                <Stepper
+                  value={keepVersions}
+                  min={2}
+                  max={10}
+                  onChange={(next) => void saveClaudeMaintenance({ keep_versions: next })}
+                  decreaseLabel={t("减少保留版本数", "Decrease versions to keep")}
+                  increaseLabel={t("增加保留版本数", "Increase versions to keep")}
+                />
+                <span className="text-[11.5px] text-muted">{t("个", "versions")}</span>
+              </div>
+            </SettingRow>
+
+            <SettingRow
+              title={t("立即维护", "Run now")}
+              desc={
+                maintenance?.reason
+                  ? t(`上一轮：${maintenance.reason}`, `Last run: ${maintenance.reason}`)
+                  : t(
+                      "手动跑一轮：切到已安装最新 + 清理旧版。每小时也会自动跑一次。",
+                      "Run one round now: switch to the newest installed version and prune old ones. Also runs hourly.",
+                    )
+              }
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canRollback && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void rollbackClaude()}
+                    title={t(`回滚到 ${previousActive}`, `Roll back to ${previousActive}`)}
+                  >
+                    {t(`回滚到 ${previousActive}`, `Roll back to ${previousActive}`)}
+                  </Button>
+                )}
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void runClaudeMaintenance()}>
+                  {t("立即维护", "Run now")}
+                </Button>
+              </div>
+            </SettingRow>
+
+            {maintenance && (maintenance.delete?.length || maintenance.skip_in_use?.length || maintenance.failed?.length) ? (
+              <div className="px-3 py-2 text-[11px] leading-relaxed text-muted">
+                {maintenance.delete?.length ? (
+                  <div>{t(`已清理：${maintenance.delete.join("、")}`, `Pruned: ${maintenance.delete.join(", ")}`)}</div>
+                ) : null}
+                {maintenance.skip_in_use?.length ? (
+                  <div>
+                    {t(
+                      `本轮跳过（仍在使用）：${maintenance.skip_in_use.join("、")}`,
+                      `Skipped this round (in use): ${maintenance.skip_in_use.join(", ")}`,
+                    )}
+                  </div>
+                ) : null}
+                {maintenance.failed?.length ? (
+                  <div className="text-danger">
+                    {maintenance.failed.map((f) => `${f.version}: ${f.error}`).join("；")}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {danglingFavorites.length > 0 ? (
+              <div className="px-3 py-2 text-[11px] leading-relaxed text-warn">
+                {t(
+                  `收藏已失效（目录已不在）：${danglingFavorites.join("、")}`,
+                  `Favorites no longer present on disk: ${danglingFavorites.join(", ")}`,
+                )}
+                {danglingFavorites.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className="ml-2 underline decoration-dotted"
+                    onClick={() => void setClaudeFavorite(v, false)}
+                  >
+                    {t("清除", "Clear")}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </SettingRows>
         </Section>
 
         {/* 下载源与「选哪个版本装」是同一件事的两半（源只影响下载），所以并进同一块：

@@ -520,6 +520,14 @@ interface AppState {
   deleteClaudeVersion: (version: string) => Promise<boolean>;
   setClaudeActive: (version: string) => Promise<boolean>;
   setClaudeSource: (source: string) => Promise<boolean>;
+  /** 收藏/取消收藏一个已安装版本（自动清理免疫；生效版本不会被自动切换换走）。 */
+  setClaudeFavorite: (version: string, favorite: boolean) => Promise<boolean>;
+  /** 保存自动切换 / 保留数 / 自动安装三个开关。 */
+  saveClaudeMaintenance: (patch: { auto_switch?: boolean; keep_versions?: number; auto_install?: boolean }) => Promise<boolean>;
+  /** 立即跑一轮维护（切到已装最新 + 清理旧版）。 */
+  runClaudeMaintenance: () => Promise<boolean>;
+  /** 回滚到上一个生效版本。 */
+  rollbackClaude: () => Promise<boolean>;
 
   refreshSessions: () => Promise<void>;
   /**
@@ -2881,6 +2889,61 @@ export const useAppStore = create<AppState>()((set, get) => ({
         method: "DELETE",
       });
       set({ claude: st });
+      return true;
+    } catch (e) {
+      set({ claudeError: errText(e) });
+      return false;
+    }
+  },
+
+  setClaudeFavorite: async (version, favorite) => {
+    set({ claudeError: null });
+    try {
+      const st = await apiFetch<ClaudeStatus>("/api/claude/favorite", {
+        method: "POST",
+        body: JSON.stringify({ version, favorite }),
+      });
+      set({ claude: st });
+      return true;
+    } catch (e) {
+      set({ claudeError: errText(e) });
+      return false;
+    }
+  },
+
+  saveClaudeMaintenance: async (patch) => {
+    set({ claudeError: null });
+    try {
+      const st = await apiFetch<ClaudeStatus>("/api/claude/maintenance/config", {
+        method: "POST",
+        body: JSON.stringify(patch),
+      });
+      set({ claude: st });
+      return true;
+    } catch (e) {
+      set({ claudeError: errText(e) });
+      return false;
+    }
+  },
+
+  runClaudeMaintenance: async () => {
+    set({ claudeError: null });
+    try {
+      const st = await apiFetch<ClaudeStatus>("/api/claude/maintenance/now", { method: "POST" });
+      set({ claude: st });
+      return true;
+    } catch (e) {
+      set({ claudeError: errText(e) });
+      return false;
+    }
+  },
+
+  rollbackClaude: async () => {
+    set({ claudeError: null });
+    try {
+      const st = await apiFetch<ClaudeStatus>("/api/claude/rollback", { method: "POST" });
+      set({ claude: st });
+      await get().loadClaudeStatus();
       return true;
     } catch (e) {
       set({ claudeError: errText(e) });

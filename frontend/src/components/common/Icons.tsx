@@ -220,6 +220,16 @@ export function IconDatabase(props: Props) {
   );
 }
 
+/** 收藏：实心星。**用 fill 区分状态**（实心=已收藏，空心=未收藏），
+ *  不要用颜色区分——那一行已经有「使用中/最新」两种彩色徽章，再来一种颜色就花了。 */
+export function IconStar({ filled, ...props }: Props & { filled?: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width={14} height={14} fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth={1.3} aria-hidden {...props}>
+      <path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.5l-3.8 2 .7-4.3-3.1-3 4.3-.6z" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function IconTrash(props: Props) {
   return (
     <Svg {...props}>

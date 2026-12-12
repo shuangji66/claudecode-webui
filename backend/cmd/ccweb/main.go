@@ -506,6 +506,27 @@ func main() {
 	defer stopWatch()
 	startClaudeUpdateWatch(watchCtx, claudeMgr, srv, claudeUpdateInterval, logger)
 
+	// 自动安装 + 版本维护：与「检查更新」同频，但**晚一个周期**才第一次动手。
+	// autoInstallGate 读两个事实：开关开着；registry 已知的最新版还没装。
+	// 关着时 gate 返回 want=false，这一路只剩「切到已装最新 + 清理旧版」。
+	autoInstallGate := func() (string, bool) {
+		if !claudeMgr.AutoInstall() {
+			return "", false
+		}
+		st := claudeMgr.Status()
+		latest := st.Latest
+		if latest == "" {
+			return "", false
+		}
+		for _, v := range st.Installed {
+			if v.Version == latest {
+				return "", false
+			}
+		}
+		return latest, true
+	}
+	startClaudeMaintenanceWatch(watchCtx, srv, autoInstallGate, claudeMgr, claudeUpdateInterval, logger)
+
 	go scheduleRunner.Start(watchCtx)
 
 	// 过期草稿附件的后台清理（见 attach_sweep.go：草稿清单在浏览器里，用户可能再也
