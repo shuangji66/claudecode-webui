@@ -116,6 +116,17 @@ type Status struct {
 	UpdateAvailable bool `json:"update_available"`
 	// Job 为空表示没有正在跑或最近跑过的任务。
 	Job *Job `json:"job"`
+	// 版本维护（收藏 / 自动切换 / 保留数 / 上一轮维护账）。
+	Favorites []string `json:"favorites"`
+	// DanglingFavorites 是「收藏了但目录已经不在」的版本号：界面显示「收藏已失效」
+	// 并给一键清除，不参与保留集合计算。
+	DanglingFavorites []string `json:"dangling_favorites,omitempty"`
+	PreviousActive    string   `json:"previous_active,omitempty"`
+	AutoSwitch        bool     `json:"auto_switch"`
+	KeepVersions      int      `json:"keep_versions"`
+	// AutoInstall 是「发现新版本就自动下载安装」开关（默认关）。
+	AutoInstall bool         `json:"auto_install"`
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 }
 
 // CheckResult 是「检查更新」的返回：最新版本 + 可安装的近期版本列表。
@@ -131,6 +142,50 @@ type state struct {
 	Source        string    `json:"source"`
 	Latest        string    `json:"latest,omitempty"`
 	LatestChecked time.Time `json:"latest_checked,omitzero"`
+
+	// Favorites 是收藏的版本号：不参与自动清理；若它正是生效版本，自动切换不把它
+	// 换走。名字与界面、API 统一用 favorite——不引入第二个「pinned」（名即向量）。
+	//
+	// 悬空收藏（目录被外部删了）**不清掉**：用户对「要保留这个版本」的意图还在，
+	// 只是暂时兑现不了。界面显示「收藏已失效」，等目录回来了反馈自动恢复。
+	Favorites []string `json:"favorites,omitempty"`
+
+	// PreviousActive 是上一次生效版本，用于「一键回滚」，同时进必保留集合——
+	// 否则回滚按钮的靶子可能早被清理掉了，那颗按钮就是骗人的。
+	PreviousActive string `json:"previous_active,omitempty"`
+
+	// AutoSwitch 是「无对话时自动切换到已安装的最新版本」总开关。
+	// 用指针区分「老配置没有这个字段」（→ 默认开启）与显式关闭。
+	AutoSwitch *bool `json:"auto_switch,omitempty"`
+
+	// KeepVersions 是一共保留几个版本目录（含当前生效）。0 = 老配置，按默认值。
+	KeepVersions int `json:"keep_versions,omitempty"`
+
+	// AutoInstall 是「发现新版本就自动下载安装」总开关。默认**关闭**——
+	// 自动下载是出网 + 落盘 190MB 的动作，与「切不切」不是一个量级的信任。
+	AutoInstall *bool `json:"auto_install,omitempty"`
+
+	// Maintenance 是最近一轮维护的账：切到了哪、删了谁、谁在用被跳过。
+	// 只留最近一次——历史账在日志里，界面上要的是「刚才那轮到底做了什么」。
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
+}
+
+// Maintenance 是一轮版本维护的结果快照。
+type Maintenance struct {
+	At       time.Time `json:"at"`
+	SwitchTo string    `json:"switch_to,omitempty"`
+	// Delete 是本轮真正删掉的版本；Failed 是删不掉的版本与原因。
+	Delete    []string  `json:"delete,omitempty"`
+	SkipInUse []string  `json:"skip_in_use,omitempty"`
+	Failed    []Failure `json:"failed,omitempty"`
+	// Reason 是一句人话，界面直接显示（空 = 无事可做）。
+	Reason string `json:"reason,omitempty"`
+}
+
+// Failure 是一次删除失败的记录：哪个版本、为什么。
+type Failure struct {
+	Version string `json:"version"`
+	Error   string `json:"error"`
 }
 
 // Manager 管理版本目录与安装任务；并发安全。
@@ -288,6 +343,38 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	active, source, latest := m.st.Active, m.st.Source, m.st.Latest
 	job := cloneJob(m.job)
+	favs := append([]string{}, m.st.Favorites...)
+	prev := m.st.PreviousActive
+	auto := m.st.AutoSwitch == nil || *m.st.AutoSwitch
+	autoInstall := m.st.AutoInstall != nil && *m.st.AutoInstall
+	keep := normalizeKeep(m.st.KeepVersions)
+	var maint *Maintenance
+	if m.st.Maintenance != nil {
+		c := *m.st.Maintenance
+		c.Delete = append([]string(nil), m.st.Maintenance.Delete...)
+		c.SkipInUse = append([]string(nil), m.st.Maintenance.SkipInUse...)
+		c.Failed = append([]Failure(nil), m.st.Maintenance.Failed...)
+		maint = &c
+	}
+	// 收藏列表里那些目录已经不在了的叫「悬空收藏」：不参与任何计算，但要让
+	// 用户看见并清掉，不然界面会以为它还在保护着什么。
+	names := make([]string, 0, len(installed))
+	for _, v := range installed {
+		names = append(names, v.Version)
+	}
+	favorites := make([]string, 0, len(favs))
+	for _, f := range favs {
+		if !containsVersion(names, f) {
+			continue
+		}
+		favorites = append(favorites, f)
+	}
+	dangling := make([]string, 0)
+	for _, f := range favs {
+		if !containsVersion(names, f) {
+			dangling = append(dangling, f)
+		}
+	}
 	m.mu.Unlock()
 
 	if active != "" && !hasVersion(installed, active) {
@@ -295,14 +382,21 @@ func (m *Manager) Status() Status {
 	}
 	update := active != "" && latest != "" && Compare(latest, active) > 0
 	return Status{
-		Platform:        m.platform,
-		Dir:             m.root,
-		Installed:       installed,
-		Active:          active,
-		Source:          source,
-		Latest:          latest,
-		UpdateAvailable: update,
-		Job:             job,
+		Platform:          m.platform,
+		Dir:               m.root,
+		Installed:         installed,
+		Active:            active,
+		Source:            source,
+		Latest:            latest,
+		UpdateAvailable:   update,
+		Job:               job,
+		Favorites:         favorites,
+		DanglingFavorites: dangling,
+		PreviousActive:    prev,
+		AutoSwitch:        auto,
+		KeepVersions:      keep,
+		AutoInstall:       autoInstall,
+		Maintenance:       maint,
 	}
 }
 
@@ -352,6 +446,218 @@ func (m *Manager) ClearJob() error {
 	return nil
 }
 
+// 版本维护的默认值与边界。名字与 settings 那条「常驻会话数」同一种写法：
+// 0 是「老配置没这个字段」，范围外回落默认值，不报错。
+const (
+	// DefaultKeepVersions 是默认保留的版本目录数（含当前生效）。
+	// 一个版本约 190–245MB，3 个约 0.6GB；只收窄清理，不限制安装。
+	DefaultKeepVersions = 3
+	// MinKeepVersions 是下限：至少 2——1 个的话「回滚」无从谈起。
+	MinKeepVersions = 2
+	// MaxKeepVersions 是上限：再大就等于关掉清理，那应该用开关表达。
+	MaxKeepVersions = 10
+)
+
+// ValidKeepVersions 判断保留数是否在可设范围内。
+func ValidKeepVersions(n int) bool { return n >= MinKeepVersions && n <= MaxKeepVersions }
+
+// normalizeKeep 把「0 与越界」收束成确定值，供调度与界面共用。
+func normalizeKeep(n int) int {
+	if !ValidKeepVersions(n) {
+		return DefaultKeepVersions
+	}
+	return n
+}
+
+// ErrFavorite 表示「这个版本被收藏了，不能手动删」。
+var ErrFavorite = errors.New("claudebin: 该版本已收藏，先取消收藏再删除")
+
+// SetFavorite 收藏 / 取消收藏一个版本。收藏必须指向一个已安装的版本——
+// 收藏一个不存在的版本号只会留下悬空的免疫标记，用户看不见也解释不清。
+func (m *Manager) SetFavorite(version string, favorite bool) error {
+	version = trimVersion(version)
+	if !validVersion(version) {
+		return fmt.Errorf("claudebin: 非法的版本号 %q", version)
+	}
+	m.mu.Lock()
+	if favorite && !hasVersion(m.Installed(), version) {
+		m.mu.Unlock()
+		return fmt.Errorf("claudebin: 版本 %s 未安装", version)
+	}
+	next := make([]string, 0, len(m.st.Favorites)+1)
+	seen := false
+	for _, v := range m.st.Favorites {
+		if v == version {
+			seen = true
+			if !favorite {
+				continue
+			}
+		}
+		next = append(next, v)
+	}
+	if favorite && !seen {
+		next = append(next, version)
+	}
+	m.st.Favorites = next
+	m.mu.Unlock()
+	return m.persist()
+}
+
+// Favorites 返回收藏列表的副本（旧→新排序）。
+func (m *Manager) Favorites() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.st.Favorites))
+	for _, v := range m.st.Favorites {
+		if validVersion(v) {
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return Compare(out[i], out[j]) < 0 })
+	return out
+}
+
+// SetMaintenanceConfig 保存「自动切换」开关与保留数；0 / 越界收束成默认值。
+func (m *Manager) SetMaintenanceConfig(autoSwitch *bool, keep int, autoInstall *bool) error {
+	m.mu.Lock()
+	if autoSwitch != nil {
+		v := *autoSwitch
+		m.st.AutoSwitch = &v
+	}
+	if autoInstall != nil {
+		v := *autoInstall
+		m.st.AutoInstall = &v
+	}
+	if keep > 0 {
+		m.st.KeepVersions = normalizeKeep(keep)
+	}
+	m.mu.Unlock()
+	return m.persist()
+}
+
+// AutoSwitch 返回自动切换开关（老配置按默认开启——这是「装好就该用上」的语义）。
+func (m *Manager) AutoSwitch() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.st.AutoSwitch == nil {
+		return true
+	}
+	return *m.st.AutoSwitch
+}
+
+// AutoInstall 返回「发现新版本就自动安装」开关（默认关闭）。
+func (m *Manager) AutoInstall() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.st.AutoInstall != nil && *m.st.AutoInstall
+}
+
+// KeepVersions 返回保留的版本目录数（已归一）。
+func (m *Manager) KeepVersions() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return normalizeKeep(m.st.KeepVersions)
+}
+
+// SetPreviousActive 由执行层在切换生效版本前记下旧版本，供回滚用。
+func (m *Manager) SetPreviousActive(version string) error {
+	m.mu.Lock()
+	if version != "" && m.st.PreviousActive != version {
+		m.st.PreviousActive = trimVersion(version)
+	}
+	m.mu.Unlock()
+	return m.persist()
+}
+
+// PreviousActive 返回上一次生效版本（可能为空或无对应目录）。
+func (m *Manager) PreviousActive() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.st.PreviousActive
+}
+
+// SetMaintenance 落盘一轮维护的账。
+func (m *Manager) SetMaintenance(r *Maintenance) error {
+	m.mu.Lock()
+	m.st.Maintenance = r
+	m.mu.Unlock()
+	return m.persist()
+}
+
+// Maintenance 返回最近一轮维护的账（副本）。
+func (m *Manager) LastMaintenance() *Maintenance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.st.Maintenance == nil {
+		return nil
+	}
+	c := *m.st.Maintenance
+	c.Delete = append([]string(nil), m.st.Maintenance.Delete...)
+	c.SkipInUse = append([]string(nil), m.st.Maintenance.SkipInUse...)
+	c.Failed = append([]Failure(nil), m.st.Maintenance.Failed...)
+	return &c
+}
+
+// LatestInstalled 返回已安装版本里语义版本最高的那个；空表示一个都没装。
+func (m *Manager) LatestInstalled() string {
+	in := normalizeVersions(m.InstalledVersions())
+	if len(in) == 0 {
+		return ""
+	}
+	return in[len(in)-1]
+}
+
+// InstalledVersions 只给出版本号列表（不含路径/体积等），供决策函数使用。
+func (m *Manager) InstalledVersions() []string {
+	list := m.Installed()
+	out := make([]string, 0, len(list))
+	for _, v := range list {
+		out = append(out, v.Version)
+	}
+	return out
+}
+
+// Prune 执行一轮清理：按 PlanMaintenance 的结论删目录，不切换生效版本。
+//
+// 「切」与「清」是网关编排的两个动作，但决策只写一份：这里把 AutoSwitch=false
+// 喂给同一个纯函数，于是「收藏 / 回滚靶子 / 在用」三条例外与自动流程完全一致。
+//
+// inUse 用来在**删除前**再问一次「这个版本现在有会话在跑吗」。计划与执行之间
+// 可能有一条新会话起了进程，只在计划阶段查一次是不够的。
+// 返回真正删掉的版本、因为在用而跳过的版本、以及失败原因。
+func (m *Manager) Prune(inUse func(version string) bool) (deleted []string, skipped []string, failed []Failure) {
+	var inUseList []string
+	if inUse != nil {
+		for _, v := range m.InstalledVersions() {
+			if inUse(v) {
+				inUseList = append(inUseList, v)
+			}
+		}
+	}
+	plan := PlanMaintenance(PlanInput{
+		Installed:      m.InstalledVersions(),
+		Active:         m.Active(),
+		PreviousActive: m.PreviousActive(),
+		Favorites:      m.Favorites(),
+		InUse:          inUseList,
+		Keep:           m.KeepVersions(),
+		AutoSwitch:     false,
+	})
+	for _, v := range plan.Delete {
+		// 删前复检：计划执行之间新起的会话可能正握着这个二进制。
+		if inUse != nil && inUse(v) {
+			skipped = append(skipped, v)
+			continue
+		}
+		if err := m.Delete(v); err != nil {
+			failed = append(failed, Failure{Version: v, Error: err.Error()})
+			continue
+		}
+		deleted = append(deleted, v)
+	}
+	return deleted, skipped, failed
+}
+
 // Delete 删除一个已安装但未生效的版本目录。
 //
 // 生效版本不能删：它可能是下一次新建会话要用的二进制。仍在运行的会话由网关
@@ -365,12 +671,18 @@ func (m *Manager) Delete(version string) error {
 	if !hasVersion(m.Installed(), version) {
 		return fmt.Errorf("claudebin: 版本 %s 未安装", version)
 	}
-	// 持锁完成「检查生效版本 + 删除目录」，避免 SetActive 在中间把该版本切成生效版本。
+	// 持锁完成「检查生效版本 + 检查收藏 + 删除目录」，避免 SetActive/SetFavorite
+	// 在中间把该版本切成生效版本、或刚打上收藏。
 	// 这里只做本地目录删除，不涉及网络 I/O。
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.st.Active == version {
 		return ErrActive
+	}
+	for _, f := range m.st.Favorites {
+		if f == version {
+			return ErrFavorite
+		}
 	}
 	if err := os.RemoveAll(filepath.Join(m.root, version)); err != nil {
 		return fmt.Errorf("claudebin: 删除版本 %s: %w", version, err)

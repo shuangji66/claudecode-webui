@@ -28,6 +28,14 @@ type fakeDeploy struct {
 	onDelete  func()
 	activated []string
 	sources   []string
+
+	favorites        []string
+	autoSwitchSet    *bool
+	keepSet          int
+	autoInstallSet   *bool
+	prevSet          []string
+	maintenanceSaved int
+	pruneCalls       int
 }
 
 func (f *fakeDeploy) Status() claudebin.Status { return f.status }
@@ -85,6 +93,98 @@ func (f *fakeDeploy) SetSource(source string) error {
 	return nil
 }
 
+// ── 版本维护相关（收藏 / 自动切换 / 清理 / 回滚）──
+//
+// fake 只记「被调用了什么」，判据本身在 claudebin 的纯函数测试里验，
+// 这里验的是路由、鉴权、以及网关编排的顺序。
+
+func (f *fakeDeploy) SetFavorite(version string, favorite bool) error {
+	if favorite {
+		f.favorites = append(f.favorites, version)
+		f.status.Favorites = append(f.status.Favorites, version)
+		return nil
+	}
+	kept := f.status.Favorites[:0]
+	for _, v := range f.status.Favorites {
+		if v != version {
+			kept = append(kept, v)
+		}
+	}
+	f.status.Favorites = kept
+	return nil
+}
+
+func (f *fakeDeploy) Favorites() []string { return f.status.Favorites }
+
+func (f *fakeDeploy) SetMaintenanceConfig(autoSwitch *bool, keep int, autoInstall *bool) error {
+	if autoSwitch != nil {
+		f.status.AutoSwitch = *autoSwitch
+		f.autoSwitchSet = autoSwitch
+	}
+	if keep > 0 {
+		f.status.KeepVersions = keep
+		f.keepSet = keep
+	}
+	if autoInstall != nil {
+		f.status.AutoInstall = *autoInstall
+		f.autoInstallSet = autoInstall
+	}
+	return nil
+}
+
+func (f *fakeDeploy) AutoSwitch() bool { return f.status.AutoSwitch }
+
+func (f *fakeDeploy) AutoInstall() bool { return f.status.AutoInstall }
+
+func (f *fakeDeploy) KeepVersions() int { return f.status.KeepVersions }
+
+func (f *fakeDeploy) SetPreviousActive(version string) error {
+	f.status.PreviousActive = version
+	f.prevSet = append(f.prevSet, version)
+	return nil
+}
+
+func (f *fakeDeploy) PreviousActive() string { return f.status.PreviousActive }
+
+func (f *fakeDeploy) LatestInstalled() string {
+	best := ""
+	for _, v := range f.status.Installed {
+		if best == "" || claudebin.Compare(v.Version, best) > 0 {
+			best = v.Version
+		}
+	}
+	return best
+}
+
+func (f *fakeDeploy) SetMaintenance(rec *claudebin.Maintenance) error {
+	c := *rec
+	f.status.Maintenance = &c
+	f.maintenanceSaved++
+	return nil
+}
+
+func (f *fakeDeploy) Prune(inUse func(version string) bool) ([]string, []string, []claudebin.Failure) {
+	f.pruneCalls++
+	var inUseList []string
+	for _, v := range f.status.Installed {
+		if inUse != nil && inUse(v.Version) {
+			inUseList = append(inUseList, v.Version)
+		}
+	}
+	plan := claudebin.PlanMaintenance(claudebin.PlanInput{
+		Installed:      installedVersions(f.status),
+		Active:         f.status.Active,
+		PreviousActive: f.status.PreviousActive,
+		Favorites:      f.status.Favorites,
+		InUse:          inUseList,
+		Keep:           f.status.KeepVersions,
+	})
+	for _, v := range plan.Delete {
+		f.deleted = append(f.deleted, v)
+	}
+	return plan.Delete, nil, nil
+}
+
 func withDeploy(t *testing.T, f *fakeDeploy) *Server {
 	t.Helper()
 	srv, _ := newTestServer(t, "secret")
@@ -114,6 +214,10 @@ func TestClaudeRoutesRequireToken(t *testing.T) {
 		{http.MethodDelete, "/api/claude/version"},
 		{http.MethodPost, "/api/claude/active"},
 		{http.MethodPost, "/api/claude/source"},
+		{http.MethodPost, "/api/claude/favorite"},
+		{http.MethodPost, "/api/claude/maintenance/config"},
+		{http.MethodPost, "/api/claude/maintenance/now"},
+		{http.MethodPost, "/api/claude/rollback"},
 	} {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, httptest.NewRequest(route.method, route.path, nil))

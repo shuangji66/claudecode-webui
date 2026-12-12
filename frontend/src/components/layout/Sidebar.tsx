@@ -179,6 +179,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   // 否则左下角会同时出现两个入口，指向同一件事。
   const updateAvailable = Boolean(claude?.update_available && claude.active);
   const claudeLatest = claude?.latest ?? "";
+  // 「最新版已经装上了、只是没生效」与「还没装」是两件事，文案必须分开——
+  // 都写「有更新 X 去安装」时，用户点进部署页只看得到一颗「切换」按钮。
+  const latestInstalled = Boolean(claudeLatest) && (claude?.installed ?? []).some((v) => v.version === claudeLatest);
   const locale = useLocale();
   const workspaces = useAppStore((s) => s.workspaces);
   const currentWorkspace = useAppStore((s) => s.currentWorkspace);
@@ -1785,11 +1788,21 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
             type="button"
             onClick={onOpenDeploy}
             className="side-row text-brand hover:bg-brand/10"
-            title={t(`有更新 ${claudeLatest}，点击去部署页安装`, `Update ${claudeLatest} available — open deployment`)}
+            title={
+              latestInstalled
+                ? t(`最新版 ${claudeLatest} 已安装，点击去部署页切换`, `${claudeLatest} is already installed — open deployment to switch`)
+                : t(`有更新 ${claudeLatest}，点击去部署页安装`, `Update ${claudeLatest} available — open deployment`)
+            }
           >
             <IconDownload size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
-            <span className="text-[12px] pointer-coarse:text-[13px]">{t(`有更新 ${claudeLatest}`, `Update ${claudeLatest}`)}</span>
-            <span className="ml-auto text-[10px] text-brand/80 pointer-coarse:text-[11px]">{t("去安装", "Install")}</span>
+            <span className="text-[12px] pointer-coarse:text-[13px]">
+              {latestInstalled
+                ? t(`可切换到 ${claudeLatest}`, `Switch to ${claudeLatest}`)
+                : t(`有更新 ${claudeLatest}`, `Update ${claudeLatest}`)}
+            </span>
+            <span className="ml-auto text-[10px] text-brand/80 pointer-coarse:text-[11px]">
+              {latestInstalled ? t("去切换", "Switch") : t("去安装", "Install")}
+            </span>
           </button>
         )}
         {authRequired && (
