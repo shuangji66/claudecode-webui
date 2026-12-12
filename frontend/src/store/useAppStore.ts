@@ -448,7 +448,15 @@ interface AppState {
    * 与 `error` 分开：错误条要用户处理（带关闭键、不会被自动收掉），
    * 而「麻烦先取消归档」这类说明看完就过去了。`seq` 让重复点同一处也能重新计时。
    */
-  toast: { seq: number; text: string } | null;
+  /**
+   * `aboveModal` 让这条 toast **压在模态之上**（`Toast` 用它抬 z-index）。
+   *
+   * 默认 false：弹窗里正在填表单时，一条两秒就消失的话浮在模态上面会挡住输入。
+   * 只有「应用级状态提醒」才用它——目前只有附件占用（见 `lib/attachmentUsage`）：
+   * 那条提醒恰恰要盖过首屏可能出现的「claude 未安装」弹窗，否则用户根本看不见。
+   * 它仍然是 `pointer-events-none`，不挡任何操作。
+   */
+  toast: { seq: number; text: string; aboveModal?: boolean } | null;
 
   bootstrap: () => Promise<void>;
   loadSettings: () => Promise<void>;
@@ -785,7 +793,7 @@ interface AppState {
   applyEvent: (sid: string, ev: WireEvent) => void;
   clearError: () => void;
   /** 弹一条轻提示（覆盖上一条并重新计时）。 */
-  showToast: (text: string) => void;
+  showToast: (text: string, opts?: { aboveModal?: boolean }) => void;
   clearToast: () => void;
   /**
    * 快捷键速查面板开着没有。
@@ -2330,9 +2338,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   clearError: () => set({ error: null }),
 
-  showToast: (text) => {
+  showToast: (text, opts) => {
     const seq = ++toastSeq;
-    set({ toast: { seq, text } });
+    set({ toast: { seq, text, ...(opts?.aboveModal ? { aboveModal: true } : {}) } });
     if (toastTimer !== null) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => {
       toastTimer = null;

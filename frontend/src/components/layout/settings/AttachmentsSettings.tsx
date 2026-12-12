@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { apiFetch } from "../../../lib/runtime";
 import { formatBytes } from "../../../lib/attachments";
 import { askConfirm } from "../../common/SystemDialogs";
 import { Button } from "../../common/Button";
-import { IconAlert, IconClear, IconDatabase, IconFile, IconImage, IconRefresh, IconSearch, IconTrash } from "../../common/Icons";
+import { IconAlert, IconClear, IconFile, IconImage, IconRefresh, IconSearch, IconTrash } from "../../common/Icons";
 import { Section, SettingsPage } from "./Section";
 
 /**
@@ -114,6 +114,9 @@ export function AttachmentsSettings() {
       const res = await apiFetch<AttachmentPage>(`/api/attachments/all?${qs.toString()}`);
       if (mine !== seq.current) return;
       setPage(res);
+      // 占用提醒**不在这里弹**：它由 `App` 在进前端时统一负责（见
+      // `lib/attachmentUsage`）。设置页再弹一次，用户从首页点进来会看到同一条话
+      // 弹两遍；而且这一页的 `load()` 会被翻页 / 搜索 / 删除后刷新反复调用。
       // 删除之后当前页可能空了（删光了这一页）：退回到有内容的那一页。
       // 判据是「这一页 0 条但总数 > 0」，不是「总数变了」——后者在正常翻页时也成立。
       if (res.total > 0 && res.items.length === 0 && offset >= res.total) {
@@ -227,22 +230,16 @@ export function AttachmentsSettings() {
     }
   };
 
-  const totalPages = attachmentPageCount(page?.total ?? 0, PAGE_SIZE);  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
-  const pageBytes = useMemo(() => items.reduce((sum, it) => sum + it.size, 0), [items]);
+  const totalPages = attachmentPageCount(page?.total ?? 0, PAGE_SIZE);
+  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
     <SettingsPage
       title={t("附件", "Attachments")}
       desc={t(
-        "上传的附件会一直留在这个目录里（不再自动过期），因为它们会被历史对话引用。这里可以查看占用并手动清理。",
-        "Uploaded attachments stay in this folder indefinitely (no automatic expiry) because past conversations reference them. Review usage and clean up here.",
+        "上传的附件保存在这个目录，会被历史对话引用，可查看占用并手动清理。",
+        "Uploaded attachments are kept in this folder and referenced by past conversations. Review usage and clean up here.",
       )}
-      status={
-        <Button variant="ghost" onClick={() => void load()} disabled={loading}>
-          <IconRefresh size={14} />
-          {t("刷新", "Refresh")}
-        </Button>
-      }
     >
       <Section
         title={t("占用", "Usage")}
@@ -253,6 +250,15 @@ export function AttachmentsSettings() {
                 `${page.total_count} file(s), ${formatBytes(page.total_bytes)} total`,
               )
             : undefined
+        }
+        // 「刷新」摆在「占用」这一块的标题行右端，而不是页头：它刷的正是这块的数字
+        // 与下面的列表，贴在它管的东西旁边才说得通（页头是整页的）。
+        // `secondary`（带边框）而不是 `ghost`：ghost 在深色主题下几乎融进背景。
+        actions={
+          <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
+            <IconRefresh size={14} />
+            {t("刷新", "Refresh")}
+          </Button>
         }
       >
         {/* 搜索 + 批量动作：贴在列表上方，与它管的那些行挨在一起。 */}
@@ -387,15 +393,19 @@ export function AttachmentsSettings() {
               {applied ? t(`（筛出 ${page?.total ?? 0} 份）`, ` (${page?.total ?? 0} matched)`) : ""}
             </span>
             <div className="flex gap-1.5">
+              {/* 翻页按钮用 `secondary`（带边框）：它们与列表里的「删除」、搜索框
+                  同属页内控件，ghost 在深色主题下太像一行普通文字，看不出可点。 */}
               <Button
-                variant="ghost"
+                variant="secondary"
+                size="sm"
                 onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
                 disabled={offset === 0 || loading}
               >
                 {t("上一页", "Previous")}
               </Button>
               <Button
-                variant="ghost"
+                variant="secondary"
+                size="sm"
                 onClick={() => setOffset(offset + PAGE_SIZE)}
                 disabled={loading || offset + PAGE_SIZE >= (page?.total ?? 0)}
               >
@@ -403,13 +413,6 @@ export function AttachmentsSettings() {
               </Button>
             </div>
           </div>
-        )}
-
-        {items.length > 0 && (
-          <p className="mt-1.5 flex items-center gap-1 text-[10.5px] text-faint">
-            <IconDatabase size={11} />
-            {t(`本页 ${formatBytes(pageBytes)}`, `${formatBytes(pageBytes)} on this page`)}
-          </p>
         )}
       </Section>
     </SettingsPage>

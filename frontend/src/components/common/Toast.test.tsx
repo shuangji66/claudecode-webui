@@ -68,3 +68,27 @@ describe("Toast", () => {
     expect(screen.getByRole("status")).toHaveTextContent("第二条");
   });
 });
+
+describe("aboveModal", () => {
+  afterEach(() => {
+    useAppStore.setState({ toast: null });
+  });
+
+  it("默认压在模态之下（z-46）", () => {
+    useAppStore.setState({ toast: { seq: 1, text: "普通提示" } });
+    render(<Toast />);
+    const box = screen.getByText("普通提示").closest("div.pointer-events-none")!;
+    expect(box.className).toContain("z-[46]");
+    expect(box.className).not.toContain("z-[60]");
+  });
+
+  // 附件占用提醒要盖过首屏可能出现的弹窗，否则用户根本看不见（实测被吃掉）。
+  it("aboveModal 抬到模态之上（z-60），但仍然不挡操作", () => {
+    useAppStore.setState({ toast: { seq: 1, text: "附件占用提醒", aboveModal: true } });
+    render(<Toast />);
+    const box = screen.getByText("附件占用提醒").closest("div.pointer-events-none")!;
+    expect(box.className).toContain("z-[60]");
+    // 无论哪一档都是 pointer-events-none：浮在上面也不能挡住点按。
+    expect(box.className).toContain("pointer-events-none");
+  });
+});

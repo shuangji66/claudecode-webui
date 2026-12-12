@@ -197,6 +197,21 @@ describe("AttachmentsSettings", () => {
     expect(screen.getByRole("button", { name: /删除 2 份/ })).toBeInTheDocument();
   });
 
+  // 「刷新」摆在「占用」这一块的标题行右端，不是页头：它刷的正是这块的数字与列表。
+  it("刷新按钮在「占用」分区里，不在页头", async () => {
+    stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    await screen.findByText("a.txt");
+    const btn = screen.getByRole("button", { name: /刷新/ });
+    // 页头是 `header`；它不该在那里。
+    expect(btn.closest("header")).toBeNull();
+    // 它属于「占用」这个 section。
+    const section = btn.closest("section")!;
+    expect(within(section).getByText("占用")).toBeInTheDocument();
+  });
+
   it("多于一页时出现分页，翻页带 offset", async () => {
     const urls = stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 120 });
     await act(async () => {

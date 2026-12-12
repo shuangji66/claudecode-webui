@@ -3,9 +3,10 @@ import { useAppStore } from "./store/useAppStore";
 import { getToken } from "./lib/runtime";
 import { applyPreferences, clampFont, watchSystemTheme } from "./lib/theme";
 import { installAutofillGuard } from "./lib/autofill";
-import { I18nProvider, useT } from "./lib/i18n";
+import { I18nProvider, useLocale, useT } from "./lib/i18n";
 import { detectPlatform, resolveShortcut, shortcutDomContext } from "./lib/shortcuts";
 import { warmUpHighlighting } from "./lib/highlight";
+import { checkAttachmentUsage } from "./lib/attachmentUsage";
 import { Sidebar } from "./components/layout/Sidebar";
 import { ChatPane } from "./components/chat/ChatPane";
 import { ClaudeInstallPrompt } from "./components/layout/ClaudeInstallPrompt";
@@ -93,11 +94,17 @@ export default function App() {
 
 function AppShell() {
   const t = useT();
+  // 附件占用提醒的文案要跟当前语言走（它不在 JSX 里，拿不到 `t` 的即时值也无所谓——
+  // 语言切换会让这个 effect 重跑一次，正好按新语言重弹）。
+  const locale = useLocale();
   const info = useAppStore((s) => s.info);
   const loading = useAppStore((s) => s.loading);
   const error = useAppStore((s) => s.error);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const clearError = useAppStore((s) => s.clearError);
+  // 附件占用提醒用（见下面那条 effect）。取 store 里的方法而不是 hooks 里的包装：
+  // 这个 effect 不该因为任何一次渲染换身份而重跑。
+  const showToast = useAppStore((s) => s.showToast);
   const activeId = useAppStore((s) => s.activeId);
   const sessions = useAppStore((s) => s.sessions);
   const conversations = useAppStore((s) => s.conversations);
@@ -148,6 +155,39 @@ function AppShell() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap, tokenEpoch]);
+
+  /**
+   * 附件占用提醒：**进前端就查一次**，不等用户打开「设置 → 附件」。
+   *
+   * 为什么放在这里而不是设置页里：附件不再自动清理（见 `lib/attachmentUsage` 的
+   * 文件头），而历史对话永久引用着它们。用户在设置页里才看到「共 N 份，合计 X」
+   * 等于永远不知道——他要先想到去翻那一页。
+   *
+   * 三个边界：
+   *  - **`info` 到位之后才查**：`bootstrap` 还没拿到令牌时 `apiFetch` 会 401，
+   *    那等于每次冷启动白跑一次必然失败的请求；
+   *  - **静默失败**（`checkAttachmentUsage` 内部 catch）：附件接口 503 / 断线 /
+   *    老后端没有这个路由时，不该在首屏弹一个错；
+   *  - **不做「已经提醒过」的记账**：占用还在阈值以上就每次刷新都弹。这条提醒是
+   *    **状态**而不是**事件**——「你的附件目录占了 1.2 GB」在清理之前一直为真，
+   *    每次打开应用看到它都不算噪音，反而是一次持续的提醒。
+   *
+   * 只跑一次（依赖里只有 `info` 与 `showToast`，都是稳定引用）：用户在这一页停留
+   * 期间占用量不会自己涨，定时轮询只是白耗 I/O。
+   */
+  useEffect(() => {
+    if (!info) return;
+    let cancelled = false;
+    void checkAttachmentUsage(locale).then((text) => {
+      if (cancelled || !text) return;
+      // `aboveModal`：首屏可能正开着「claude 未安装」之类的弹窗，而默认 toast 压在
+      // 模态之下（`z-46` < `z-50`），那样这条提醒用户根本看不见。
+      showToast(text, { aboveModal: true });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [info, locale, showToast]);
 
   /**
    * 语法高亮的首次编译（约 0.3s）放到空闲时做：否则它会落在「正文里第一块代码要
