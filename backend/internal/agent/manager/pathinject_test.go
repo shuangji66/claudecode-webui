@@ -88,3 +88,30 @@ func TestPrependPathNoDirs(t *testing.T) {
 		t.Fatalf("没有目录时不该改动：%v", got)
 	}
 }
+
+// 附件目录要经 `--add-dir` 交给 claude：文本类附件在消息里只给路径（对齐 dsh），
+// 模型得能 Read 到那条路径。没接上的症状是「每读一次弹一张审批卡」或直接读不到，
+// 而消息里那句路径指令看起来完全正常——很容易被误判成模型不听话。
+func TestAddDirs进参数(t *testing.T) {
+	m := &Manager{}
+	if got := m.extraDirs(); got != nil {
+		t.Fatalf("没接 addDirs 时应当返回 nil，得到 %v", got)
+	}
+	m.SetAddDirs(func() []string { return []string{"/data/attachments/files"} })
+	dirs := m.extraDirs()
+	if len(dirs) != 1 || dirs[0] != "/data/attachments/files" {
+		t.Fatalf("extraDirs = %v", dirs)
+	}
+	// 真的拼进了命令行。
+	args := process.Args(process.Options{AddDirs: dirs})
+	i := -1
+	for idx, a := range args {
+		if a == "--add-dir" {
+			i = idx
+			break
+		}
+	}
+	if i < 0 || i+1 >= len(args) || args[i+1] != "/data/attachments/files" {
+		t.Fatalf("--add-dir 没进参数: %v", args)
+	}
+}

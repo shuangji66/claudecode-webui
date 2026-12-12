@@ -272,6 +272,9 @@ type Manager struct {
 	// extraPathDirs 返回要插到子进程 PATH 最前面的目录（托管 bwrap 用，
 	// 见 SetExtraPathDirs）。为 nil 表示不插。
 	extraPathDirs func() []string
+	// addDirs 返回要额外授权给模型的目录（`--add-dir`，见 SetAddDirs）。
+	// 为 nil 表示不加。
+	addDirs func() []string
 
 	// createMu 只保护 creating 这张「正在创建」表，不覆盖 spawn 与握手。
 	// 它保证同一个 key（会话 id 或目录）的并发创建共享一次结果：
@@ -379,6 +382,25 @@ func (m *Manager) SetExtraPathDirs(fn func() []string) {
 // 与 SetToolRules 一样只在装配阶段调用一次，之后不再改动。
 func (m *Manager) SetWatcher(fn func(id string) bool) {
 	m.watched = fn
+}
+
+// SetAddDirs 接上「要额外授权给模型的目录」（`--add-dir`）。
+//
+// 目前只有一处：**附件目录**。文本类附件不再内联进消息，改成给模型一条路径让它
+// 自己 `Read`（对齐 dsh 的 `fileHandleText`），而那条路径在会话 cwd 之外——不
+// `--add-dir` 的话模型要么读不到（沙箱拦下），要么每读一次弹一张审批卡。
+//
+// 每次建会话现调（与 SetExtraPathDirs 同一个理由：设置页改完不必重启进程）。
+func (m *Manager) SetAddDirs(fn func() []string) {
+	m.addDirs = fn
+}
+
+// extraDirs 返回本次建会话要追加的目录。
+func (m *Manager) extraDirs() []string {
+	if m.addDirs == nil {
+		return nil
+	}
+	return m.addDirs()
 }
 
 // isWatched 报告某条会话此刻有没有页面连着。没接 watcher（单测装配）时按「没人看」。
@@ -915,6 +937,9 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		// 命令沙箱：按权限档位推导，设置里关掉就一律不注入。
 		// 注意完全权限（bypassPermissions）返回 nil —— 它要跳出沙箱才有意义。
 		Sandbox: sandboxFor(permissionMode, abs, sandboxEnabled),
+		// 附件目录：文本类附件在消息里只给路径（对齐 dsh），模型要能 Read 到它。
+		// 不加的话，那条路径在会话 cwd 之外——沙箱拦下或每读一次弹审批。
+		AddDirs: m.extraDirs(),
 	})
 	if minimal {
 		mode = ModeMinimal

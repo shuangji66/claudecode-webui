@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -205,4 +206,98 @@ func (s *Server) handleDropDraftAttachments(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+// handleListAttachments 列出附件目录里的全部字节（设置 → 附件）。
+//
+// 与 `GET /api/attachments?id=` 的分工：那条按内容地址取**一份字节**给输入框回填，
+// 这条只回元数据（名字/大小/时间），用来画列表。**不回 data**——一页 50 条附件
+// 每个都带上 base64 会有几十 MB，而这个列表只显示名字与大小。
+//
+// 分页：`offset` / `limit`，`limit` 上限 200（见 `attachstore.ListAll`）。越界的
+// offset 回空页而不是 400：用户可能在别的标签页删过东西，页码跳过了不该报错。
+//
+// **这里不做路径围栏**：附件不在工作区里，它们住在 `CCWEB_DATA_DIR/attachments`，
+// 由 `attachstore` 自己按内容地址寻址。这条路由挂 `s.authed`（见 gateway.go），
+// 与其他 /api 路由同一套鉴权。
+func (s *Server) handleListAttachments(w http.ResponseWriter, r *http.Request) {
+	if s.d.Attachments == nil {
+		writeErr(w, "本部署没有启用附件存储", http.StatusServiceUnavailable)
+		return
+	}
+	q := r.URL.Query()
+	offset := 0
+	limit := 50
+	if v := strings.TrimSpace(q.Get("offset")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			offset = n
+		}
+	}
+	if v := strings.TrimSpace(q.Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			limit = n
+		}
+	}
+	page, err := s.d.Attachments.ListAll(offset, limit, q.Get("q"))
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, page)
+}
+
+// handleDeleteAttachments 删掉一批附件的字节（设置 → 附件，单个与批量共用）。
+//
+// 语义是**直接删字节**，不是 `Unref`（那只去掉一条草稿的引用）：用户在这里点的
+// 「删除」就是「这份文件我不要了」。还在草稿里引用它的对话，下次恢复附件时会
+// 拿到 404，前端把清单里那条剔掉——这是预期行为，不是 bug。
+func (s *Server) handleDeleteAttachments(w http.ResponseWriter, r *http.Request) {
+	if s.d.Attachments == nil {
+		writeErr(w, "本部署没有启用附件存储", http.StatusServiceUnavailable)
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	// 批量删除的请求体很小（只有 id），给 64KB 足够装几千条。
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	ids := make([]string, 0, len(req.IDs))
+	for _, id := range req.IDs {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		writeErr(w, "没有要删除的附件", http.StatusBadRequest)
+		return
+	}
+	removed, err := s.d.Attachments.Delete(ids)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "removed": removed})
+}
+
+// handlePurgeDraftAttachments 删掉**没有任何草稿引用**的附件字节（设置页的「清理草稿附件」）。
+//
+// 与 `handleDeleteAttachments` 的区别：那个按 id 删（用户勾选的具体文件），这个按
+// 引用状态删——用户不需要知道哪些是孤儿，点一下就把「已经没人引用」的字节清干净。
+//
+// **有引用的一律不动**（见 `attachstore.DeleteOrphans`）：那条引用可能来自一条真实
+// 存在的草稿，用户粘了图还没发。所以这个按钮永远安全，不需要二次确认里的细节。
+func (s *Server) handlePurgeDraftAttachments(w http.ResponseWriter, r *http.Request) {
+	if s.d.Attachments == nil {
+		writeErr(w, "本部署没有启用附件存储", http.StatusServiceUnavailable)
+		return
+	}
+	removed, bytes, err := s.d.Attachments.DeleteOrphans()
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "removed": removed, "bytes": bytes})
 }

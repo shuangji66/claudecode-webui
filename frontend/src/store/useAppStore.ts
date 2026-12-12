@@ -4054,7 +4054,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 留着它只会让一个 shell 在后台跑到页面关闭。
       dropRightTabsScope(id);
       // 附件清单同理；服务端的字节也要释放引用（没有别的草稿引用它时后端就地删掉，
-      // 不然一份截图要一直躺到 30 天 TTL 过期）。
+      // 不然一份截图会一直躺在附件目录里——不自动清理之后它再没人来收）。
       dropDraftAttachments(id);
       void dropDraftAttachmentsOnServer(id);
       set((s) => {

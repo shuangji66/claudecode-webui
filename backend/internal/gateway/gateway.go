@@ -317,13 +317,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/conversations/orphans", s.authed(s.handleListOrphanConversations))
 	s.mux.HandleFunc("POST /api/conversations/orphans/purge", s.authed(s.handlePurgeOrphanConversations))
 	s.mux.HandleFunc("POST /api/conversations/fork", s.authed(s.handleForkConversation))
-	// 草稿附件字节（刷新页面之后把输入框里的图捡回来）。字节放服务端是因为
+	// 附件字节（上传落盘 + 刷新页面之后把输入框里的附件捡回来）。字节放服务端是因为
 	// localStorage 装不下 5MB 的截图；草稿正文与附件清单仍在浏览器本地。
 	s.mux.HandleFunc("POST /api/attachments", s.authed(s.handlePutDraftAttachment))
 	s.mux.HandleFunc("GET /api/attachments", s.authed(s.handleGetDraftAttachment))
 	s.mux.HandleFunc("DELETE /api/attachments", s.authed(s.handleDeleteDraftAttachment))
 	s.mux.HandleFunc("POST /api/attachments/rebind", s.authed(s.handleRebindDraftAttachments))
 	s.mux.HandleFunc("POST /api/attachments/drop", s.authed(s.handleDropDraftAttachments))
+	// 设置 → 附件的列表与删除。**与上面那组是两件事**：上面按草稿键/内容地址
+	// 操作单份字节，这里列全部并支持批量删。不自动清理之后，这是唯一的清理入口。
+	s.mux.HandleFunc("GET /api/attachments/all", s.authed(s.handleListAttachments))
+	s.mux.HandleFunc("POST /api/attachments/delete", s.authed(s.handleDeleteAttachments))
+	// 「清理草稿附件」：只删没有任何草稿引用的字节（发出去后释放失败的、草稿被丢掉的）。
+	// **有引用的一个都不动**——那是用户明天还想发的图。
+	s.mux.HandleFunc("POST /api/attachments/purge", s.authed(s.handlePurgeDraftAttachments))
 	// 自动化任务（宿主级调度）：任务列表 / 增删改 / 暂停恢复 / 立即执行 / 运行记录。
 	s.mux.HandleFunc("GET /api/schedules", s.authed(s.handleListSchedules))
 	s.mux.HandleFunc("POST /api/schedules", s.authed(s.handleCreateSchedule))

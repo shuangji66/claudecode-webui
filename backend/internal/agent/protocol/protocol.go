@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -195,6 +196,15 @@ type Attachment struct {
 	Name      string
 	MediaType string
 	Data      []byte
+	// Path 是这份字节在服务端附件目录里的**可读落盘路径**（`files/<sha>/<原名>`）。
+	//
+	// 非空时，文本类附件**不再内联内容**，改成给模型一条路径指令（见
+	// `fileHandleText`）——模型自己去 `Read`，省下这一次的上下文。
+	// 空表示「没有可读副本」，退回内联（老部署、或建别名失败时）。
+	//
+	// **图片与 PDF 不走这条路**：它们走原生 image / document content block，
+	// 模型直接看到，比「先 Read 一次」好得多（对齐 dsh 的分工）。
+	Path string
 }
 
 // UserText 构造一条纯文本用户消息。
@@ -252,6 +262,29 @@ func ReplayUserUUID(raw json.RawMessage) string {
 // 图片走 Anthropic 的 image content block，PDF 走 document block；
 // 文本文件在服务端解码后作为 text block 附在提示词后面。这样 CLI 与
 // 上游 API 都按原生多模态消息处理，不需要把文件塞进 JSON 字符串。
+// fileHandleText 是「文本类附件走路径引用」时模型看到的那段文字。
+//
+// 措辞对齐 dsh 的 `fileHandleText`（`dsh-llm/src/content.ts`），要点四条，缺一条
+// 模型就会做错事：
+//  1. **名字 + 字节数 + digest 前缀**：让它能判断这份文件是不是自己要的（同一次
+//     上传多个同名文件时，靠 digest 区分）。
+//  2. **明确说「用你的文件工具去读」**：不写的话模型倾向于「我已经看过这个文件了」
+//     直接开始答——而这正是内联时代留下的习惯。
+//  3. **明确说「要改就先复制到可写位置」**：附件目录是只读副本，直接改会污染
+//     别的对话引用的同一份字节（内容寻址，一份字节可能被多条对话引用）。
+//  4. **明确说「没读之前不要声称读过」**：这是 dsh 那句 `never claim to have
+//     inspected it before reading` 的直译，实测能明显减少凭空描述文件内容。
+func fileHandleText(name string, size int64, path string) string {
+	quoted := func(s string) string { return strconv.Quote(s) }
+	return fmt.Sprintf(
+		"[File %s (%d bytes): a verbatim read-only copy is saved at %s. "+
+			"Read that path with your file tools when its contents are needed; "+
+			"copy it to a writable location before modifying it. "+
+			"Do not claim to have inspected it before reading.]",
+		quoted(name), size, quoted(path),
+	)
+}
+
 func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) []byte {
 	content := make([]map[string]any, 0, len(attachments)+1)
 	if text != "" {
@@ -279,6 +312,22 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 				},
 			})
 		default:
+			// 文本类附件：有可读落盘路径就给路径，让模型自己 Read；没有才内联。
+			//
+			// **这是与 dsh 对齐的那一步**（`dsh-llm/src/content.ts` 的 `fileHandleText`）：
+			// 内联把整份文件塞进上下文，一次就占掉几千 token，而模型多数时候只需要
+			// 读其中一段。给路径 + 一条明确指令之后，模型按需 `Read`（还能 `grep`）。
+			//
+			// 为什么不是「总是给路径」：老部署的附件目录可能不在 `--add-dir` 里
+			// （模型读不到），那时给路径就是给一个必然 ENOENT 的指令——不如内联。
+			// 判据由调用方决定（`Path` 为空即内联），这里只认 `Path`。
+			if a.Path != "" {
+				content = append(content, map[string]any{
+					"type": "text",
+					"text": fileHandleText(a.Name, int64(len(a.Data)), a.Path),
+				})
+				continue
+			}
 			name := strings.NewReplacer("\"", "'", "\n", " ", "\r", " ").Replace(a.Name)
 			content = append(content, map[string]any{
 				"type": "text",

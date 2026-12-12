@@ -809,3 +809,12 @@ export function IconLogout(props: Props) {
     </Svg>
   );
 }
+
+// 附件：回形针。与「文件」（IconFile，纸页）区分：这里指的是「随消息附上去的东西」。
+export function IconPaperclip(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M20 11.5l-8.1 8.1a4.8 4.8 0 0 1-6.8-6.8l8.5-8.5a3.2 3.2 0 1 1 4.5 4.5l-8.5 8.5a1.6 1.6 0 0 1-2.3-2.3l7.9-7.9" />
+    </Svg>
+  );
+}

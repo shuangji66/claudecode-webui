@@ -401,6 +401,44 @@ describe("附件回显去重", () => {
     });
     expect(items).toHaveLength(1);
   });
+
+  // 新形态：文本附件不再内联内容，消息里只有一条路径指令（见 protocol.fileHandleText）。
+  // 回放必须把它认成「附件：名字」，否则那整段指令文字会当成用户说的话铺在气泡里。
+  it("路径引用的附件也能从气泡里认回名字", () => {
+    const handle =
+      '[File "a.txt" (12 bytes): a verbatim read-only copy is saved at ' +
+      '"/data/attachments/files/ab/abc/a.txt". Read that path with your file tools ' +
+      'when its contents are needed; copy it to a writable location before modifying it. ' +
+      'Do not claim to have inspected it before reading.]';
+    let items: Item[] = appendUser([], "读一下\n附件：a.txt");
+    items = applyCLI(items, {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "读一下" },
+          { type: "text", text: handle },
+        ],
+      },
+    });
+    expect(items).toHaveLength(1);
+  });
+
+  it("路径引用里的转义引号能还原成真名字", () => {
+    const handle =
+      '[File "a\\"b.txt" (3 bytes): a verbatim read-only copy is saved at "/x".]';
+    let items: Item[] = [];
+    items = applyCLI(items, {
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: handle }],
+      },
+    });
+    // 只有附件、没有正文：气泡里写「附件：a"b.txt」。
+    expect(items).toHaveLength(1);
+    expect((items[0] as Extract<Item, { kind: "user" }>).text).toBe('附件：a"b.txt');
+  });
 });
 
 describe("applyCLI timestamp", () => {

@@ -23,8 +23,19 @@ import { type Raw, asRecord, nextId, seqOf } from "./raw";
 
 import { applyTaskNotification, isAgentTool, subagentFromResult } from "./task";
 
-/** 文本文件附件的回显形态：`<file name="a.txt">…</file>`（见 protocol.UserMessage）。 */
+/**
+ * 文本类附件在转录里的两种形态（见 `protocol.UserMessageWith`）：
+ *
+ * 1. **路径引用**（新）：`[File "a.txt" (12 bytes): a verbatim read-only copy is saved at
+ *    "/…/files/ab/abc…/a.txt". Read that path …]`——文本附件不再内联内容，只给路径。
+ * 2. **内联**（旧转录，以及存储不可用时的降级）：`<file name="a.txt">…</file>`。
+ *
+ * **两种都要认**：只认新的，翻到旧对话时那几行内联全文会被当成用户说的话显示出来
+ * （一大段文件内容铺在气泡里）；只认旧的，新消息的附件名会从气泡里消失。
+ */
 const FILE_BLOCK_RE = /^<file name="([^"]*)">/;
+/** 路径引用的形态；文件名允许含转义引号，所以用非贪婪匹配到 `" (`。 */
+const FILE_HANDLE_RE = /^\[File "(.*?)" \(\d+ bytes\)/;
 
 /**
  * 插话广播可以跨过的「刚落地的 result」窗口。
@@ -37,8 +48,17 @@ const RECENT_RESULT_WINDOW_MS = 5_000;
 function fileNameOfBlock(block: unknown): string | undefined {
   const text = asRecord(block)?.text;
   if (typeof text !== "string") return undefined;
-  const m = FILE_BLOCK_RE.exec(text);
-  return m?.[1] || undefined;
+  const inline = FILE_BLOCK_RE.exec(text);
+  if (inline?.[1]) return inline[1];
+  const handle = FILE_HANDLE_RE.exec(text);
+  if (!handle?.[1]) return undefined;
+  // 路径引用里的名字是 Go 的 `strconv.Quote` 转义过的：先按 JSON 字符串还原
+  // （`\"` → `"`、`\\` → `\`），失败就原样用——显示成 `a\"b.txt` 也比丢掉好。
+  try {
+    return JSON.parse(`"${handle[1]}"`) as string;
+  } catch {
+    return handle[1];
+  }
 }
 
 /** 回显与本地气泡是否同一条消息：比提示词前缀，不比附件名（CLI 不带文件名）。 */

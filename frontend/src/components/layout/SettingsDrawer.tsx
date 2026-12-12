@@ -6,6 +6,7 @@ import { SettingsPane, SettingsSurface } from "./settings/SettingsSurface";
 import { SettingsPaneActive, SettingsToastProvider, SettingsToastViewport } from "./settings/SettingsToast";
 import { AccelerateSettings } from "./settings/AccelerateSettings";
 import { AccessSettings } from "./settings/AccessSettings";
+import { AttachmentsSettings } from "./settings/AttachmentsSettings";
 import { CliSettings } from "./settings/CliSettings";
 import { DirsSettings } from "./settings/DirsSettings";
 import { GeneralSettings } from "./settings/GeneralSettings";
@@ -20,6 +21,7 @@ import {
   IconGitHub,
   IconInfo,
   IconLock,
+  IconPaperclip,
   IconSettings,
   IconTerminal,
 } from "../common/Icons";
@@ -32,7 +34,7 @@ import {
 // 内容区凭空消失再出现，比多下载 19 KB 显眼得多。**仍然门住的是「挂载」**（下面的
 // `visited`）：各页 `useEffect` 一挂载就发请求（目录列表、claude 状态、沙箱状态），
 // 全部常驻会让「打开设置」变成一次并发拉取。
-type Tab = "general" | "cli" | "dirs" | "proxy" | "deploy" | "runtimes" | "access" | "about";
+type Tab = "general" | "cli" | "dirs" | "attachments" | "proxy" | "deploy" | "runtimes" | "access" | "about";
 
 /**
  * 某一页这一帧要不要渲染。
@@ -118,6 +120,9 @@ export function SettingsDrawer({
             <NavItem active={tab === "dirs"} icon={<IconFolder size={16} />} onClick={() => setTab("dirs")}>
               {t("目录", "Folders")}
             </NavItem>
+            <NavItem active={tab === "attachments"} icon={<IconPaperclip size={16} />} onClick={() => setTab("attachments")}>
+              {t("附件", "Attachments")}
+            </NavItem>
             <NavItem active={tab === "proxy"} icon={<IconGauge size={16} />} onClick={() => setTab("proxy")}>
               {t("加速", "Speed")}
             </NavItem>
@@ -154,6 +159,11 @@ export function SettingsDrawer({
             <SettingsPane active={tab === "dirs"} mount={paneMounted(tab, "dirs", visited)}>
               <SettingsPaneActive active={tab === "dirs"}>
                 <DirsSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "attachments"} mount={paneMounted(tab, "attachments", visited)}>
+              <SettingsPaneActive active={tab === "attachments"}>
+                <AttachmentsSettings />
               </SettingsPaneActive>
             </SettingsPane>
             <SettingsPane active={tab === "proxy"} mount={paneMounted(tab, "proxy", visited)}>

@@ -241,6 +241,17 @@ export function Composer({
   // `files` 一变，预览会自己关掉。
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  /**
+   * 正在上传的附件进度：`附件 id（前端随机 id）→ 已传字节 / 总字节`。
+   *
+   * 只在「还没拿到内容地址」的那段时间里有值——上传成功后这一条就删掉，芯片上
+   * 那条细进度条随之消失。**不放进 `PendingAttachment`**：那是附件的持久形状，
+   * 会被写进草稿清单与服务端，进度是纯 UI 的瞬时状态，混进去会让「刷新之后还在」
+   * 那条链路上多出一个永远为 0 的字段。
+   *
+   * 用 state 而不是 ref：进度要驱动重渲染，ref 改了不会重画。
+   */
+  const [uploadProgress, setUploadProgress] = useState<Record<string, { loaded: number; total: number }>>({});
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   // 待发送的面板里同一时刻只展开一个编辑框（entries 是异步来的，id 对不上就自动收起）。
   const [editingQueued, setEditingQueued] = useState<{ id: string; text: string; attachments: WireAttachment[] } | null>(
@@ -413,7 +424,19 @@ export function Composer({
    * 上传是后台的：`addFiles` 不等它（5MB 的图走局域网也要几百毫秒，用户不该盯着
    * 转圈）。代价是「粘贴完立刻刷新」仍会丢图——但那一瞬间它本来也没存下来。
    */
-  const persistFiles = (next: PendingAttachment[], previous: PendingAttachment[], key = draftKeyRef.current) => {
+  /**
+   * 把一批附件写进输入框的 state 与草稿清单。
+   *
+   * `keepBytes` 决定「从输入框里消失的附件要不要释放服务端引用」：
+   *  - **删掉（默认 false）**：用户不要了，释放引用；没有别的草稿引用时后端删字节。
+   *  - **发出去（true）**：**不能释放**，见下面 `submit` 里的说明。
+   */
+  const persistFiles = (
+    next: PendingAttachment[],
+    previous: PendingAttachment[],
+    key = draftKeyRef.current,
+    keepBytes = false,
+  ) => {
     setFiles(next);
     // 用户动手了：作废还没回来的恢复（见上面 `restoreSeq` 的说明），否则慢网下
     // 一次恢复能把刚粘进去的附件整批覆盖掉。
@@ -423,11 +446,15 @@ export function Composer({
     // 被移除的附件：释放服务端引用（没有别的草稿引用时后端就地删掉字节）。
     for (const gone of previous) {
       if (kept.has(gone.id)) continue;
-      if (isContentId(gone.id)) void releaseDraftAttachment(key, gone.id);
-      // 还在上传中的那条（随机 id）也要记住「别再写回清单」：用户删掉它 / 把它发出去
-      // 之后，上传完成时那个 then 回调不能把它又塞回草稿清单里（发出去的消息不该在
-      // 输入框里留下自己的附件）。
-      else cancelledUploads.current.add(gone.id);
+      if (isContentId(gone.id)) {
+        // 已经在服务端：删掉时释放引用；**发出去时不释放**（`keepBytes`，见 submit）。
+        if (!keepBytes) void releaseDraftAttachment(key, gone.id);
+      } else {
+        // 还在上传中的那条（随机 id）**无论哪种情况都要登记**：上传完成时那个 then
+        // 回调不能把它又塞回草稿清单——删掉的附件不该复活，发出去的更不该在输入框里
+        // 留下自己的影子。这一条与 `keepBytes` 无关（它管的是字节，不是清单）。
+        cancelledUploads.current.add(gone.id);
+      }
     }
     // 清单按**输入框里的顺序**写，但只写已经在服务端的那几条（内容地址）。
     //
@@ -440,8 +467,23 @@ export function Composer({
     );
     for (const file of next) {
       if (isContentId(file.id)) continue; // 已经在服务端了
-      void uploadDraftAttachment(key, file).then((id) => {
-        // 上传期间它被删掉 / 被发出去了：字节留在服务端没人引用（TTL 会清），
+      // 进度条的分母用文件大小（XHR 的 `total` 在部分浏览器里是 0，见
+      // `uploadDraftAttachment`）。**没有进度事件时也要有值**：一条 0% 的进度条
+      // 比「什么都没有」更能说明「正在传」，而局域网里几毫秒就传完了，
+      // 不先摆一条出来，用户只会看到芯片闪一下就变了 id。
+      setUploadProgress((prev) => ({ ...prev, [file.id]: { loaded: 0, total: file.size } }));
+      void uploadDraftAttachment(key, file, (loaded, total) => {
+        if (cancelledUploads.current.has(file.id)) return;
+        setUploadProgress((prev) => ({ ...prev, [file.id]: { loaded, total } }));
+      }).then((id) => {
+        // 上传结束（成功或失败）：把这条进度删掉，芯片回到常态。
+        setUploadProgress((prev) => {
+          if (!(file.id in prev)) return prev;
+          const nextProgress = { ...prev };
+          delete nextProgress[file.id];
+          return nextProgress;
+        });
+        // 上传期间它被删掉 / 被发出去了：字节留在服务端没人引用，
         // 但绝不能补回草稿清单——那会让「已经发出去的附件」重新出现在输入框里。
         if (!id || cancelledUploads.current.has(file.id)) return;
         // 内容地址就是真正的 id（内容寻址）：按**输入框里的位置**插回清单，
@@ -467,6 +509,24 @@ export function Composer({
           current.splice(insertAt, 0, ref);
         }
         writeDraftAttachments(key, current);
+        // **`files` state 里的 id 也必须换成内容地址**。
+        //
+        // 踩过：这里原来只写 localStorage 清单，state 里那条一直是上传前的随机 id。
+        // 后果有两个，都很隐蔽：
+        //  1. 发送时 `persistFiles([], files, sendKey)` 拿到的 `gone.id` 不是内容地址，
+        //     `isContentId` 为假 → 走 `cancelledUploads` 分支，**服务端引用永远不释放**；
+        //  2. 附件芯片的 key 一直是随机 id，重新上传/恢复时对不上。
+        // 症状是「附件目录里躺着已经发出去的字节，refs 还挂在对话上」——界面看不出来，
+        // 只有翻索引才发现，而「清理草稿附件」也清不掉它（它确实有引用）。
+        //
+        // 用函数式更新而不是 `setFiles(next)`：这条回调是异步的，期间用户可能又加了
+        // 别的附件，整份替换会把它们抹掉。
+        setFiles((prev) =>
+          prev.some((f) => f.id === file.id) ? prev.map((f) => (f.id === file.id ? { ...f, id } : f)) : prev,
+        );
+        // 预览是按 id 找的（`files.find(f => f.id === previewId)`）：id 一换，
+        // 正开着的那张图会自己关掉。把预览的 id 一起换过去。
+        setPreviewId((prev) => (prev === file.id ? id : prev));
       });
     }
   };
@@ -621,7 +681,7 @@ export function Composer({
     //
     // **键必须是 sendKey**（发送那一刻的对话），不是此刻的 `draftKeyRef`：用户
     // 可能在等 `onSend` 的时候切走了，按新键释放会去删一个根本没引用过这些字节的
-    // 草稿，真正的引用就留在旧键上没人管（要等 30 天 TTL 才清）。
+    // 草稿，真正的引用就留在旧键上没人管（只能等用户在「设置 → 附件」里手动删）。
     writeDraftAttachments(sendKey, []);
     if (movedTo) writeDraftAttachments(movedTo, []);
     if (!afterKey || afterKey === sendKey || movedTo) {
@@ -635,7 +695,23 @@ export function Composer({
       editorRef.current?.clear();
     }
     setCaret(0);
-    persistFiles([], files, sendKey);
+    // **`keepBytes = true`：发出去的附件不能释放服务端引用。**
+    //
+    // 两种附件的寿命不一样，这里必须区分：
+    //   - **图片 / PDF** 内联进了消息（原生 content block），字节发完就没用了；
+    //     但后端在发送时已经给文本类登记了 `sent:` 永久引用（见 `attachstore.Pin`），
+    //     图片没有——它们的字节确实可以随草稿引用一起消失。
+    //   - **文本** 的路径进了消息正文，与转录同寿。前端这里一 `Unref`，草稿键没了，
+    //     后端就只剩 `sent:` 那一条引用撑着——这正是要的效果（字节留下、草稿账清掉）。
+    //
+    // 踩过：早先一视同仁地 `Unref`，而当时后端只 `Put("")`（不登记引用），于是
+    // 发出去的文本附件在索引里消失、`files/` 里留下一个硬链接数从 2 变 1 的孤儿文件，
+    // 谁都清不掉，而消息里那条路径已经 404。
+    //
+    // 图片为什么也走 `keepBytes`：`persistFiles` 是按「整批」处理的，逐条判断会把
+    // 逻辑拆成两处、容易漂。多留一份图片字节的代价只是磁盘（用户在设置页能删），
+    // 而少留一份文本字节的代价是**历史对话永久损坏**。宁可多留。
+    persistFiles([], files, sendKey, true);
     setFileError(null);
     // 手机上把软键盘收起来：消息已经交出去了（直接发或进待发送队列），而键盘还占着
     // 半屏——挡住的正是刚发出去的那条与随后的回复。桌面不 blur：按 Enter 之后
@@ -1221,43 +1297,70 @@ export function Composer({
         )}
         {files.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1.5">
-            {files.map((f) => (
-              <div key={f.id} className="flex max-w-full items-center gap-1.5 rounded-lg border border-line bg-panel/60 px-1.5 py-1">
-                {f.kind === "image" ? (
+            {files.map((f) => {
+              // 正在上传：芯片底部画一条细进度条（对齐 dsh 的 FileCard）。
+              // 没有这条进度时，局域网里传得快、大文件传得慢，用户分不出「在传」
+              // 与「卡住了」——而这个芯片本来就是唯一的上传状态显示。
+              const progress = uploadProgress[f.id];
+              const percent = progress && progress.total > 0
+                ? Math.min(100, Math.round((progress.loaded / progress.total) * 100))
+                : 0;
+              return (
+                <div
+                  key={f.id}
+                  className="relative flex max-w-full items-center gap-1.5 overflow-hidden rounded-lg border border-line bg-panel/60 px-1.5 py-1"
+                  aria-busy={progress !== undefined}
+                >
+                  {f.kind === "image" ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewId(f.id)}
+                      className="shrink-0 cursor-zoom-in rounded"
+                      aria-label={t(`预览 ${f.name}`, `Preview ${f.name}`)}
+                      title={t("点开看大图", "Open a larger view")}
+                    >
+                      <img src={attachmentDataUrl(f)} alt="" className="h-7 w-7 rounded object-cover" />
+                    </button>
+                  ) : (
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-canvas text-muted">
+                      <IconFile size={15} />
+                    </span>
+                  )}
+                  <span className="min-w-0">
+                    <span className="block max-w-[10rem] truncate text-[10.5px] text-ink">{f.name}</span>
+                    <span className="block text-[9px] text-faint">
+                      {progress
+                        ? t(`上传中 ${percent}%`, `Uploading ${percent}%`)
+                        : formatBytes(f.size)}
+                    </span>
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setPreviewId(f.id)}
-                    className="shrink-0 cursor-zoom-in rounded"
-                    aria-label={t(`预览 ${f.name}`, `Preview ${f.name}`)}
-                    title={t("点开看大图", "Open a larger view")}
+                    onClick={() => {
+                      persistFiles(
+                        files.filter((x) => x.id !== f.id),
+                        files,
+                      );
+                      setFileError(null);
+                    }}
+                    className="rounded p-0.5 text-faint hover:text-danger"
+                    aria-label={t(`移除 ${f.name}`, `Remove ${f.name}`)}
                   >
-                    <img src={attachmentDataUrl(f)} alt="" className="h-7 w-7 rounded object-cover" />
+                    <IconClose size={12} />
                   </button>
-                ) : (
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-canvas text-muted">
-                    <IconFile size={15} />
-                  </span>
-                )}
-                <span className="min-w-0">
-                  <span className="block max-w-[10rem] truncate text-[10.5px] text-ink">{f.name}</span>
-                  <span className="block text-[9px] text-faint">{formatBytes(f.size)}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    persistFiles(
-                      files.filter((x) => x.id !== f.id),
-                      files,
-                    );
-                    setFileError(null);
-                  }}
-                  className="rounded p-0.5 text-faint hover:text-danger"
-                  aria-label={t(`移除 ${f.name}`, `Remove ${f.name}`)}
-                >
-                  <IconClose size={12} />
-                </button>
-              </div>
-            ))}
+                  {progress && (
+                    // 细到 2px：芯片本来就小，再粗就喧宾夺主。`bottom-0` 贴边，
+                    // 父级 `overflow-hidden` 保证它不会溢出圆角。
+                    <span className="absolute inset-x-0 bottom-0 h-0.5 bg-line/50" aria-hidden>
+                      <span
+                        className="block h-full bg-brand transition-[width] duration-150"
+                        style={{ width: `${percent}%` }}
+                      />
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
         {fileError && <p className="mb-1.5 text-[10.5px] text-danger">{fileError}</p>}

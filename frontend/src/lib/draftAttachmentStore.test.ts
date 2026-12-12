@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: Array<{ url: string; init?: RequestInit }> = [];
 let reply: unknown = null;
@@ -131,5 +131,97 @@ describe("release / rebind / drop", () => {
     await dropDraftAttachmentsOnServer("s 1");
     expect(calls[0].url).toBe("/api/attachments/drop?key=s%201");
     expect(calls[0].init?.method).toBe("POST");
+  });
+});
+
+describe("uploadDraftAttachment 带进度（走 XHR）", () => {
+  /** 造一个够用的 XMLHttpRequest 桩：能记录 open/send，并能手动触发进度与完成。 */
+  function stubXhr(replyBody: string, status = 200) {
+    const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+    class FakeXhr {
+      status = 0;
+      responseText = "";
+      upload: { onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      private record = { url: "", headers: {} as Record<string, string>, body: "" };
+      open(_method: string, url: string) {
+        this.record.url = url;
+      }
+      setRequestHeader(name: string, value: string) {
+        this.record.headers[name] = value;
+      }
+      send(body: string) {
+        this.record.body = body;
+        sent.push(this.record);
+        // 异步完成：先给一次 50% 进度，再落定结果。
+        queueMicrotask(() => {
+          this.upload.onprogress?.({ loaded: 4, total: 8, lengthComputable: true });
+          this.upload.onprogress?.({ loaded: 8, total: 8, lengthComputable: true });
+          this.status = status;
+          this.responseText = replyBody;
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXhr as unknown as typeof XMLHttpRequest);
+    return sent;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("有进度回调时走 XHR，并把进度报给调用方", async () => {
+    const sent = stubXhr(JSON.stringify({ id: sha, size: 8 }));
+    const seen: number[] = [];
+    const got = await uploadDraftAttachment("s1", attachment, (loaded) => seen.push(loaded));
+    expect(got).toBe(sha);
+    expect(seen).toEqual([4, 8]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe("/api/attachments");
+    // 鉴权头与 `apiFetch` 同一口径。
+    expect(sent[0].headers["Content-Type"]).toBe("application/json");
+    const body = JSON.parse(sent[0].body) as Record<string, unknown>;
+    expect(body).toMatchObject({ key: "s1", name: "截图.png", media_type: "image/png" });
+  });
+
+  it("XHR 非 2xx 时返回空串（与 fetch 路同一语义）", async () => {
+    stubXhr("{}", 503);
+    await expect(uploadDraftAttachment("s1", attachment, () => {})).resolves.toBe("");
+  });
+
+  it("XHR 响应不是 JSON 时返回空串", async () => {
+    stubXhr("not json");
+    await expect(uploadDraftAttachment("s1", attachment, () => {})).resolves.toBe("");
+  });
+
+  it("lengthComputable 为 false 时用文件大小当分母", async () => {
+    const denominators: number[] = [];
+    class FakeXhr {
+      status = 200;
+      responseText = JSON.stringify({ id: sha });
+      upload: { onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        queueMicrotask(() => {
+          // total 是 0 且不可计算：分母必须回落到 attachment.size（8）。
+          this.upload.onprogress?.({ loaded: 3, total: 0, lengthComputable: false });
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXhr as unknown as typeof XMLHttpRequest);
+    await uploadDraftAttachment("s1", attachment, (_loaded, total) => denominators.push(total));
+    expect(denominators).toEqual([8]);
   });
 });

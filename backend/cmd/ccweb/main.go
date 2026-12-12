@@ -152,9 +152,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 草稿附件字节：刷新页面之后把输入框里的图捡回来（见 internal/attachstore）。
+	// 附件字节：上传落盘 + 刷新页面之后把输入框里的附件捡回来（见 internal/attachstore）。
 	// 目录不存在时第一次写入才创建，所以数据目录只读的部署也能正常启动。
-	attachStore := attachstore.New(filepath.Join(cfg.DataDir, "attachments"), attachStoreTTL)
+	//
+	// **ttl 传 0 = 不自动清理**。理由见 attach_sweep.go 与 attachstore 的包注释：
+	// 附件进了消息正文之后与转录同寿，自动删会留下指向不存在路径的指令。
+	// 清理交给用户在「设置 → 附件」里做。
+	attachStore := attachstore.New(filepath.Join(cfg.DataDir, "attachments"), 0)
 
 	// claude 二进制只来自按版本下载到数据目录的托管版本，由设置页选择生效版本。
 	claudeMgr, err := claudebin.Open(cfg.ClaudeVersions)
@@ -416,6 +420,18 @@ func main() {
 		return append(sandboxMgr.PathDirs(), runtimeMgr.PathDirs()...)
 	})
 
+	// 附件目录要额外授权给模型（`--add-dir`）。
+	//
+	// 文本类附件不再内联进消息，改成给一条路径让模型自己 `Read`（对齐 dsh 的
+	// `fileHandleText`）。那条路径在会话 cwd 之外，不 `--add-dir` 的话沙箱会拦下
+	// 或每读一次弹一张审批卡——「多读一轮」就变成「多问一轮」。
+	//
+	// 只加 `attachments/files`（可读别名那一层），不加整个附件根：`blobs/` 里是
+	// 裸 sha 文件名的字节，对模型没有意义；`index.json` 里还有别的对话的引用关系。
+	mgr.SetAddDirs(func() []string {
+		return []string{filepath.Join(attachStore.Root(), "files")}
+	})
+
 	srv := gateway.New(gateway.Deps{
 		Cfg:           cfg,
 		Guard:         authz.New(cfg.AuthToken),
@@ -507,10 +523,6 @@ func main() {
 	startClaudeUpdateWatch(watchCtx, claudeMgr, srv, claudeUpdateInterval, logger)
 
 	go scheduleRunner.Start(watchCtx)
-
-	// 过期草稿附件的后台清理（见 attach_sweep.go：草稿清单在浏览器里，用户可能再也
-	// 不回来释放引用，没有 TTL 数据目录只增不减）。
-	startAttachSweep(watchCtx, attachStore, logger)
 
 	// 收到 TERM/INT 时优雅退出：关掉全部子进程，避免 claude 变孤儿。
 	//

@@ -17,6 +17,7 @@ import (
 
 	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/session"
+	"ccweb/backend/internal/attachstore"
 	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/conversation"
@@ -1149,7 +1150,9 @@ func TestApplyProxyKeepsIDWhenResumeFails(t *testing.T) {
 }
 
 func TestDecodeAttachments(t *testing.T) {
-	atts, err := decodeAttachments([]wireAttachment{
+	srv, _ := newTestServer(t, "")
+	srv.d.Attachments = attachstore.New(t.TempDir(), 0)
+	atts, err := srv.decodeAttachments("sid-1", []wireAttachment{
 		{Name: "a.png", MediaType: "image/png", Data: base64.StdEncoding.EncodeToString([]byte("png"))},
 		{Name: "a.txt", MediaType: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte("hello"))},
 	})
@@ -1159,11 +1162,43 @@ func TestDecodeAttachments(t *testing.T) {
 	if len(atts) != 2 || string(atts[0].Data) != "png" || string(atts[1].Data) != "hello" {
 		t.Fatalf("atts = %+v", atts)
 	}
-	if _, err := decodeAttachments([]wireAttachment{{Name: "x.zip", MediaType: "application/zip", Data: "AAAA"}}); err == nil {
+	// 图片走原生 content block，不需要可读路径。
+	if atts[0].Path != "" {
+		t.Fatalf("图片不该有可读路径: %q", atts[0].Path)
+	}
+	// 文本类拿到可读落盘路径，模型据此 Read（不再内联内容）。
+	if atts[1].Path == "" {
+		t.Fatal("文本附件应当有可读路径")
+	}
+	// 而且**钉住了**：前端发送后会 Unref 草稿键，只有 `sent:` 引用能保住字节，
+	// 否则消息里那条路径永久 404（踩过）。
+	id := attachstore.Hash(atts[1].Data)
+	if err := srv.d.Attachments.Unref("s1", id); err != nil {
+		t.Fatalf("Unref: %v", err)
+	}
+	if _, err := srv.d.Attachments.Get(id); err != nil {
+		t.Fatalf("发出去的文本附件被删了: %v", err)
+	}
+	if _, err := srv.decodeAttachments("sid-1", []wireAttachment{{Name: "x.zip", MediaType: "application/zip", Data: "AAAA"}}); err == nil {
 		t.Fatal("不支持的类型应报错")
 	}
-	if _, err := decodeAttachments([]wireAttachment{{Name: "x.txt", MediaType: "text/plain", Data: "不是 base64"}}); err == nil {
+	if _, err := srv.decodeAttachments("sid-1", []wireAttachment{{Name: "x.txt", MediaType: "text/plain", Data: "不是 base64"}}); err == nil {
 		t.Fatal("非法 base64 应报错")
+	}
+}
+
+// 存储不可用时不能拦住发送：退化成内联（`Path` 为空），消息照发。
+func TestDecodeAttachments存储缺席时退回内联(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	srv.d.Attachments = nil
+	atts, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "a.txt", MediaType: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte("hello"))},
+	})
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(atts) != 1 || atts[0].Path != "" {
+		t.Fatalf("没有存储时应当退回内联，得到 %+v", atts)
 	}
 }
 

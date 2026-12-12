@@ -1,4 +1,4 @@
-// Package attachstore 保存「输入框草稿里的附件字节」，让刷新页面之后还能捡回来。
+// Package attachstore 保存「输入框里挂着的附件字节」，让刷新页面之后还能捡回来。
 //
 // 为什么需要它：草稿正文一直存在浏览器 localStorage 里（见前端 lib/drafts.ts），
 // 附件却只在 React state 里——刷新、APP 被杀、切回标签页都会丢。附件是 File/base64，
@@ -11,10 +11,26 @@
 //
 // 三条不变量：
 //  1. **内容寻址**：id 就是字节的 sha256。同一张图粘贴两次只占一份，重传是幂等的。
-//  2. **按会话分目录**：id 是全局摘要，但归属按 `cwd` 记（见 Index），删一条对话只清
-//     它自己那份引用；字节本身在最后一个引用消失后才删。
-//  3. **会过期**：草稿是临时状态，没人引用的字节留 N 天后自动清掉（见 Sweep）。
-//     不做这一步，一年下来数据目录里会躺满别人随手粘贴过的截图。
+//  2. **按草稿键记引用**：id 是全局摘要，引用集合记「哪条草稿在用它」；删一条对话只清
+//     它自己那份引用，字节本身在最后一个引用消失后才删。
+//  3. **不自动过期**（见下面「为什么取消了 TTL」）。
+//
+// # 为什么取消了 TTL
+//
+// 这里曾经有一份 30 天 TTL + 后台 Sweep：没人引用的字节 30 天后自动删。取消它的原因是
+// **附件从「草稿临时状态」变成了「模型要 Read 的文件」**（对齐 DSH：上传落进统一目录，
+// 消息里给路径，模型自己去读）。
+//
+// 一旦附件进了消息正文，它就与转录同寿：转录是永久保留的，附件 30 天后消失会留下
+// 一条指向不存在路径的指令——用户翻到三个月前的对话，模型读文件报 ENOENT，而界面上
+// 什么都看不出来。**「转录永久、附件有时限」这个组合本身就是错的**，只能二选一。
+//
+// 选「不自动删」还有一个理由：DSH 也不删（`dsh-attachment-local` 的 Config 里没有任何
+// 保留期选项，全包只有两处 unlink，都是写入失败时的回滚）。它靠的是「用户自己管
+// 数据目录」。这里补一个界面来管：设置 → 附件，列出全部字节，支持单个/批量删除。
+//
+// 代价说清楚：**磁盘只增不减**，除非用户去设置里删。所以列表必须给出总占用，
+// 让人能判断该不该清。
 package attachstore
 
 import (
@@ -25,10 +41,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"ccweb/backend/internal/atomicfile"
 )
@@ -62,8 +80,18 @@ type indexEntry struct {
 	// 用集合而不是计数：同一条草稿反复保存同一份附件不能把引用数越加越多，
 	// 而「两个对话都引用了同一张图」必须两边都记着，删掉一个不能把字节带走。
 	Refs map[string]bool `json:"refs,omitempty"`
-	// At 是最后一次被引用的时间（unix ms），Sweep 按它判过期。
+	// At 是最后一次被引用的时间（unix ms）。
+	//
+	// 它不再是「过期判定」（TTL 已取消，见包注释），而是**设置页的「上传时间」**。
+	// 同一份字节被重新引用时会刷新——内容寻址意味着重传是幂等的，用户感知上
+	// 「我刚传的这份」就该显示成刚刚，而不是几个月前第一次传它的时间。
 	At int64 `json:"at"`
+	// Created 是第一次落盘的时间（unix ms），**永不刷新**。
+	//
+	// 与 `At` 分开是因为设置页要按「什么时候进来的」排序与显示；只有 `At` 的话，
+	// 一份三个月前传的字节只要今天被某条草稿重新引用一次，就会跳到列表最前面，
+	// 用户找不着它。老索引里没有这个字段（0），读取时回落 `At`。
+	Created int64 `json:"created,omitempty"`
 }
 
 const indexVersion = 1
@@ -81,7 +109,10 @@ type Store struct {
 	root  string
 	index string
 	mu    sync.Mutex
-	// ttl 是「没人引用之后还能留多久」。0 表示不做过期清理。
+	// ttl 曾是「没人引用之后还能留多久」，0 表示不清理。
+	//
+	// **现在恒为 0**（见包注释「为什么取消了 TTL」）。字段保留是因为 `Sweep` 与
+	// `New` 的签名还在被测试与 cmd 用，删掉要动一大圈；语义不变——0 就是不清理。
 	ttl time.Duration
 	// now 可注入，测试用。
 	now func() time.Time
@@ -90,7 +121,9 @@ type Store struct {
 // New 建一个存储，数据落在 dir 下（通常是 `<CCWEB_DATA_DIR>/attachments`）。
 //
 // 目录不存在时会在第一次写入时创建：**不在构造期写盘**，这样「数据目录只读」的
-// 部署也能正常启动，只是草稿附件存不下来（接口会如实报错，不静默吞）。
+// 部署也能正常启动，只是附件存不下来（接口会如实报错，不静默吞）。
+//
+// ttl 传 0 表示不做过期清理，**现在调用方一律传 0**（见包注释）。
 func New(dir string, ttl time.Duration) *Store {
 	return &Store{
 		root:  dir,
@@ -108,14 +141,9 @@ func Hash(data []byte) string {
 
 // objectPath 把内容地址映射成磁盘路径。
 func (s *Store) objectPath(id string) (string, error) {
-	hexPart, ok := strings.CutPrefix(id, "sha256:")
-	if !ok || len(hexPart) != 64 {
-		return "", fmt.Errorf("attachstore: 非法的附件 id %q", id)
-	}
-	for _, c := range hexPart {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return "", fmt.Errorf("attachstore: 非法的附件 id %q", id)
-		}
+	hexPart, err := s.hexOf(id)
+	if err != nil {
+		return "", err
 	}
 	return filepath.Join(s.root, "blobs", hexPart[:2], hexPart), nil
 }
@@ -136,7 +164,8 @@ func (s *Store) Put(key, name, mediaType string, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// 先写字节再记索引：中途崩掉时最多留下一份没人引用的字节（Sweep 会清掉），
+	// 先写字节再记索引：中途崩掉时最多留下一份没人引用的字节（不会自动清，
+	// 会在设置 → 附件里显示出来，由用户删），
 	// 反过来则会出现「索引说有、磁盘上没有」的取不回状态。
 	if err := s.writeBlob(path, data); err != nil {
 		return "", err
@@ -161,7 +190,13 @@ func (s *Store) Put(key, name, mediaType string, data []byte) (string, error) {
 	if key != "" {
 		entry.Refs[key] = true
 	}
-	entry.At = s.now().UnixMilli()
+	now := s.now().UnixMilli()
+	entry.At = now
+	// 第一次落盘才写 Created：重传同一份字节（内容寻址，幂等）不该把它改成「刚刚」，
+	// 否则设置页按「什么时候进来的」排序就永远只在最近几份里打转。
+	if entry.Created == 0 {
+		entry.Created = now
+	}
 	idx.Entries[id] = entry
 	if err := s.saveLocked(idx); err != nil {
 		return "", err
@@ -184,6 +219,149 @@ func (s *Store) writeBlob(path string, data []byte) error {
 		return fmt.Errorf("attachstore: 写入 %s: %w", path, err)
 	}
 	return nil
+}
+
+// FileLeafName 把一个用户给的显示名消毒成**可以安全落盘的文件名**。
+//
+// 模型拿到的路径里会带这个名字，而它直接来自浏览器（`File.name`）——可能是
+// 一条完整路径、可能含 `../`、可能含控制字符。所以：
+//   - 只取最后一段（两种分隔符都要切：POSIX 上 `\` 是普通字符，`filepath.Base`
+//     会把 Windows 客户端的完整路径原样留下来）；
+//   - 去掉控制字符，Windows 不接受的那些字符换成 `_`；
+//   - 掐掉结尾的 `.` 与空格（Windows 会静默丢弃，导致路径与实际文件对不上）；
+//   - 避开 Windows 设备名（`con` / `nul` / `com1`…），加下划线前缀；
+//   - 截到 255 字节（**按 UTF-8 边界截**，别把一个汉字劈成两半）。
+//
+// 空名 / `.` / `..` 一律回落 `attachment`。
+func FileLeafName(value string) string {
+	if value == "" {
+		return "attachment"
+	}
+	leaf := value
+	if i := strings.LastIndexAny(leaf, "/\\"); i >= 0 {
+		leaf = leaf[i+1:]
+	}
+	var b strings.Builder
+	for _, r := range leaf {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			// 控制字符直接丢掉（不是换成 `_`：它们本来就不可见，留个占位更怪）。
+		case strings.ContainsRune(`<>:"|?*`, r):
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.TrimRight(b.String(), ". ")
+	// 255 字节上限（ext4 的 NAME_MAX），按 UTF-8 边界截断。
+	if len(clean) > 255 {
+		cut := 255
+		for cut > 0 && !utf8.RuneStart(clean[cut]) {
+			cut--
+		}
+		clean = strings.TrimRight(clean[:cut], ". ")
+	}
+	switch strings.ToLower(clean) {
+	case "", ".", "..":
+		return "attachment"
+	}
+	// Windows 设备名：`CON` / `PRN` / `AUX` / `NUL` / `COM1-9` / `LPT1-9`，
+	// 扩展名不影响（`con.txt` 也是设备名）。
+	stem := clean
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	if winDeviceName.MatchString(strings.ToLower(stem)) {
+		return "_" + clean
+	}
+	return clean
+}
+
+// winDeviceName 匹配 Windows 保留设备名。
+var winDeviceName = regexp.MustCompile(`^(con|prn|aux|nul|com[1-9]|lpt[1-9])$`)
+
+// ReadablePath 返回一份附件的**人类可读落盘路径**：`files/<sha前2位>/<sha>/<原文件名>`。
+//
+// 为什么不能直接把 blob 路径给模型：blob 的文件名是裸 sha256（`blobs/ab/abcd…`），
+// 模型拿到之后无法判断这是什么文件，也无法在 `Read` 之外做任何有意义的事（比如
+// `file` 命令、按扩展名选工具）。dsh 的做法是同一个 digest 下挂一层真名
+// （`file-objects/<sha>` + `files/<sha>/<name>` 硬链接），这里照抄这个形状。
+//
+// 它是**只读别名**：字节仍在 blob 里，这里只是硬链接。硬链接不额外占空间，且
+// 删掉别名不影响 blob（反之亦然）。
+func (s *Store) ReadablePath(id, name string) (string, error) {
+	dir, err := s.readableDir(id)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, FileLeafName(name)), nil
+}
+
+// EnsureReadable 确保可读别名存在，返回它的路径。
+//
+// 幂等：已经存在就直接返回（内容寻址，同一个 digest 的内容一定相同，不需要校验）。
+// 别名建不出来时返回错误——调用方（发送消息那条路）要据此决定「这次还是内联吧」，
+// 而不是给模型一个读不到的路径。
+func (s *Store) EnsureReadable(id, name string) (string, error) {
+	blob, err := s.objectPath(id)
+	if err != nil {
+		return "", err
+	}
+	alias, err := s.ReadablePath(id, name)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(alias); err == nil {
+		return alias, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("attachstore: 检查别名 %s: %w", alias, err)
+	}
+	// blob 不在说明这份字节没存过：不能凭空造一个指向不存在文件的别名。
+	if _, err := os.Stat(blob); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("attachstore: 检查 %s: %w", blob, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(alias), 0o700); err != nil {
+		return "", fmt.Errorf("attachstore: 建目录 %s: %w", filepath.Dir(alias), err)
+	}
+	// 硬链接而不是复制：字节只有一份，别名只是个名字。跨文件系统时 link 会失败
+	// （同 root 下不会），那时退回复制——正确性优先于省空间。
+	if err := os.Link(blob, alias); err != nil {
+		if copyErr := copyFile(blob, alias); copyErr != nil {
+			return "", fmt.Errorf("attachstore: 建别名 %s: %w", alias, err)
+		}
+	}
+	return alias, nil
+}
+
+// copyFile 在 link 不可用时复制一份（见 EnsureReadable）。
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(dst, data, atomicfile.Options{Perm: 0o600})
+}
+
+// hexOf 校验并取出内容地址里的 hex 部分。
+func (s *Store) hexOf(id string) (string, error) {
+	hexPart, ok := strings.CutPrefix(id, "sha256:")
+	if !ok || len(hexPart) != 64 {
+		return "", fmt.Errorf("attachstore: 非法的附件 id %q", id)
+	}
+	for _, c := range hexPart {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", fmt.Errorf("attachstore: 非法的附件 id %q", id)
+		}
+	}
+	return hexPart, nil
+}
+
+// Root 返回附件目录的根（装配层要用它拼 `--add-dir`）。
+func (s *Store) Root() string {
+	return s.root
 }
 
 // Get 读回一份字节。
@@ -212,6 +390,10 @@ type Meta struct {
 	Name      string `json:"name"`
 	MediaType string `json:"media_type"`
 	Size      int64  `json:"size"`
+	// Created / At 是 unix ms：`Created` 第一次落盘的时间（列表按它倒序），
+	// `At` 最后一次被引用的时间。老索引里 `Created` 可能为 0，读取时回落 `At`。
+	Created int64 `json:"created"`
+	At      int64 `json:"at"`
 }
 
 // List 返回某个草稿键引用着的全部附件，按 id 排序（顺序稳定，界面不会每次刷新换顺序）。
@@ -229,10 +411,150 @@ func (s *Store) List(key string) ([]Meta, error) {
 		if !entry.Refs[key] {
 			continue
 		}
-		out = append(out, Meta{ID: id, Name: entry.Name, MediaType: entry.MediaType, Size: entry.Size})
+		out = append(out, metaOf(id, entry))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+// metaOf 把索引条目转成界面用的 Meta；`Created` 缺失时回落 `At`（老索引）。
+func metaOf(id string, entry indexEntry) Meta {
+	created := entry.Created
+	if created == 0 {
+		created = entry.At
+	}
+	return Meta{
+		ID:        id,
+		Name:      entry.Name,
+		MediaType: entry.MediaType,
+		Size:      entry.Size,
+		Created:   created,
+		At:        entry.At,
+	}
+}
+
+// Page 是一页附件列表。
+type Page struct {
+	Items []Meta `json:"items"`
+	// Total 是过滤后的总条数（不是这一页的条数），分页控件按它算页数。
+	Total int `json:"total"`
+	// Offset / Limit 回显请求用的那一组，前端据此判断「是不是最后一页」。
+	Offset int `json:"offset"`
+	Limit  int `json:"limit"`
+	// TotalBytes / TotalCount 是**全部**附件的占用（不受过滤影响），
+	// 让设置页能显示「这个目录一共多大」——不自动清理之后，这是唯一的占用提示。
+	TotalBytes int64 `json:"total_bytes"`
+	TotalCount int   `json:"total_count"`
+}
+
+// ListAll 返回全部附件的分页视图（设置 → 附件用）。
+//
+// 与 `List(key)` 的区别：那个按草稿键过滤，这个列全部字节。排序是
+// **Created 倒序**（最新传的在前），`Created` 相同（同一毫秒内批量上传）时按 id
+// 兜底，保证翻页不会因为排序不稳定而漏掉或重复某一条。
+//
+// `query` 非空时按文件名做大小写不敏感的包含匹配——附件多了之后不给人搜索框，
+// 找一个三个月前的 `manifest` 只能一页页翻。
+func (s *Store) ListAll(offset, limit int, query string) (Page, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	// 上限防止一次请求把几万条全塞进 JSON（NAS 上的附件目录迟早会到这个量级）。
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	s.mu.Lock()
+	idx, err := s.loadLocked()
+	if err != nil {
+		s.mu.Unlock()
+		return Page{}, err
+	}
+	all := make([]Meta, 0, len(idx.Entries))
+	var totalBytes int64
+	for id, entry := range idx.Entries {
+		totalBytes += entry.Size
+		all = append(all, metaOf(id, entry))
+	}
+	totalCount := len(all)
+	s.mu.Unlock()
+
+	needle := strings.ToLower(strings.TrimSpace(query))
+	if needle != "" {
+		filtered := all[:0]
+		for _, m := range all {
+			if strings.Contains(strings.ToLower(m.Name), needle) {
+				filtered = append(filtered, m)
+			}
+		}
+		all = filtered
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Created != all[j].Created {
+			return all[i].Created > all[j].Created
+		}
+		return all[i].ID < all[j].ID
+	})
+	total := len(all)
+	// 越界的 offset 回空页而不是报错：用户可能在别的标签页删了几条，页码就跳过了。
+	if offset >= total {
+		offset = 0
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	items := all[offset:end]
+	return Page{
+		Items:      items,
+		Total:      total,
+		Offset:     offset,
+		Limit:      limit,
+		TotalBytes: totalBytes,
+		TotalCount: totalCount,
+	}, nil
+}
+
+// Delete 直接删掉一批附件的字节，不管还有谁引用着。
+//
+// **这是设置页的「删除」，语义与 `Unref` 完全不同**：`Unref` 是「这条草稿不要了」，
+// 别的草稿还引用就留着；`Delete` 是「这份字节我不要了」，删完所有引用它的草稿都
+// 取不回来（前端下一次 `GET /api/attachments` 会 404，草稿清单里那条被剔掉）。
+//
+// 这是用户主动动作，不需要额外确认机制（界面上有二次确认）；返回真正删掉的条数，
+// 让界面能如实报「删了 3 份」（其中不存在的 id 不计入）。
+func (s *Store) Delete(ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	var removed []string
+	err := func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		idx, err := s.loadLocked()
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, ok := idx.Entries[id]; !ok {
+				continue
+			}
+			delete(idx.Entries, id)
+			removed = append(removed, id)
+		}
+		if len(removed) == 0 {
+			return nil
+		}
+		return s.saveLocked(idx)
+	}()
+	if err != nil {
+		return 0, err
+	}
+	// 删字节在锁外（见 DropKey 的说明：os.Remove 是 I/O，不能持锁做）。
+	s.removeObjects(removed)
+	return len(removed), nil
 }
 
 // Unref 去掉一份字节对一个草稿键的引用；没有别的引用时就地把字节删掉。
@@ -350,17 +672,41 @@ func (s *Store) DropKey(key string) error {
 
 // removeObjects 删掉一批已经没有引用的字节文件（调用方必须**不持锁**）。
 //
-// 删失败只忽略：索引里已经没有它们了，下次 Sweep 也看不到——留下的是几个没人引用的
-// 孤儿文件，比「因为删不掉而让整个接口报错」轻得多（用户已经点过删除了）。
+// **`files/` 里的可读别名也要一起删**。踩过：只删 blob 时，别名文件还在（硬链接数
+// 从 2 变 1），而索引条目已经没了——于是它既不在设置页里、也不在 `DeleteOrphans`
+// 的判据里，成了永久占空间又谁都清不掉的孤儿。
+//
+// 别名可能不止一个名字（同一份字节被不同文件名引用过，比如 `manifest` 与
+// `a.txt` 内容相同），所以按 `<root>/files/<前2位>/<sha>/` 整个目录删。
+//
+// 删失败只忽略：索引里已经没有它们了——留下的是几个没人引用的孤儿文件，
+// 比「因为删不掉而让整个接口报错」轻得多（用户已经点过删除了）。
 func (s *Store) removeObjects(ids []string) {
 	for _, id := range ids {
 		if path, err := s.objectPath(id); err == nil {
 			_ = os.Remove(path)
 		}
+		// 可读别名整个目录删（见上面的说明）。
+		if dir, err := s.readableDir(id); err == nil {
+			_ = os.RemoveAll(dir)
+		}
 	}
 }
 
+// readableDir 返回一份字节的可读别名目录：`<root>/files/<前2位>/<sha>`。
+func (s *Store) readableDir(id string) (string, error) {
+	hexPart, err := s.hexOf(id)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.root, "files", hexPart[:2], hexPart), nil
+}
+
 // Sweep 清掉「没有任何引用、且最后一次被引用已经超过 ttl」的字节，返回清掉的份数。
+//
+// **生产路径不再调用它**（ttl 传 0 时它直接返回 0）：附件不再自动过期，清理交给
+// 用户在「设置 → 附件」里做。保留它是为了 `sweepOrphanObjects` 那条「索引坏了、
+// 磁盘上留下孤儿 blob」的兜底逻辑仍有测试覆盖，也留着以后想加回定时清理的可能。
 //
 // 为什么要 ttl 而不只看引用：草稿清单在浏览器里，用户在 A 设备上粘了一张图却再也
 // 不回来（清了浏览器数据、换了设备），这条引用就永远没人来 Unref。没有这一步，
@@ -503,6 +849,121 @@ func (s *Store) Stats() (count int, bytes int64, err error) {
 		bytes += entry.Size
 	}
 	return len(idx.Entries), bytes, nil
+}
+
+// DeleteOrphans 删掉**没有任何草稿引用**的字节，返回删掉的份数与字节数。
+//
+// 这就是设置页的「清理草稿附件」：`Refs` 空表示「没有任何输入框草稿挂着它」。
+// 这些字节的来历有三种，删掉都不会让活着的草稿出问题：
+//
+//  1. **发出去之后释放了引用**——正常情况下发送时 `Unref` 会把它删掉，但释放请求
+//     失败（断线、后端重启）时字节会留下，而引用已经不在了；
+//  2. **上传成功、草稿却被丢掉**——用户在等上传的几毫秒里切走了对话，或清了浏览器
+//     数据（清单在 localStorage，服务端不知道）；
+//  3. **索引损坏后重建**——历史引用关系丢了，字节还在。
+//
+// **不能删的**：`Refs` 非空的一律不动。那条引用可能来自一条真实存在的草稿——
+// 用户粘了图、还没发，关掉标签页明天回来还想发。删了就是「我的图没了」。
+//
+// 这个判据只依赖索引，不读磁盘、不猜内容，所以不会误伤。
+func (s *Store) DeleteOrphans() (count int, bytes int64, err error) {
+	var orphans []string
+	err = func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		idx, err := s.loadLocked()
+		if err != nil {
+			return err
+		}
+		for id, entry := range idx.Entries {
+			if len(entry.Refs) > 0 {
+				continue
+			}
+			delete(idx.Entries, id)
+			orphans = append(orphans, id)
+			bytes += entry.Size
+		}
+		if len(orphans) == 0 {
+			return nil
+		}
+		return s.saveLocked(idx)
+	}()
+	if err != nil {
+		return 0, 0, err
+	}
+	// 删字节在锁外（见 DropKey 的说明：os.Remove 是 I/O，不能持锁做）。
+	s.removeObjects(orphans)
+	return len(orphans), bytes, nil
+}
+
+// OrphanStats 返回「没有草稿引用」的字节数与份数（给界面显示「可清理多少」）。
+func (s *Store) OrphanStats() (count int, bytes int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx, err := s.loadLocked()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, entry := range idx.Entries {
+		if len(entry.Refs) > 0 {
+			continue
+		}
+		count++
+		bytes += entry.Size
+	}
+	return count, bytes, nil
+}
+
+// SentRefPrefix 是「这份字节已经被发进某条消息」的引用键前缀。
+//
+// 为什么需要它：附件有两种寿命，必须分开记账。
+//
+//   - **草稿附件**（`Refs` 里是会话 id / `ws:<目录>`）：刷新输入框时要用，用户删掉
+//     或发出去之后就不再需要——前端 `Unref` 会把它清掉，最后一个引用消失时删字节。
+//   - **发出去的附件**（`Refs` 里是 `sent:<id>`）：文本类附件在消息正文里只留了一条
+//     路径（对齐 dsh 的 `fileHandleText`），**那条路径必须一直有效**，否则历史对话
+//     里模型 Read 报 ENOENT，而界面上什么都看不出来。
+//
+// 两者共用同一份字节（内容寻址），所以引用是并存的：前端 `Unref` 只摘掉草稿键，
+// `sent:` 这条还在 → 字节留下。这比「发出去时把草稿键改名」简单，也不怕前端重复发。
+//
+// **`DeleteOrphans` 不能碰带 `sent:` 的条目**（它判的是 `len(Refs)==0`，天然安全），
+// 而设置页的显式删除（`Delete`）仍然可以删——那是用户主动说「这份我不要了」。
+const SentRefPrefix = "sent:"
+
+// SentRef 返回一份字节「已发进某条消息」的引用键。
+func SentRef(sessionID string) string {
+	if sessionID == "" {
+		return SentRefPrefix + "unknown"
+	}
+	return SentRefPrefix + sessionID
+}
+
+// Pin 给一份字节登记一个永久引用（`sent:` 系列），并确保可读别名存在，返回别名路径。
+//
+// 幂等：同一份字节被同一条会话发两次，`Refs` 是集合，不会重复。
+// `EnsureReadable` 失败时**仍然登记引用**（字节要留住），只是返回空路径让调用方
+// 退回内联——那比丢掉字节好。
+func (s *Store) Pin(id, name, mediaType, sessionID string, data []byte) (string, error) {
+	// 先落字节（已经存在就跳过），再登记引用。
+	if _, err := s.Put(SentRef(sessionID), name, mediaType, data); err != nil {
+		return "", err
+	}
+	path, err := s.EnsureReadable(id, name)
+	if err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// HasSentRef 报告一份字节有没有「已发出」的引用（设置页据此区分两类）。
+func HasSentRef(entry indexEntry) bool {
+	for key := range entry.Refs {
+		if strings.HasPrefix(key, SentRefPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // loadLocked 读索引；文件不存在时返回空表。调用方必须持锁。

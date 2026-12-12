@@ -39,6 +39,65 @@ vi.mock("../../lib/runtime", async (importOriginal) => {
 
 const { apiFetch } = await import("../../lib/runtime");
 
+/**
+ * 带进度的上传走 XHR（`uploadDraftAttachment` 的 `onProgress` 那条路），绕过了上面
+ * 对 `apiFetch` 的桩。这里把 XHR 转接到同一个 `apiFetch` 桩上：测试仍然只维护
+ * 「哪个 URL 回了什么」这一份真值，不必为 XHR 再写一套假服务端。
+ *
+ * jsdom 自带 XMLHttpRequest，不替换的话上传会真的发请求（jsdom 里没有服务端，
+ * 请求静默失败 → 附件永远拿不到内容地址，清单断言全部落空）。
+ */
+class BridgedXhr {
+  status = 0;
+  responseText = "";
+  upload: { onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null } = {
+    onprogress: null,
+  };
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  private method = "GET";
+  private url = "";
+  private headers: Record<string, string> = {};
+
+  open(method: string, url: string) {
+    this.method = method;
+    this.url = url;
+  }
+
+  setRequestHeader(name: string, value: string) {
+    this.headers[name] = value;
+  }
+
+  send(body: string) {
+    // 进度事件不影响结果，给一次 100% 就够（进度本身在
+    // `draftAttachmentStore.test.ts` 里单独测）。
+    this.upload.onprogress?.({ loaded: 1, total: 1, lengthComputable: true });
+    const init: RequestInit = { method: this.method, body, headers: this.headers };
+    void apiFetch(this.url, init).then(
+      (res) => {
+        this.status = 200;
+        this.responseText = JSON.stringify(res ?? {});
+        this.onload?.();
+      },
+      () => {
+        this.status = 500;
+        this.responseText = "";
+        this.onload?.();
+      },
+    );
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal("XMLHttpRequest", BridgedXhr as unknown as typeof XMLHttpRequest);
+  localStorage.clear();
+  calls.length = 0;
+  blobs.clear();
+  vi.mocked(apiFetch).mockClear();
+  resetBusyEnterCache();
+});
+
 type ComposerProps = React.ComponentProps<typeof Composer>;
 
 function composerEl(overrides: Partial<ComposerProps> = {}) {
@@ -264,6 +323,35 @@ describe("草稿附件的持久化", () => {
       finishUpload({ id: sha("a"), size: 8 });
     });
     expect(readDraftAttachments("s1")).toEqual([]);
+  });
+
+  // 上传**已经完成**（清单里是内容地址）之后再发送：草稿账要清，但**字节不能删**。
+  //
+  // 两种附件的寿命不同：图片内联进消息（发完字节就没用了），文本的路径进了消息正文
+  // （与转录同寿，删了历史对话里那条路径就永久 404）。所以发送时**不释放服务端引用**
+  // ——后端在发送那一刻已经给文本类登记了 `sent:` 永久引用（`attachstore.Pin`），
+  // 前端只要别去 `Unref` 就行。
+  //
+  // 踩过：早先发送时一视同仁 `Unref`，而当时后端只 `Put("")` 不登记引用，于是发出去
+  // 的文本附件在索引里消失、`files/` 里留下一个谁都清不掉的孤儿文件。
+  it("上传完成后发送：清掉草稿清单，但不释放字节", async () => {
+    const onSend = vi.fn(async () => true);
+    render(composerEl({ draftKey: "s1", onSend }));
+    await act(async () => {
+      fireEvent.paste(textarea(), { clipboardData: { items: [], files: [png()] } });
+    });
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
+    // 等上传落定、清单里出现内容地址。
+    await waitFor(() => expect(readDraftAttachments("s1").map((r) => r.id)).toEqual([sha("a")]));
+
+    pressKey({ key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+
+    // 清单清空（输入框不该留着已经发过的附件）。
+    await waitFor(() => expect(readDraftAttachments("s1")).toEqual([]));
+    // **但绝不能发 DELETE**：那会把字节连同索引条目一起删掉，而消息里那条路径
+    // 还要靠它撑一辈子。
+    expect(calls.some((c) => c.url === "/api/attachments" && c.init?.method === "DELETE")).toBe(false);
   });
 
   // 用户选的是「图 A 然后图 B」，恢复出来不能变成「B 然后 A」。

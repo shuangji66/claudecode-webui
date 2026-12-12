@@ -40,7 +40,9 @@ describe("设置页签", () => {
 
   // 这一页叫「加速」不叫「代理」：它同时管代理与 npm 镜像源，而后者与「部署」页的
   // 下载源是两件事（那边只管 claude 二进制本身）。改名时别只改组件、漏了页签。
-  it("第四页是「加速」，不再叫「代理」", async () => {
+  //
+  // 下标是 4 不是 3：「附件」页紧跟在「目录」后面（两者都是「这个应用在用哪些文件」）。
+  it("第五页是「加速」，不再叫「代理」", async () => {
     await act(async () => {
       render(<SettingsDrawer open onClose={() => {}} />);
     });
@@ -48,7 +50,8 @@ describe("设置页签", () => {
     const names = within(nav)
       .getAllByRole("button")
       .map((b) => b.textContent);
-    expect(names[3]).toBe("加速");
+    expect(names[3]).toBe("附件");
+    expect(names[4]).toBe("加速");
     expect(within(nav).queryByRole("button", { name: "代理" })).toBeNull();
   });
 });

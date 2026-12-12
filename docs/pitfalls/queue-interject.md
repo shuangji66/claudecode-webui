@@ -115,7 +115,10 @@
   + 后端 `internal/attachstore`）：
   - **清单**（内容地址/名字/类型/字节数）按 `draftKey` 进 localStorage——与正文同一个键
     （`draftAttachmentKeyFor` 就是 `draftKeyFor` 的别名，**别让两边规则漂移**）；
-  - **字节**进服务端 `/api/attachments`（内容寻址 sha256，按草稿键记引用，30 天 TTL + 每日 Sweep）。
+  - **字节**进服务端 `/api/attachments`（内容寻址 sha256，按草稿键记引用）。**不自动清理**：
+    附件一旦随消息发出去，就与转录同寿；给字节设 TTL 会留下「转录还在、附件没了」的对话
+    （模型 Read 报 ENOENT，界面上什么都看不出来）。清理交给用户在「设置 → 附件」里做
+    （`attachstore.ListAll` / `Delete` + `AttachmentsSettings`）。**别把 Sweep 加回来。**
   为什么必须拆：字节进 localStorage 会把配额顶满（一张手机截图 base64 之后 4~7MB，整站配额通常
   才 5~10MB，写失败会连累整张草稿表）；清单不进 localStorage 则等于没存——**这正是 DSH 的缺口**：
   它把字节存好了，但 `attachmentIds` 只在 `SessionInputShell` 内存里，刷新后字节还在、引用不上
@@ -131,6 +134,36 @@
   - 发送清空时释放引用用的键必须是**发送那一刻的 `sendKey`**，不是此刻的 `draftKeyRef`：用户可能
     在等 `onSend` 时切走了，按新键释放会去删一个根本没引用过这些字节的草稿。
   - 上传失败一律静默降级（清单里不留那条），草稿照常能用——只是刷新之后那张图没了，退回改造前的行为。
+  - **文本类附件在消息里只给路径，不内联内容**（对齐 dsh 的 `fileHandleText`）：
+    发送时 `decodeAttachments` 把字节存进 `attachstore`，再建一个
+    `files/<sha>/<原名>` 的硬链接，消息里写一段「文件在哪、自己去 Read、要改先复制、
+    没读之前别声称读过」。图片/PDF **不走这条路**——它们有原生 content block，模型
+    直接看到。建别名失败或存储没启用时**静默退回内联**：给一个读不到的路径比多花
+    几个 token 糟得多。模型要能 Read 到那条路径，所以会话启动时要把
+    `attachments/files` 加进 `--add-dir`（`manager.SetAddDirs` → `process.Options.AddDirs`），
+    否则沙箱拦下或每读一次弹审批。回放侧两种形态都要认（`normalize/user.ts` 的
+    `FILE_BLOCK_RE` 与 `FILE_HANDLE_RE`）：只认新的，旧对话里那几行内联全文会被当成
+    用户说的话铺在气泡里。
+  - **发出去的附件不能释放字节**（这条最容易漏，后果也最重）。两种附件寿命不同：
+    图片/PDF 内联进消息，发完字节就没用了；**文本的路径进了消息正文，与转录同寿**。
+    所以发送时 `persistFiles([], files, sendKey, true)` 传 `keepBytes`，前端**不 Unref**；
+    同时后端在 `decodeAttachments` 里调 `attachstore.Pin` 给文本类登记一个
+    `sent:<会话 id>` 的永久引用。
+    踩过两次，症状都很隐蔽：
+    - 早先发送时一视同仁 `Unref`，而当时后端只 `Put("")` 不登记引用 → 发出去的文本
+      附件**在索引里消失**，`files/` 里留下一个硬链接数从 2 变 1 的孤儿文件：
+      设置页看不到它、`DeleteOrphans` 的判据（`Refs` 为空）也扫不到它，永久占空间
+      又谁都清不掉，而消息里那条路径已经 404。
+    - `removeObjects` 只删 blob 不删 `files/` 里的别名 → 显式删除之后别名还在，
+      同样变成谁都清不掉的孤儿。现在它按 `<root>/files/<前2位>/<sha>/` **整个目录删**。
+    **`DeleteOrphans`（清理草稿附件）靠 `len(Refs)==0` 判，所以带 `sent:` 的天然安全**；
+    设置页的显式删除（`Delete`）仍能删——那是用户主动说「这份我不要了」。
+  - **上传进度走 XHR，不是 `apiFetch`**（对齐 dsh 的 `FileCard`）：`fetch` 没有上传进度事件，
+    只有 `XMLHttpRequest.upload.onprogress` 能给。所以 `uploadDraftAttachment` **只在传了
+    `onProgress` 时才走 XHR**，不带进度仍走 `apiFetch`——鉴权头与非 2xx 的处理必须两条路一致。
+    进度状态放在 `Composer` 的 `uploadProgress`（`附件 id → {loaded,total}`），**不要塞进
+    `PendingAttachment`**：那是会写进草稿清单与服务端的持久形状，进度是瞬时 UI 状态。
+    分母用 `attachment.size`，不用 `event.total`（后者在部分浏览器里是 0）。
 - **输入框里「不属于草稿」的其余状态，切换时必须清掉**：`draftKey` 一变，`Composer` 除了重读正文与
   附件，还要 `setFileError(null)` / `setPreviewId(null)`。曾经连附件也一起清（因为那时草稿只存正文），
   在 A 里粘贴的一张截图会跟着切到 B，点发送发到一个完全不相干的对话里（用户报的「粘贴的图片草稿在

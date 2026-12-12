@@ -17,6 +17,7 @@ import (
 
 	"ccweb/backend/internal/agent/protocol"
 	"ccweb/backend/internal/agent/session"
+	"ccweb/backend/internal/attachstore"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/gitctl"
 	"ccweb/backend/internal/wsframe"
@@ -515,7 +516,7 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			s.sendError(c, "prompt 不能为空")
 			return
 		}
-		atts, attErr := decodeAttachments(cmd.Attachments)
+		atts, attErr := s.decodeAttachments(id, cmd.Attachments)
 		if attErr != nil {
 			s.sendError(c, attErr.Error())
 			return
@@ -662,7 +663,15 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 //
 // 只接受图片、PDF 与文本；总解码体积 10MB，单文件图片 5MB / 文本 1MB，
 // 与前端限制保持一致。文本必须能按 UTF-8 解码，避免把二进制塞给模型。
-func decodeAttachments(in []wireAttachment) ([]protocol.Attachment, error) {
+//
+// **文本类附件会在这里拿到一个可读落盘路径**（`Path`）：字节进内容寻址存储，
+// 再建一个 `files/<sha>/<原名>` 的硬链接，消息里只给路径、不内联内容
+// （对齐 dsh 的 `fileHandleText`）。图片与 PDF 不给路径——它们走原生 content
+// block，模型直接看到，比「先 Read 一次」好。
+//
+// 建别名失败（存储没启用 / 磁盘满）时**静默退回内联**：给模型一个读不到的路径
+// 比多花几个 token 糟得多。
+func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]protocol.Attachment, error) {
 	if len(in) == 0 {
 		return nil, nil
 	}
@@ -708,9 +717,38 @@ func decodeAttachments(in []wireAttachment) ([]protocol.Attachment, error) {
 		if total > maxTotal {
 			return nil, errors.New("附件总大小超过 10MB")
 		}
-		out = append(out, protocol.Attachment{Name: name, MediaType: mediaType, Data: data})
+		att := protocol.Attachment{Name: name, MediaType: mediaType, Data: data}
+		// 只有文本类走路径引用（图片/PDF 有原生 content block，见上面的说明）。
+		if strings.HasPrefix(mediaType, "text/") {
+			att.Path = s.readableAttachmentPath(sessionID, name, mediaType, data)
+		}
+		out = append(out, att)
 	}
 	return out, nil
+}
+
+// readableAttachmentPath 把字节钉住并返回可读路径；失败返回空串（退回内联）。
+//
+// 存两份是刻意的：blob（裸 sha 名，内容寻址的唯一真源）+ `files/<sha>/<原名>` 硬链接
+// （给模型看的可读名）。硬链接不额外占空间，删掉任一个都不影响另一个。
+//
+// **必须登记一个 `sent:` 永久引用**（`attachstore.Pin`），不能只写字节：
+//
+//   文本附件的路径进了消息正文，就与转录同寿。前端发送时会 `Unref` 掉草稿键
+//   （那是「输入框不要了」），如果这里没有第二个引用，最后一个引用消失时后端会
+//   把字节连同索引条目一起删掉——于是历史对话里那条路径永远 404，而界面上什么
+//   都看不出来。踩过一次：发出去的文本附件在索引里消失、`files/` 里留下一个
+//   谁都不认识的文件（硬链接数从 2 变 1，`DeleteOrphans` 也扫不到它）。
+func (s *Server) readableAttachmentPath(sessionID, name, mediaType string, data []byte) string {
+	if s.d.Attachments == nil {
+		return ""
+	}
+	id := attachstore.Hash(data)
+	path, err := s.d.Attachments.Pin(id, name, mediaType, sessionID, data)
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 // broadcastPromptEcho 把一条刚写进 stdin 的提示词广播给同一会话的其他连接。

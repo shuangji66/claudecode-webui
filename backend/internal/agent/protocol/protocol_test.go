@@ -195,6 +195,79 @@ func TestUserMessageAttachments(t *testing.T) {
 	}
 }
 
+// 文本附件带可读路径时**不再内联内容**，只给一条路径指令（对齐 dsh 的 fileHandleText）。
+// 图片/PDF 不受影响：它们走原生 content block，模型直接看到。
+func TestUserMessage附件走路径引用(t *testing.T) {
+	line := UserMessage("读一下", []Attachment{
+		{Name: "a.txt", MediaType: "text/plain", Data: []byte("SECRET-BODY"), Path: "/data/files/ab/a.txt"},
+		{Name: "b.png", MediaType: "image/png", Data: []byte("png"), Path: "/data/files/cd/b.png"},
+	})
+	var msg struct {
+		Message struct {
+			Content []struct {
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Source struct {
+					MediaType string `json:"media_type"`
+				} `json:"source"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(line, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Message.Content) != 3 {
+		t.Fatalf("blocks = %+v", msg.Message.Content)
+	}
+	handle := msg.Message.Content[1].Text
+	// 路径要在、字节数要在、名字要在。
+	if !strings.Contains(handle, "/data/files/ab/a.txt") {
+		t.Fatalf("路径指令里没有路径: %s", handle)
+	}
+	if !strings.Contains(handle, `"a.txt"`) {
+		t.Fatalf("路径指令里没有文件名: %s", handle)
+	}
+	if !strings.Contains(handle, "11 bytes") {
+		t.Fatalf("路径指令里没有字节数: %s", handle)
+	}
+	// **内容绝不能内联**：那样路径引用就白做了。
+	if strings.Contains(handle, "SECRET-BODY") {
+		t.Fatalf("内容仍然内联了: %s", handle)
+	}
+	// 要有「自己去读」与「别声称读过」这两句（否则模型会按内联时代的习惯直接答）。
+	if !strings.Contains(handle, "Read that path") || !strings.Contains(handle, "Do not claim to have inspected") {
+		t.Fatalf("路径指令缺关键措辞: %s", handle)
+	}
+	// 图片仍走原生 block，Path 不参与。
+	if msg.Message.Content[2].Type != "image" {
+		t.Fatalf("图片块 = %+v", msg.Message.Content[2])
+	}
+}
+
+// 没有可读路径（老部署 / 建别名失败）时退回内联，消息照发。
+func TestUserMessage附件无路径时内联(t *testing.T) {
+	line := UserMessage("读一下", []Attachment{
+		{Name: "a.txt", MediaType: "text/plain", Data: []byte("hello")},
+	})
+	// 序列化会把 `<` 转义成 `\u003c`（Go 的默认 HTML 转义），所以要按解码后的文本判。
+	var inline struct {
+		Message struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(line, &inline); err != nil {
+		t.Fatal(err)
+	}
+	if len(inline.Message.Content) != 2 || !strings.Contains(inline.Message.Content[1].Text, "<file name=\"a.txt\">") {
+		t.Fatalf("应当内联，得到 %s", line)
+	}
+	if !strings.Contains(string(line), "hello") {
+		t.Fatalf("内联内容丢了: %s", line)
+	}
+}
+
 // 子代理里的审批请求带 agent_id（实测没有 parent_tool_use_id），前端据此标归属。
 func TestParsePermissionKeepsAgentID(t *testing.T) {
 	line := []byte(`{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf /tmp/x"},"agent_id":"agent-42"}}`)
