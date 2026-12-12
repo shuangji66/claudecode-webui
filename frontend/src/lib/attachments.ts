@@ -19,50 +19,28 @@ export interface PendingAttachment {
 
 export const MAX_TOTAL_BYTES = 10 << 20;
 
-/**
- * 桌面 / iOS 用的 accept：扩展名 + MIME。
- *
- * 这两边都会为扩展名单独提供「文件」入口，所以把支持的类型全列上，选择器默认只显示
- * 能传的那些。
- */
-export const ATTACHMENT_ACCEPT =
-  "image/*,.pdf,.txt,.md,.markdown,.json,.yaml,.yml,.toml,.go,.ts,.tsx,.js,.jsx,.css,.html,.xml,.csv,.log,.sh,.zsh,.py,.rs,.java,.c,.h,.cpp,.sql,.ini,.conf";
-
-/**
- * **Android 用的 accept：只给 MIME，一个扩展名都不写。**
- *
- * Android 把 `accept` 翻译成系统的 `type=` 过滤：MIME 能映射，**纯扩展名会被整段
- * 丢弃**。原来那份（`image/*` + 24 个扩展名）在 Android 上只剩 `image/*`，于是选择器
- * 里只有相册 / 相机、没有「文件」入口——用户报的「安卓上本地文件没有文件选择器」
- * 就是这个。
- *
- * 换成纯 MIME 之后「文件」入口回来了，同时仍过滤掉视频 / 压缩包 / 安装包。
- * 详见 `lib/platform` 的文件头。
- *
- * **不要写成「全部文件」（星号斜杠星号）**：那会让用户能选中后端不收的类型，选完才
- * 被拒，比看不见更困惑。
- *
- * ## 为什么 Android 上没有单独的「拍照」入口（这是取舍，且是有意的）
- *
- * 相机入口在 Android 上**不可靠**，实测三种环境三种结果（同一台设备）：
- *
- * | 环境 | 选择器里有相机吗 |
- * |---|---|
- * | 系统浏览器 | 有（照片 + 文件都有） |
- * | 飞牛 App 的 WebView（本机） | 只有文件 |
- * | 别人的飞牛 App | 连文件都没有 |
- *
- * 试过 `accept="image/*"`、`image/*;capture=camera`、独立 `capture` 属性，在这台
- * 设备的 App WebView 里**都只落到文件选择器**——`capture` 的语义被各家 WebView 改得
- * 面目全非，前端无法可靠控制。
- *
- * 所以**安卓上主动放弃拍照**：只保证「文件选择器能打开」，用户要图片就在里面选
- * （系统文件选择器本身就能选相册里的图）。拍照不是这个应用的必需路径，而「选择器
- * 打不开」是致命的。**不要再往这个 input 上加 `capture`**：它救不回相机，反而可能
- * 把刚修好的「文件」入口又挤掉（多 MIME / capture 会改变 Intent 的 type 与
- * EXTRA_MIME_TYPES，相机 provider 不匹配时文件入口也可能一起受影响）。
- */
-export const ATTACHMENT_ACCEPT_ANDROID = "image/*,application/pdf,text/*";
+// ── 为什么选择器不设 `accept` ────────────────────────────────────────────────
+//
+// 附件选择器曾经是一份扩展名白名单（`image/*` + 24 个扩展名）。代价是**无扩展名的
+// 文本文件选不到**：`manifest`、`Dockerfile`、`Makefile`、`LICENSE`、`.gitignore`
+// 这类文件在桌面选择器里直接不出现；用户手动切到「所有文件」选中之后，又被
+// `classifyAttachment` 的扩展名判定拒成「不支持的文件类型」。
+//
+// 不能靠「再补几个扩展名」修：无扩展名文件在 `<input accept>` 里没有可写的匹配项
+// （Chrome 在 Windows 上按扩展名匹配，`application/octet-stream` 也不覆盖「没有
+// 扩展名」），只能整体放开。
+//
+// 放开的代价由下游兜住：
+// - 用户能选中视频 / 压缩包 / 安装包，选完看到一条红字——文案必须说清支持范围；
+// - 类型判定因此**不能只认扩展名**：`readAttachment` 在「名字与 MIME 都认不出」时
+//   按文件头再判一次（`sniffAttachmentType`），认图片魔数与 UTF-8 文本，
+//   二进制（ZIP 的 `PK\x03\x04`、ELF 的 `\x7fELF` 之类）仍然拒收。
+//
+// **Android 那条旧结论仍然成立但已无关**：Android 把 `accept` 里的纯扩展名整段丢弃、
+// 只剩 MIME，于是老白名单在 Android 上只剩 `image/*`、选择器里没有「文件」入口
+// （用户报过）。不设 `accept` 等于「全部文件」，文件入口天然就在。
+// **不要再给这个 input 加 `capture`**：相机入口在各家 WebView 里行为不一致，加了
+// 还可能把文件入口挤掉（详见 `lib/platform` 的文件头）。
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -72,11 +50,20 @@ const TEXT_EXT = new Set([
   "cpp", "sql", "ini", "conf", "env", "mod", "sum", "lock",
 ]);
 
+/** 嗅探读多少字节：图片魔数都在前 16 字节内、PDF 是 5 字节；文本样本大一点更稳。 */
+const SNIFF_BYTES = 4096;
+
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
 }
 
+/**
+ * 只按「文件名 + 浏览器给的 MIME」判类型；认不出返回 null。
+ *
+ * **认不出不等于不支持**：调用方（`readAttachment`）会接着按文件头嗅探。
+ * 无扩展名文件与 `application/octet-stream` 都走这条路——它们的名字里没有任何线索。
+ */
 export function classifyAttachment(name: string, mediaType: string): AttachmentKind | null {
   const type = (mediaType || "").toLowerCase();
   const ext = extOf(name);
@@ -84,6 +71,76 @@ export function classifyAttachment(name: string, mediaType: string): AttachmentK
   if (type === "application/pdf" || ext === "pdf") return "pdf";
   if (type.startsWith("text/") || TEXT_EXT.has(ext)) return "text";
   return null;
+}
+
+export interface SniffedAttachment {
+  kind: AttachmentKind;
+  mediaType: string;
+}
+
+/** 文件头是不是合法 UTF-8（头部截断可能切在多字节字符中间，最多回退 3 字节再试）。 */
+function looksLikeText(head: Uint8Array): boolean {
+  if (head.length === 0) return false;
+  // 控制字符（制表 / 换行 / 回车 / 换页除外）与 NUL 是二进制最可靠的信号：
+  // 文本文件里不会有它们，而 ELF 的 `e_ident`、ZIP 的头部长度字段全是这种字节。
+  for (const b of head) {
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0c && b !== 0x0d) return false;
+    if (b === 0x7f) return false;
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  for (let cut = 0; cut <= 3 && cut < head.length; cut++) {
+    try {
+      decoder.decode(head.subarray(0, head.length - cut));
+      return true;
+    } catch {
+      // 截断在多字节字符里：少读几个字节再试。
+    }
+  }
+  return false;
+}
+
+/**
+ * 按文件头判类型：图片魔数 / PDF 头 / UTF-8 文本，其余（含各类二进制）返回 null。
+ *
+ * 这是「名字与 MIME 都认不出」时的最后一道判定，**不替代** `classifyAttachment`：
+ * 正常的 `.md` / `.png` 不必读字节。纯函数，单测直接喂字节。
+ */
+export function sniffAttachmentType(head: Uint8Array): SniffedAttachment | null {
+  const at = (i: number) => head[i] ?? -1;
+  if (at(0) === 0x89 && at(1) === 0x50 && at(2) === 0x4e && at(3) === 0x47) {
+    return { kind: "image", mediaType: "image/png" };
+  }
+  if (at(0) === 0xff && at(1) === 0xd8 && at(2) === 0xff) {
+    return { kind: "image", mediaType: "image/jpeg" };
+  }
+  const ascii = (start: number, len: number) =>
+    head.length >= start + len ? String.fromCharCode(...head.subarray(start, start + len)) : "";
+  if (ascii(0, 4) === "GIF8") return { kind: "image", mediaType: "image/gif" };
+  // RIFF 容器：`RIFF` + 4 字节长度 + `WEBP`。
+  if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") return { kind: "image", mediaType: "image/webp" };
+  // PDF 规范允许 `%PDF-` 出现在文件开头 1KB 内的任意位置（部分导出工具会先写 BOM 或空行）。
+  if (ascii(0, Math.min(head.length, 1024)).includes("%PDF-")) {
+    return { kind: "pdf", mediaType: "application/pdf" };
+  }
+  if (looksLikeText(head)) return { kind: "text", mediaType: "text/plain" };
+  return null;
+}
+
+/** 读文件头用于嗅探；读失败按「认不出」处理（真正的错误会在读全文时报）。 */
+function readHead(file: File): Promise<Uint8Array> {
+  return new Promise((resolve) => {
+    let blob: Blob;
+    try {
+      blob = file.slice(0, SNIFF_BYTES);
+    } catch {
+      resolve(new Uint8Array());
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => resolve(new Uint8Array());
+    reader.onload = () => resolve(new Uint8Array((reader.result as ArrayBuffer) ?? new ArrayBuffer(0)));
+    reader.readAsArrayBuffer(blob);
+  });
 }
 
 export function attachmentLimit(kind: AttachmentKind): number {
@@ -138,20 +195,49 @@ function readBase64(file: File, locale: Locale): Promise<string> {
   });
 }
 
-/** 读取一个文件；类型不支持或超过单文件上限时抛错。 */
+/**
+ * 读取一个文件；类型不支持或超过单文件上限时抛错。
+ *
+ * 类型判定分两步：先按名字与 MIME（`classifyAttachment`），认不出再读前 4KB 按内容
+ * 嗅探（`sniffAttachmentType`）。**第二步是无扩展名文件（`manifest`、`Dockerfile`、
+ * `Makefile`、`.gitignore`…）唯一的路**——它们的名字里没有任何类型线索，浏览器给的
+ * MIME 也常是空串或 `application/octet-stream`。
+ *
+ * 嗅探只判「是不是 UTF-8 文本 / 图片 / PDF」，判不出的（压缩包、可执行文件、视频）
+ * 仍然拒收：后端 `decodeAttachments` 也只接受这三类，放进来只会换来一条更难懂的
+ * 报错。
+ *
+ * **报错要说「支持什么」，不是「拒绝了什么」**（照 dsh 的文案）：「不支持的文件类型：
+ * a.zip」只告诉用户失败了，用户还得自己猜哪些能传。选择器已经不设 `accept`，用户随时
+ * 会选中不收的文件，这条文案就是唯一的解释。
+ */
 export async function readAttachment(file: File, locale: Locale = "zh"): Promise<PendingAttachment> {
-  const kind = classifyAttachment(file.name, file.type);
-  if (!kind) throw new Error(tr(locale, `不支持的文件类型：${file.name}`, `Unsupported file type: ${file.name}`));
+  if (file.size === 0) throw new Error(tr(locale, `${file.name} 是空文件`, `${file.name} is empty`));
+  let kind = classifyAttachment(file.name, file.type);
+  let mediaType = kind ? mediaTypeOf(file, kind) : "";
+  if (!kind) {
+    const sniffed = sniffAttachmentType(await readHead(file));
+    if (!sniffed) {
+      throw new Error(
+        tr(
+          locale,
+          `不支持的文件类型：${file.name}（只支持图片、PDF 与文本文件）`,
+          `Unsupported file type: ${file.name} (images, PDFs, and text files only)`,
+        ),
+      );
+    }
+    kind = sniffed.kind;
+    mediaType = sniffed.mediaType;
+  }
   const limit = attachmentLimit(kind);
   if (file.size > limit) {
     throw new Error(tr(locale, `${file.name} 超过 ${formatBytes(limit)}`, `${file.name} exceeds ${formatBytes(limit)}`));
   }
-  if (file.size === 0) throw new Error(tr(locale, `${file.name} 是空文件`, `${file.name} is empty`));
   const data = await readBase64(file, locale);
   return {
     id: newID(),
     name: file.name,
-    mediaType: mediaTypeOf(file, kind),
+    mediaType,
     data,
     size: file.size,
     kind,

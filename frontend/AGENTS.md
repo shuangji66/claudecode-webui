@@ -29,10 +29,13 @@ src/
   lib/theme.ts         主题/字号/语言的 DOM 应用与缓存
   lib/providerForm.ts  提供商/模型元数据表单转换
   lib/providerCatalog.ts 预置第三方提供商目录（对齐 DSH 的 pi-ai catalog）
-  lib/attachments.ts   附件类型/大小/读取；`accept` 按平台取（Android 只能写 MIME，
-                       纯扩展名会被系统丢弃 → 选择器里没有「文件」入口，见 lib/platform）
+  lib/attachments.ts   附件类型/大小/读取。**选择器不设 `accept`**（无扩展名的文本文件
+                       在 `accept` 里没有可写的匹配项，加了就选不到），类型判定先按
+                       名字/MIME、认不出再按文件头嗅探（`sniffAttachmentType`）；
+                       二进制仍拒收（后端也只收图片/PDF/文本）
   lib/platform.ts      平台判定（纯函数，UA 可注入）与 file input 的两件套：
-                       `acceptForPlatform`（Android 只给 MIME，桌面/iOS 给扩展名 + MIME）、
+                       `acceptForPlatform`（Android 只给 MIME，桌面/iOS 给扩展名 + MIME；
+                       **只剩技能导入在用**，附件选择器已不设 accept）、
                        `HIDDEN_FILE_INPUT`（视觉隐藏的类名——**所有** file input 都用它，
                        不能用 `hidden`，否则移动端点不动）
   lib/imageRef.ts      转录图片的地址解析：内联 base64 与「外置内容地址」统一成 src
@@ -759,6 +762,33 @@ npx tsc --noEmit                   # 类型检查（构建也依赖它）
 - **组件用 Testing Library**，断言用户可见的结果（文本、按钮），不要断言内部 state。
 - 改 `normalize` 时先写一个会失败的用例，再改实现。
 - 不要写依赖 `Date.now()` 精确值的断言。
+
+### 已知的偶发失败（看到别查，直接重跑）
+
+**`Composer.test.tsx` 的 `@` 文件引用用例大约 12 次跑挂 1 次**，挂的是这两条之一：
+
+- `「从飞牛选择」排在第一行，但默认高亮仍是第一个工作区候选`
+- `Tab 进入目录：查询串换成这一层，菜单继续列内容`
+
+症状固定：断言 `inputText()` 得到 `"@"`，期望 `"@src/ "` / `"@src/"`——也就是
+**Tab / Enter 那一下落在了「候选还没回来」的空窗里**。
+
+**已经验证过，与业务代码无关**：同一台机器、同一份 `node_modules`，把工作区
+`git stash` 之后连跑 12 次**同样是 12 挂 1**（改动版也是 12 挂 1）。所以看到这两条
+失败时**不要再去二分定位**——那是白花时间。
+
+根因在 `useMention` 的候选加载（`src/components/chat/useMention.ts`）：
+`DEBOUNCE_MS = 120` 的 `setTimeout` + `completePaths` 的 promise，两个异步层叠在
+一起；`handleKey` 的 `Tab` 分支在 `rows` 为空时只吞掉事件（`if (!row) return true`），
+于是候选恰好没到时 Tab 什么也不做，而测试已经断言完了。用例用
+`await screen.findByText("src/")` 等到**菜单有行**，但「有行」不等于「highlight 已落定」
+——`setHighlight(initialHighlight(...))` 是同一批状态里的另一个 setState。
+
+**要根治就改测试，不是改实现**：等菜单稳定后再按键（`await waitFor` 断言
+`rows[0]` 存在且高亮在 0），或者把 `DEBOUNCE_MS` 在测试环境里调成 0。**别为了让
+测试变绿去改 `useMention` 的防抖或 `handleKey` 的吞键逻辑**——那两条都是用户报过
+的坑（见 `docs/pitfalls/ui-motion-settings.md` 规则 12 与
+`docs/pitfalls/mention-tasks.md`）。
 
 ## 7. 常见错误对照
 

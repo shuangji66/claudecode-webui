@@ -114,10 +114,22 @@
     录像、选图都正常」——这个组合把原因钉死在 `accept` 上。Android 把 `accept` 翻译成
     系统的 `type=` 过滤，MIME 能映射、**纯扩展名整段丢弃**；原来那份
     （`image/*` + 24 个扩展名）在 Android 上只剩 `image/*`，选择器里于是只有相册/相机、
-    没有「文件」入口。改成纯 MIME（`image/*,application/pdf,text/*`）后入口就回来了，
-    同时仍过滤掉视频/压缩包/安装包。**不要图省事写「全部文件」**：用户能选中后端不收的
-    类型、选完才被拒，比看不见更困惑。iOS 与桌面的扩展名是有效的，别一起改掉。
-    技能导入的两个 `input` 同一个道理，且**Android 上不能挂 `webkitdirectory`**
+    没有「文件」入口。iOS 与桌面的扩展名是有效的，别一起改掉。
+    **但附件选择器现在整个不设 `accept`**（用户报「无扩展名的文本文件选不到」）：
+    那份桌面白名单让 `manifest` / `Dockerfile` / `Makefile` / `.gitignore` 这类文件在
+    选择器里根本不出现，切到「所有文件」选中之后又被「不支持的文件类型」拒掉。
+    无扩展名文件在 `accept` 里**没有可写的匹配项**（补扩展名补不出来），只能整体放开；
+    放开之后 Android 那条坑也顺带绕过去了——不设 `accept` 就是「全部文件」，「文件」
+    入口天然存在。`acceptForPlatform` 现在只剩技能导入（只收 `.md`）在用。
+    **类型判定因此不能只认扩展名**：`readAttachment` 先按名字/MIME
+    （`classifyAttachment`），认不出再读前 4KB 按文件头嗅探（`sniffAttachmentType`：
+    图片魔数 / `%PDF-` / 合法 UTF-8 文本），**二进制（ZIP `PK\x03\x04`、ELF `\x7fELF`、
+    视频）仍然拒收**——后端 `decodeAttachments` 也只收图片/PDF/文本，放进来只会换来
+    一条更难懂的报错。嗅探时「控制字符」比「NUL 字节」更可靠：ELF 的 `e_ident` 里
+    确实有 NUL，但 `\x7fELF\x02\x01` 这一段一个 NUL 都没有，只看 NUL 会把可执行文件
+    当成文本。
+    **不要再图省事给附件 input 加回 `accept` 白名单**：那正是「无扩展名文本选不到」
+    的原因。技能导入的两个 `input` 同一个道理，且**Android 上不能挂 `webkitdirectory`**
     （WebView 不支持，挂上去选择器会退化成选不了东西）——那一档直接禁用按钮并给提示。
     **Android 上主动放弃「拍照」，只保证文件选择器能打开**（这是取舍，写下来是为了
     别有人再去「修」它）：相机入口在 Android 上不可靠，同一台设备三种环境三种结果
@@ -125,9 +137,9 @@
     连文件都没有。`accept="image/*"`、`image/*;capture=camera`、独立 `capture` 属性
     都试过，在那台设备的 App WebView 里**一律只落到文件选择器**：`capture` 的语义被
     各家 WebView 改得面目全非，前端控制不了。
-    所以只保留一个 input（`ATTACHMENT_ACCEPT_ANDROID`），**不要加 `capture`**：它救
-    不回相机，反而可能把刚修好的「文件」入口挤掉（多 MIME / capture 会改变 Intent 的
-    type 与 EXTRA_MIME_TYPES，相机 provider 不匹配时文件入口也可能一起受影响）。
+    所以只保留一个 input，**不要加 `capture`**：它救不回相机，反而可能把刚修好的
+    「文件」入口挤掉（多 MIME / capture 会改变 Intent 的 type 与 EXTRA_MIME_TYPES，
+    相机 provider 不匹配时文件入口也可能一起受影响）。
     用户要图片就在文件选择器里选——它本身就能选相册里的图，拍不了照不是问题。
     **file input 不能用 `hidden` / `display:none`**：元素退出可访问性树后，安卓 WebView
     与 iOS Safari 会切断 `click()` 的交互（点了没反应）。用视觉隐藏（`opacity-0` +

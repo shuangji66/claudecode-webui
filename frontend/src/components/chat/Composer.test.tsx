@@ -89,33 +89,28 @@ describe("Composer 添加菜单", () => {
     expect(screen.getByRole("menuitem", { name: /从飞牛选择/ })).toBeInTheDocument();
   });
 
-  it("附件选择器的 accept 按平台给：Android 只给 MIME（否则选择器里没有「文件」入口）", () => {
+  it("附件选择器不设 accept：无扩展名的文本文件也要能选中", () => {
     const original = navigator.userAgent;
     const setUA = (v: string) => Object.defineProperty(navigator, "userAgent", { value: v, configurable: true });
     try {
-      // 桌面：扩展名 + MIME
+      // 桌面：曾经是「image/* + 24 个扩展名」的白名单，代价是 `manifest` / `Dockerfile`
+      // 这类无扩展名文件在选择器里根本不出现。无扩展名在 `accept` 里没有可写的匹配项，
+      // 只能整体放开——类型判定交给 `readAttachment`（名字/MIME 认不出时按文件头嗅探）。
       setUA("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120");
       const desktop = render(composerEl());
       const desktopInput = desktop.container.querySelector('input[type="file"]') as HTMLInputElement;
-      expect(desktopInput.getAttribute("accept")).toContain(".md");
+      expect(desktopInput.getAttribute("accept")).toBeNull();
       desktop.unmount();
 
-      // Android：只给 MIME。扩展名在 Android 上会被系统整段丢弃，于是选择器里
-      // 只剩「相册 / 相机」——用户报的「本地文件没有文件选择器」就是这个。
+      // Android：不设 accept 等于「全部文件」，文件入口天然就在（老白名单只剩
+      // `image/*`、选择器里没有「文件」入口，那是用户报过的坑）。**不许加 `capture`**：
+      // 它救不回相机，反而可能把文件入口挤掉。
       setUA("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36");
       const android = render(composerEl());
       const inputs = [...android.container.querySelectorAll('input[type="file"]')] as HTMLInputElement[];
-      // **只有一个 input**：Android 上主动放弃拍照（相机入口在各家 WebView 里
-      // 行为不一致、救不回来），只保证「文件选择器能打开」。用户要图片就在
-      // 文件选择器里选——它本身就能选相册里的图。
       expect(inputs).toHaveLength(1);
-      const accept = inputs[0]!.getAttribute("accept") ?? "";
-      expect(accept).toBe("image/*,application/pdf,text/*");
-      // 一个扩展名都不能留：写了也会被丢弃，只会误导后来的人以为它在生效。
-      expect(accept.split(",").every((p) => !p.startsWith("."))).toBe(true);
-      // **不许加 capture**：它在这台设备的 App WebView 里救不回相机，
-      // 反而可能把刚修好的「文件」入口又挤掉。
-      expect(accept).not.toContain("capture");
+      expect(inputs[0]!.getAttribute("accept")).toBeNull();
+      expect(inputs[0]!.hasAttribute("capture")).toBe(false);
       android.unmount();
     } finally {
       setUA(original);

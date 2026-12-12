@@ -24,12 +24,10 @@ import {
 } from "../../lib/draftAttachmentStore";
 import { resolveBusySubmit, useBusyEnter } from "../../lib/busyEnter";
 import { hasTouchPointer } from "../../lib/pointer";
-import { HIDDEN_FILE_INPUT, acceptForPlatform } from "../../lib/platform";
+import { HIDDEN_FILE_INPUT } from "../../lib/platform";
 import { useLocale, useT } from "../../lib/i18n";
 import type { ModelOption } from "../../lib/providerForm";
 import {
-  ATTACHMENT_ACCEPT,
-  ATTACHMENT_ACCEPT_ANDROID,
   MAX_TOTAL_BYTES,
   attachmentDataUrl,
   attachmentFromBase64,
@@ -1273,9 +1271,11 @@ export function Composer({
           type="file"
           multiple
           className={HIDDEN_FILE_INPUT}
-          // Android 上只能给 MIME（扩展名会被系统丢弃，选择器里就没有「文件」入口），
-          // 详见 `lib/platform` 与 `ATTACHMENT_ACCEPT_ANDROID`。
-          accept={acceptForPlatform(ATTACHMENT_ACCEPT, ATTACHMENT_ACCEPT_ANDROID)}
+          // **不设 `accept`**：任意文件都能选中。设过一份扩展名白名单，代价是无扩展名的
+          // 文本文件（`manifest`、`Dockerfile`、`.gitignore`…）在选择器里根本不出现，
+          // 而这类文件在 `accept` 里也没有可写的匹配项——只能整体放开。
+          // 类型判定交给 `readAttachment`：名字/MIME 认不出时按文件头嗅探，二进制仍拒收。
+          // 详见 `lib/attachments` 的文件头。
           disabled={disabled}
           onChange={(e) => void pickFiles(e.target.files)}
         />

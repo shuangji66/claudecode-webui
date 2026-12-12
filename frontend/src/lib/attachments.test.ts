@@ -5,9 +5,14 @@ import {
   classifyAttachment,
   clipboardFiles,
   formatBytes,
+  readAttachment,
+  sniffAttachmentType,
   userBubblePayload,
   withPastedName,
 } from "./attachments";
+
+const bytes = (s: string) => new TextEncoder().encode(s);
+const raw = (...b: number[]) => new Uint8Array(b);
 
 describe("attachments", () => {
   it("按 MIME 与扩展名识别类型", () => {
@@ -30,6 +35,63 @@ describe("attachments", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(2 << 20)).toBe("2.0 MB");
+  });
+});
+
+describe("无扩展名文件按内容嗅探", () => {
+  it("UTF-8 文本（含中文）认成 text/plain", () => {
+    expect(sniffAttachmentType(bytes("hello world\n"))).toEqual({ kind: "text", mediaType: "text/plain" });
+    expect(sniffAttachmentType(bytes("系统清单\nversion = 3\n"))).toEqual({
+      kind: "text",
+      mediaType: "text/plain",
+    });
+  });
+
+  it("图片按魔数认出来", () => {
+    expect(sniffAttachmentType(raw(0x89, 0x50, 0x4e, 0x47, 0x0d))?.mediaType).toBe("image/png");
+    expect(sniffAttachmentType(raw(0xff, 0xd8, 0xff, 0xe0))?.mediaType).toBe("image/jpeg");
+    expect(sniffAttachmentType(bytes("GIF89a...."))?.mediaType).toBe("image/gif");
+    expect(sniffAttachmentType(bytes("RIFF\0\0\0\0WEBPVP8 "))?.mediaType).toBe("image/webp");
+  });
+
+  it("PDF 允许头部有 BOM / 空行", () => {
+    expect(sniffAttachmentType(bytes("%PDF-1.7\n"))?.kind).toBe("pdf");
+    expect(sniffAttachmentType(bytes("\n\n%PDF-1.4\n"))?.kind).toBe("pdf");
+  });
+
+  it("二进制（压缩包 / 可执行 / 视频）仍然认不出", () => {
+    // ZIP：`PK\x03\x04`；ELF：`\x7fELF`。两者都不含 NUL 以外的可打印线索，
+    // 但 NUL 字节让它们落到「不是文本」这一侧。
+    expect(sniffAttachmentType(raw(0x50, 0x4b, 0x03, 0x04, 0x14, 0x00))).toBeNull();
+    expect(sniffAttachmentType(raw(0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01))).toBeNull();
+    expect(sniffAttachmentType(raw(0x00, 0x00, 0x00, 0x18, 0x66, 0x74))).toBeNull();
+  });
+
+  it("空字节 / 非法 UTF-8 不算文本", () => {
+    expect(sniffAttachmentType(new Uint8Array())).toBeNull();
+    expect(sniffAttachmentType(raw(0xff, 0xfe, 0x41))).toBeNull();
+    // 截断在多字节字符中间（`中` = e4 b8 ad，只给前两个字节）也要认成文本：
+    // 嗅探只读了前 4KB，切在字符中间是常态。
+    expect(sniffAttachmentType(raw(0x68, 0x69, 0xe4, 0xb8))?.kind).toBe("text");
+  });
+
+  it("readAttachment 认不出名字时回落到嗅探：manifest 能当文本附件发出去", async () => {
+    const file = new File([bytes("version = 3\n")], "manifest", { type: "" });
+    const attachment = await readAttachment(file, "zh");
+    expect(attachment.kind).toBe("text");
+    expect(attachment.mediaType).toBe("text/plain");
+  });
+
+  it("readAttachment 对压缩包仍然报错，且文案说清「支持什么」", async () => {
+    const zip = new File([raw(0x50, 0x4b, 0x03, 0x04, 0x14, 0x00)], "a.zip", { type: "application/zip" });
+    await expect(readAttachment(zip, "zh")).rejects.toThrow("不支持的文件类型：a.zip（只支持图片、PDF 与文本文件）");
+  });
+
+  it("有扩展名的文本仍按扩展名走，不必读字节", async () => {
+    const file = new File([bytes("{}")], "package.json", { type: "" });
+    const attachment = await readAttachment(file, "zh");
+    expect(attachment.mediaType).toBe("text/plain");
+    expect(attachment.kind).toBe("text");
   });
 });
 
