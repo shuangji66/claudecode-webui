@@ -72,10 +72,24 @@
   行**（只留一条 `queued_command` attachment，我们不渲染）。
   所以两条路径的判据不同、各管一段：
   - **实时**（`applyTaskEvent`）没有 `turnPosition` 可看，只能按「这一轮此刻收尾了没有」
-    判（`currentTurnSettled`）；没收尾就 `return folded`，**一条 Item 都不造**。
+    判（`lib/turnBounds.turnSettledByResult`）；没收尾就 `return folded`，**一条 Item 都不造**。
     逐条一律按轮首造的话，正在跑的一轮被**从中间劈开**：前半截判收尾（「已完成，用时
     11 分 36 秒」其实只跑了前面一小段）、后半截带着这条通知重新开始，思考过程横跨两条轮。
-  - `currentTurnSettled` **不能只看「最后一条内容之后有没有 result」**（用户截图报过：
+  - **这条判据只有一份，在 `lib/turnBounds.ts`**（`lastTurnStart` /
+    `handoffResult` / `turnSettledByResult`）：`normalize/task.ts`、`stampTurnUsage`、
+    `lib/process.turnSpans` 三处共用。**别在任何一处再写一遍**——它曾经各写一遍，
+    而 `normalize/task.ts` 那份写错了两处，界面上就是「插话之前起的后台命令在插话之后
+    回报时，冒出一条灰条并把整轮切成两段，刷新后又消失」（截图复现过）：
+    - **倒序扫描取错了 `lastActivity`**：每遇到一条「有内容」的项都重新赋值、没有
+      `break`，循环结束时留下的是**下标最小**那条，于是 `lastResult > lastActivity`
+      几乎恒真——「同一轮里 result 落在中间、后面又跑了正文/工具」从来没被挡住，
+      全靠后面那道「前台工具还挂着」兜。而任务卡（`task: true`）又被明确排除在
+      那道判据之外（见下一条），两条防线一起漏。现在改成**正序在 `[start, end)` 里
+      取两条下标**，与 `turnSpans` 逐字同口径。
+    - **往前找轮头会穿过插话气泡**：`isTurnHead` 对 `interjected` 返回 false（这是
+      对的，插话不切轮），于是插话打断本轮的**交棒 `result`**（`queued_turn_count:1`）
+      被当成「本轮收尾」。现在 `turnSettledByResult` 让 `handoffResult` 一票。
+  - `turnSettledByResult` **不能只看「最后一条内容之后有没有 result」**（用户截图报过：
     一轮还没跑完界面就以为它结束了并切了轮，刷新之后又正常——因为转录里没有那条通知行）。
     CLI 2.1.332 对**前台**命令（一条普通的 `npx vitest run`）也会发 `task_*`，
     那种通知正好落在「这一轮刚发过一条 result、但前台工具还没返回」的缝里。所以还要
@@ -84,8 +98,8 @@
     判「是不是任务卡」看 `ToolItem.task`（建卡片时按工具名 + 入参算一次），
     **不能用 `subagent` 字段**——这条通知正要挂上去，取决于传进来的是折叠前还是
     折叠后的列表（`applyTaskEvent` 因此把 `out` 而不是 `folded` 传给
-    `currentTurnSettled`）。
-    **这一层扫描必须限制在本轮之内**（`turnStart`）：历史轮里很容易留下一张永远
+    `turnSettledByResult`）。
+    **这一层扫描必须限制在本轮之内**（`lastTurnStart`）：历史轮里很容易留下一张永远
     拿不到 `doneAt` 的前台卡——最常见的来源是用户按「停止」中断了一轮，那条
     `tool_use` 的 `tool_result` 再也不会来。扫整份消息流的话，这一张卡会把这之后
     **每一次**通知都压住，界面上再也造不出唤醒条，而刷新之后又正常（转录回放走的是
@@ -248,7 +262,7 @@
   **零重叠**，attachment 那 168 条全部是 absorbed。回放路径无条件造 wake 的话，正在跑的
   一轮会被从中间劈开：前半截挂上「已完成，用时 N 分 N 秒」、后半截带着「这条通知唤醒了
   本轮」重新开始——而这一轮明明还在跑（用户截图报的就是这个）。这与实时路径按
-  `currentTurnSettled` 判、轮内一条都不造是**同一个规则的两份镜像**，两边对不上的表现
+  `turnSettledByResult` 判、轮内一条都不造是**同一个规则的两份镜像**，两边对不上的表现
   就是「刷新之后轮次结构变了」。
   **同步子代理不受影响**：它的 tool_result 带 `<usage>`，照旧判完成。
   ③ **被中断（TaskStop）的子代理连通知都不写**——上面那条 `<task-notification>`
@@ -316,7 +330,7 @@
     （「MCP 调用「ccweb-web/web_fetch」已完成」），不再落到 `other` 只剩一句「已完成」。
   - **「是不是任务」在建卡片时算一次**（`ToolItem.task`，判据 `isTaskCall` =
     `Agent`/`Task` 工具名 **或** 入参带 `run_in_background`）。判收尾的
-    `currentTurnSettled` 只读这个字段：`applyTaskEvent` 手上没有那次 tool_use 的入参，
+    `turnSettledByResult` 只读这个字段：`applyTaskEvent` 手上没有那次 tool_use 的入参，
     在那里重新算只会算出 `false`，任务卡于是被当成前台卡、永远「还在跑」，wake
     一条都造不出来。
   页头因此有两个独立入口：子智能体（数量徽章，

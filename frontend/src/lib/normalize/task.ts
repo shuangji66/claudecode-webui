@@ -3,8 +3,9 @@
 //
 // 这里的每一条判据都在 AGENTS 4.8 里有对应条目，改动前先读那一节。
 
-import { type Item, type SubagentInfo, isSubagentTask, isTurnHead } from "../model";
+import { type Item, type SubagentInfo, isSubagentTask } from "../model";
 import { opensTurn } from "../transcriptRows";
+import { turnSettledByResult } from "../turnBounds";
 
 import { type Raw, asRecord, int, nextId, seqOf, str } from "./raw";
 
@@ -114,64 +115,23 @@ export function applyTaskNotification(
 }
 
 /**
- * 这一轮**跑完了吗**（最后一条内容之后有 result，且没有工具还在跑）。
+ * 这一轮**跑完了吗**——实时收到 `task_notification` 时判它**开没开新一轮**：
+ * 没开就一条 Item 都不造，只把结论折进工具卡片（见 `applyTaskEvent`）。
  *
- * 与 `lib/process.turnSpans` 的 `settledByResult` 同一个口径，只是按需算一次
- * （不 import process：process 依赖 model，normalize 再 import process 会成环）。
+ * 判据本体在 `lib/turnBounds.turnSettledByResult`，**别在这里再写一遍**：那份是三处
+ * 消费方（本文件、`stampTurnUsage`、`lib/process.turnSpans`）共用的唯一一份。
  *
- * 用途只有一个：实时收到 `task_notification` 时判它**开没开新一轮**——
- * 没开就一条 Item 都不造（见 `applyTaskEvent`）。
- *
- * **光看 result 不够，还要看有没有工具卡还挂着**（用户截图指出过：一轮还没跑完，
- * 界面就以为它结束了并切了轮，刷新之后又正常）。CLI 2.1.332 对**前台**命令
- * （一条普通的 `npx vitest run`）也会发 `task_started` / `task_notification`，
- * 而那种通知落在「这一轮刚发过一条 result、但工具还没回来」的缝里——
- * 这时按 result 判会放行，界面上那条 wake 把正在进行的一轮从中间劈成两段：
- * 前半截挂上「已完成」并收起思考，后半截从触发条重新开始。
- *
- * 判「工具还在跑」用的是 `doneAt`（tool_result 到达时回填），不是 `ts`
- * ——`ts` 是 tool_use 到达的时刻，拿它判会把每张卡片都当成已完成。
- *
- * **扫描必须限制在「本轮」内**（`turnStart`）：不加这条边界时它看的是整份消息流，
- * 而历史轮里很容易留下一张永远拿不到 `doneAt` 的前台卡——最典型的是用户按「停止」
- * 中断了一轮：那条 `tool_use` 的 `tool_result` 永远不会来。于是这一张卡把**此后所有**
- * `task_notification` 都压住，界面上再也造不出唤醒条（刷新之后又正常，因为转录回放
- * 走的是 `applyTaskNotification`，不经过这里）。判据要回答的是「这一轮跑完了吗」，
- * 不是「整个会话里有没有悬着的工具」。
+ * 这份判据以前在本文件里独立实现过一次，写错了两处，界面上就是「插话之后凭空冒出一条
+ * 唤醒条 + 这一轮被劈成两段」（截图复现过）：
+ *   ① 倒序扫描时 `lastActivity` 每遇到一条内容都重新赋值、没有 break，循环结束时留下的是
+ *      **下标最小**的那条，于是 `lastResult > lastActivity` 几乎恒真——「同一轮里 result
+ *      落在中间、后面又跑了正文/工具」从来没被挡住，全靠下面那道「前台工具还挂着」兜；
+ *   ② 往前找轮头会**穿过插话气泡**（`isTurnHead` 对 `interjected` 返回 false，这是对的），
+ *      于是插话打断本轮的**交棒 result** 被当成本轮收尾。后台任务卡（`task: true`）又被
+ *      明确排除在「前台工具还挂着」之外，两条防线一起漏，后台命令回报时就必然切轮。
  */
 function currentTurnSettled(items: Item[]): boolean {
-  let lastResult = -1;
-  let lastActivity = -1;
-  // 本轮轮首的位置：下面的「工具还挂着」只看这一段。
-  let turnStart = 0;
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    const it = items[i];
-    // 走到本轮的轮首就停：只判最后这一轮。
-    if (i > 0 && isTurnHead(it)) {
-      turnStart = i;
-      break;
-    }
-    if (it.kind === "result") {
-      lastResult = i;
-      continue;
-    }
-    if (it.kind === "assistant" && it.text.trim() === "") continue;
-    lastActivity = i;
-  }
-  if (lastResult < 0 || lastResult <= lastActivity) return false;
-  // 还有**前台**工具没返回：这一轮显然还在跑，result 只是上一条子回合的收尾。
-  //
-  // 「前台」= 不是任务类的卡片（`ToolItem.task`）。任务类的（`Agent` / 后台 `Bash` /
-  // 被挪到后台的 MCP 调用）永远不会靠 tool_result 收尾——它的 tool_result 只是一个
-  // 启动回执（`Async agent launched…` / `was moved to the background as task …`），
-  // 把它们也算进来就永远判不出收尾，wake 一条都不会造。
-  //
-  // 判据读卡片上的 `task` 字段，**不要在每次判收尾时重新翻入参**：
-  // `applyTaskEvent` 手上没有那次 tool_use 的入参（它只拿到 task_* 帧），
-  // 重新算只会算出 `false`，于是任务卡被当成前台卡、永远「还在跑」。
-  return !items
-    .slice(turnStart)
-    .some((it) => it.kind === "tool" && it.doneAt === undefined && it.task !== true);
+  return turnSettledByResult(items);
 }
 
 /**
@@ -597,7 +557,7 @@ export function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | unde
     //
     // **判的是 `out`（折叠前）而不是 `folded`**：折叠这一步刚给这张卡挂上
     // `subagent`，而「前台工具还在跑」的判据要排除任务卡本身（见
-    // `currentTurnSettled`）——拿折叠后的列表去判，这条通知永远看不见那张卡
+    // `turnSettledByResult`）——拿折叠后的列表去判，这条通知永远看不见那张卡
     // 还挂着，于是照旧切轮。
     if (!currentTurnSettled(out)) return folded;
     const summary = str(m.summary);

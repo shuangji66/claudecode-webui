@@ -17,6 +17,11 @@ import { tr, type Locale } from "./i18n";
 import { isTurnHead } from "./model";
 import type { AssistantItem, Item, ThinkingItem, ToolItem } from "./model";
 import { mcpShortName, toolSummary } from "./tools";
+// 「这一轮从哪到哪、收尾了没有」的判据在 `./turnBounds`：`normalize` 也要用它们，
+// 而 `normalize` 不能 import 本文件（会成环）。这里 import 一份自用，同时转出，
+// 让原先从 `lib/process` 取它们的调用点（`MessageList` / 单测）不必改。
+import { handoffResult, isProcessItem } from "./turnBounds";
+export { handoffResult, isProcessItem } from "./turnBounds";
 
 /** 工具按「用户在做什么」归类，组头文案与图标都用它。 */
 export type ToolCategory =
@@ -191,21 +196,6 @@ export function isStopResult(result: Item): boolean {
   if (result.kind !== "result") return false;
   const sub = (result.subtype ?? "").toLowerCase();
   return sub.includes("interrupt") || sub.includes("abort") || sub.includes("cancel");
-}
-
-/**
- * 思考与工具调用都是「过程」，正文回答与用户消息不是。
- *
- * 已作答的模型提问**两层都要**：步骤留在过程里（「提问 · 已回答」，点开是完整的选项
- * 卡片——那是「模型问过什么」的记录），同时在正文流里再挂一枚问答气泡
- * （`AskReplyBubble`，那是「我答了什么」）。所以这条判断对提问照常返回 true，
- * 气泡由 `MessageList` 另外从同一个 Item 派生，**别为了气泡把它从过程里摘出去**。
- */
-export function isProcessItem(item: Item): boolean {
-  // 注入也算过程：它和思考 / 工具一样是「模型为这一轮做了哪些准备」的一部分，
-  // 收起时该跟着一起收（对齐 DSH：`context` 就是 `ProcessActivity` 的一个分类）。
-  // 不认的话，一轮收起之后界面上仍会留着那几行注入提示，看起来像没收干净。
-  return item.kind === "tool" || item.kind === "thinking" || item.kind === "inject";
 }
 
 /**
@@ -561,86 +551,6 @@ export function replyCopy(items: Item[], id: string, finished = true): string | 
     .map((item) => item.text.trim())
     .join("\n\n");
   return text === "" ? undefined : text;
-}
-
-/**
- * 这条 `result` 是不是「插话交棒」留下的那条（不是这一轮真的结束）。
- *
- * **插话没赶上当前回合时，CLI 会把它留到下一轮**：先把被打断的这一段收尾（发 `result`），
- * 紧接着开新一轮跑插话。前端看到的顺序是「插话气泡（本地先落地）→ result → 新一轮的
- * init 与思考」，中间那条 result 就成了「最后一条内容之后有 result」——按它判结束的话，
- * 收起行会先闪一下「已完成」再被推翻（实测约 1 秒）。
- *
- * **两种交棒，判据不同：**
- *
- * ① **插话落在工具调用之间**（本轮被 absorb）：CLI 把命令挪到后台、消息并进当前回合，
- *    这一轮照常跑下去，直到真跑完才发 result。那种 result 是 `success` + 段里紧挨着
- *    一条插话——按下面的「往前找第一条有内容的条目」判。
- *
- * ② **插话落在模型正在写正文/思考时**：CLI 直接中断本轮，发一条**长得跟用户按 Esc
- *    一模一样**的 result，然后几十毫秒后开新一轮。实测 2.1.337 两条 result 逐字相同：
- *
- *        插话打断：{"is_error":true,"subtype":"error_during_execution",
- *                   "terminal_reason":"aborted_streaming","queued_turn_count":1}
- *        用户 Esc：{"is_error":true,"subtype":"error_during_execution",
- *                   "terminal_reason":"aborted_streaming","queued_turn_count":0}
- *
- *    唯一的区分是 `queued_turn_count`（收尾时还压着几条用户消息）。按 `isError` /
- *    subtype 一律当成「真的停了」的话，插话那一刻收起行会挂出来、1 秒后被 init 推翻
- *    ——正是用户截图报的「短暂显示已完成」。所以 `queuedTurns > 0` 要**越过**下面
- *    那条「出错/中断不算交棒」的排除。
- *
- * **但 `queuedTurns > 0` 不等于「紧挨着插话」**：用户在一轮结束时连发两条普通消息，
- * 第一条的 result 也会带 `queued_turn_count:1`。那种情况后面**没有插话**，这一轮确实
- * 跑完了，收起行该出来——所以仍然要求往前找到的那一条是插话。
- *
- * **越过 `assistant` 只在「这条 result 自己就是中断形状」时做**：插话落在模型正在写
- * 正文时，CLI 会把**被打断前已经生成的那段正文**以完整 `assistant` 帧补发下来，而它的
- * 到达顺序在本地插话气泡之后（本地气泡是乐观插入，插话那一刻就落地了；CLI 那条
- * assistant 要等中断生效后才发）。实测 2.1.337 的消息流是：
- *
- *    user(问题) → user(插话, 本地) → assistant(被截断的正文) → result(queued_turn_count:1)
- *
- * 按「撞到 assistant 就 return false」判，交棒认不出来——收起行照样闪一下「已完成」，
- * 用户截图报的就是这个。那条 assistant 属于**被打断的那一段**，不是「这一轮跑完了」，
- * 所以这里要越过它继续往前找轮头的插话。
- *
- * **但只在 result 自己就是中断形状时才越过**：`queuedTurns > 0` 也出现在「插话之后
- * 这一轮跑完了、队列里还压着下一条」的正常收尾上（那种 result 是 `success`），那条
- * assistant 是**真回答**，越过它去认交棒会让收起行永远不出现。判据是
- * `result.isError || looksInterrupted`——插话打断本轮的两种形态（`aborted_streaming` /
- * `aborted_tools`）都是这个形状，而正常跑完的 `success` 不是。
- *
- * 越过 assistant 之后仍然**工具/思考不越过**：那种形态走的是第①分支（本轮被 absorb、
- * 接着跑），越过它们只会把「插话之后真的干了活」也误判成交棒。
- *
- * 纯函数，`resultIndex` 是这条 result 在同一个 `items` 里的下标。
- */
-export function handoffResult(items: Item[], resultIndex: number): boolean {
-  const result = items[resultIndex];
-  if (result?.kind !== "result") return false;
-  const sub = (result.subtype ?? "").toLowerCase();
-  const looksInterrupted = sub.includes("interrupt") || sub.includes("abort") || sub.includes("cancel");
-  // 队列里还压着用户的消息：这一轮只是被打断给下一条让路，不是终点。
-  const queued = (result.queuedTurns ?? 0) > 0;
-  // 中断/出错形状：没有队列数时这就是真的停手（用户按 Esc）。
-  const cutShort = result.isError === true || looksInterrupted;
-  if (!queued && cutShort) return false;
-  // 被打断后又补发下来的那段正文排在本机气泡之后，要越过它才能找到插话。
-  const skipAssistants = queued && cutShort;
-  // 从 result 往前找第一条「有内容」的条目：必须是插话。
-  // 跨过 result 就是上一轮的事；工具/思考说明这一轮在插话之后真的干过活。
-  for (let i = resultIndex - 1; i >= 0; i -= 1) {
-    const item = items[i];
-    if (item.kind === "result") return false;
-    if (isProcessItem(item)) return false;
-    if (item.kind === "assistant") {
-      if (!skipAssistants) return false;
-      continue;
-    }
-    if (item.kind === "user") return item.interjected === true;
-  }
-  return false;
 }
 
 /**

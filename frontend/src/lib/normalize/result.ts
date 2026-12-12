@@ -14,6 +14,8 @@ import { type Raw, nextId, seqOf, stripAnsi } from "./raw";
 
 import { settleStreaming } from "./stream";
 
+import { handoffResult } from "../turnBounds";
+
 /** 本回合（最后一条 result 之后）是否出现过中断标记。 */
 function interruptedThisTurn(items: Item[]): boolean {
   for (let i = items.length - 1; i >= 0; i -= 1) {
@@ -85,10 +87,41 @@ export function applyResult(items: Item[], m: Raw, at: number, usageHint?: Usage
     }
   }
   // 回合结束（成功/失败/中断都一样）：悬着的流式气泡必须收尾，否则光标永远在闪。
-  const out = stampTurnUsage(settleStreaming(items), {
-    durationMs: typeof m.duration_ms === "number" ? m.duration_ms : undefined,
-    usage,
-  });
+  const settled = settleStreaming(items);
+  const durationMs = typeof m.duration_ms === "number" ? m.duration_ms : undefined;
+  const queuedTurns =
+    typeof m.queued_turn_count === "number" && m.queued_turn_count > 0 ? m.queued_turn_count : undefined;
+  /**
+   * 这条 result 是不是「插话交棒」（见 `lib/turnBounds.handoffResult`）。
+   *
+   * 交棒只给**被打断的那半截**作个了结，这一轮随后在新的一段里接着跑。所以它不能把
+   * 用量贴到「本轮的答案」上——贴了就是截图报的「插话之后冒出轮末用量与时间」：那行
+   * 小字挂在中途一条过渡正文下面，而这一轮明明还在跑。
+   *
+   * 判据要拿**追加之后**的列表：`handoffResult` 是从 result 往前找的，而此刻 result
+   * 自己还没进 `items`。
+   *
+   * 传给它的字段用**归一化之前**的 `isError` / `subtype`：交棒那两种形态
+   * （`aborted_streaming` / `aborted_tools`）正是靠 raw 的 `is_error` 与
+   * `queued_turn_count` 一起认出来的，`interrupted` 的改写会在 `is_error:true` 上
+   * 抹掉这一位（见上面的判据说明）。
+   */
+  const handoff = handoffResult(
+    [
+      ...settled,
+      {
+        id: "",
+        seq: 0,
+        ts: at,
+        kind: "result",
+        isError: m.is_error === true,
+        subtype: typeof m.subtype === "string" ? m.subtype : undefined,
+        ...(queuedTurns !== undefined ? { queuedTurns } : {}),
+      },
+    ],
+    settled.length,
+  );
+  const out = stampTurnUsage(settled, { durationMs, usage }, { handoff });
   return [
     ...out,
     {
@@ -97,14 +130,12 @@ export function applyResult(items: Item[], m: Raw, at: number, usageHint?: Usage
       ts: at,
       kind: "result",
       costUsd: typeof m.total_cost_usd === "number" ? m.total_cost_usd : undefined,
-      durationMs: typeof m.duration_ms === "number" ? m.duration_ms : undefined,
+      durationMs,
       isError,
       subtype: interrupted ? "interrupt" : typeof m.subtype === "string" ? m.subtype : undefined,
       // 收尾时还压着几条用户消息（见 `ResultItem.queuedTurns`）：插话打断本轮的那条
       // result 就靠它把自己和「用户按了 Esc」区分开，`handoffResult` 读这一个数。
-      ...(typeof m.queued_turn_count === "number" && m.queued_turn_count > 0
-        ? { queuedTurns: m.queued_turn_count }
-        : {}),
+      ...(queuedTurns !== undefined ? { queuedTurns } : {}),
       text: text || undefined,
       denials,
       usage,

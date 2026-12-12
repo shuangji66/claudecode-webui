@@ -114,7 +114,7 @@ export function isTurnResult(msg: unknown): boolean {
  * `error_during_execution` + `terminal_reason:"aborted_streaming"` + 同一条
  * `[ede_diagnostic]` 诊断），只有这一个数不为 0。
  *
- * 所以凡是「这一轮是不是真结束了」的判定都要让一步：`lib/process.handoffResult`
+ * 所以凡是「这一轮是不是真结束了」的判定都要让一步：`lib/turnBounds.handoffResult`
  * （收起行）、`lib/queue.shouldFlushAfter`（待发送队列）、store 的完成标记。
  * 各自只看自己需要的那一面，但判据必须是这一个。
  */

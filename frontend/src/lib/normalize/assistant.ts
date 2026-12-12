@@ -7,6 +7,8 @@ import type { Item } from "../model";
 
 import type { UsageSnapshot } from "../usage";
 
+import { lastTurnStart } from "../turnBounds";
+
 import { type Raw, asRecord, nextId, seqOf } from "./raw";
 
 import { takeStreamingThoughts } from "./stream";
@@ -164,7 +166,7 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
         // 任务事件可能先造了占位卡（后台子代理）：把真正的入参并进去，别丢 model/isolation。
         // `task` 也要跟着重算：占位卡只知道「有个任务」，真正的入参到了才知道
         // 它是不是后台命令（`run_in_background`）——漏了这一步，卡片会一直按
-        // 「任务」算，`currentTurnSettled` 就永远等不到它收尾。
+        // 「任务」算，`turnSettledByResult` 就永远等不到它收尾。
         out = out.map((it) =>
           it.kind === "tool" && it.toolUseId === toolUseId
             ? {
@@ -244,25 +246,94 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
  *
  * 只在「最后一条用户消息之后」找：纯工具回合（只有工具调用、没有正文）从列表末尾
  * 一路往前扫，会把**上一回合**的答案挂上这一回合的耗时。
+ *
+ * 起点走 `lib/turnBounds.lastTurnStart`（与 `turnSettledByResult`、`turnSpans`
+ * 同一份锚点），上面那句仍然成立：纯工具回合在本轮里找不到回答，就一条都不贴。
+ *
+ * **`handoff` 为真时什么都不贴**（`applyResult` 传进来）：交棒 result 只给「被打断的
+ * 那半截」作个了结，不是这一轮跑完了——那时最后一条回答要么是被打断了的那段正文、
+ * 要么是插话之前那半截的结论，两者都不是「本轮的答案」。贴上去的症状是「插话之后
+ * 冒出轮末用量与时间」（截图报过）：那行小字挂在一条中途的过渡正文下面，而这一轮
+ * 明明还在跑。
+ *
+ * **它跟「前台工具还挂着」无关**：用户按停止中断时那条 `tool_use` 的 `tool_result`
+ * 永远不会来，那一轮确实结束了，量该报（`turnSettledByResult` 在那里会判 false，
+ * 但那是给 `task_notification` 用的口径，别拿它来挡用量）。
+ *
+ * 交棒那份用量并不丢：它挂在 `ResultItem.usage` 上，底栏的会话累计与会话结束后的
+ * 持久化都读它（见 `lib/usage` 与 `ChatPane` 的 `lastResultUsage`）。
+ *
+ * **同一个回合里可能来两条 result**（插话没赶上当前回合时，CLI 先把这一轮收尾、再开
+ * 一段跑插话，而插话不是轮头——`turnSpans` 把它们算成同一轮）。那时第二次贴要**并进
+ * 已有那份**而不是换一条回答重贴：`turnSpans` 的「已完成，用时」报的是各条
+ * `result.duration_ms` 之**和**，回答下面却写着两行各自的分段数（实测一段 150 秒的
+ * 轮里，两行分别写 60 秒与 90 秒），读起来像两个互不相干的回合。
  */
-export function stampTurnUsage(items: Item[], turn: { durationMs?: number; usage?: UsageSnapshot }): Item[] {
+export function stampTurnUsage(
+  items: Item[],
+  turn: { durationMs?: number; usage?: UsageSnapshot },
+  opts: { handoff?: boolean } = {},
+): Item[] {
   if (turn.durationMs === undefined && turn.usage === undefined) return items;
-  let start = 0;
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    // 插话不切轮（与 `lib/process.turnSpans` 同一套锚点）：按它取起点会漏掉插话之前
-    // 那几条回答，而它们同属这一回合。
+  // 交棒：这一轮没结束，一条都不贴。
+  if (opts.handoff) return items;
+  const start = lastTurnStart(items);
+  // 先定位要贴的那条（本轮最后一条已完成的回答）。找不到就原样返回：这一轮只有
+  // 工具调用、没有正文，**不能**顺手把已有那份摘掉（那样量就整条消失了）。
+  let target = -1;
+  for (let i = items.length - 1; i >= start; i -= 1) {
     const it = items[i];
-    if (it.kind === "user" && !it.interjected) {
-      start = i + 1;
+    if (it.kind === "assistant" && !it.streaming) {
+      target = i;
       break;
     }
   }
-  for (let i = items.length - 1; i >= start; i -= 1) {
+  if (target < 0) return items;
+  // 这一轮里已经贴过的那份（上一条 result 留下的）：并进它，再从原处摘掉，
+  // 保证「一轮只挂一行」。
+  const merged: { durationMs?: number; usage?: UsageSnapshot } = { ...turn };
+  const out = items.slice();
+  for (let i = start; i < items.length; i += 1) {
     const it = items[i];
-    if (it.kind !== "assistant" || it.streaming) continue;
-    const next = items.slice();
-    next[i] = { ...it, turn };
-    return next;
+    if (it.kind !== "assistant" || it.turn === undefined) continue;
+    merged.durationMs = sumDuration(merged.durationMs, it.turn.durationMs);
+    merged.usage = sumUsage(it.turn.usage, merged.usage);
+    if (i !== target) out[i] = { ...it, turn: undefined };
   }
-  return items;
+  out[target] = { ...(out[target] as Extract<Item, { kind: "assistant" }>), turn: merged };
+  return out;
+}
+
+/** 两条 result 的耗时之和（缺一边就取另一边）。 */
+function sumDuration(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return a + b;
+}
+
+/**
+ * 两份回合用量并成一份。
+ *
+ * **累加的是「消耗」**（`turnInputTokens` / `outputTokens` / `apiMs` / `turnGen*`）：
+ * `turnSpans` 报的整轮耗时与「本轮 tok」是各条 result 之和。
+ * **覆盖的是「快照」**（上下文占用 / 命中率 / 窗口）：那些描述的是**最近一次请求**，
+ * 相加没有意义——并进旧值会让底栏出现超出窗口的占用。
+ */
+function sumUsage(a: UsageSnapshot | undefined, b: UsageSnapshot | undefined): UsageSnapshot | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const sum = (x?: number, y?: number) => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
+  return {
+    ...a,
+    ...b,
+    // 快照类字段取**新的那份**（`b` 在上面已经覆盖过一遍，这里只是把两种来源分开写清）。
+    contextTokens: b.contextTokens || a.contextTokens,
+    contextWindow: b.contextWindow ?? a.contextWindow,
+    cacheHitRate: b.cacheHitRate ?? a.cacheHitRate,
+    turnInputTokens: sum(a.turnInputTokens, b.turnInputTokens),
+    outputTokens: sum(a.outputTokens, b.outputTokens),
+    apiMs: sum(a.apiMs, b.apiMs),
+    turnGenMs: sum(a.turnGenMs, b.turnGenMs),
+    turnGenTokens: sum(a.turnGenTokens, b.turnGenTokens),
+  };
 }

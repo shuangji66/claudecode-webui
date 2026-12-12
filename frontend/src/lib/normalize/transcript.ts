@@ -156,25 +156,59 @@ function isPromptLine(line: Raw): boolean {
 }
 
 /**
- * 把推导出来的回合用量贴回消息列表：只贴该回合**最后一条**已完成回答。
+ * 把推导出来的回合用量贴回消息列表：只贴该回合**最后一条有正文的已完成回答**。
  *
- * 同一个 ts 可能有多条 assistant（一条消息里的多个 text 块共享时间戳），
- * 从后往前扫、每个 ts 只用一次，保证贴在「答案那一段」上。
+ * **不能按 `ts` 精确匹配那条「回答」**（踩过）：`TranscriptTurn.ts` 是该回合**最后一条
+ * `assistant` 行**的时刻，而那一行经常是 `tool_use`（这一轮以工具调用收尾、没有收束
+ * 正文）。按「哪条 assistant 的 `ts` 等于它」去找时一条都命中不了，于是整轮的「本轮
+ * tok」在刷新之后凭空消失——同一份对话，实时有、回放没有。
+ *
+ * 所以改成两步：先用 `ts` 精确定位本轮的**锚点条目**（可能是一张工具卡片），再从锚点
+ * 往回找最后一条有正文的回答。
+ *
+ * **锚点必须精确命中，不要退化**：`turns` 是整份转录推出来的，而 `items` 只是分页窗口
+ * （后端默认只回尾部 8 轮）。窗口外的轮在 `items` 里一条都没有；这时若"退一步取不晚于
+ * 该时刻的最后一条"，会把窗口末尾那条归属于**更晚那一轮**的东西认成本轮的锚点，
+ * 于是同一批用量被重复贴到好几条回答上（实测一份真实转录上冒出 6 条「本轮 37M」）。
+ * 锚点不在窗口里就跳过这一轮——它压根没被回放出来。
+ *
+ * 逐轮从后往前处理、`bound` 一直往前收：同一轮不会被贴两次，也不会把用量越过上一轮
+ * 的锚点贴到更早的回答上。
  */
 export function attachTurnUsage(items: Item[], turns: TranscriptTurn[]): Item[] {
   if (turns.length === 0) return items;
-  const byTs = new Map<number, TurnUsage>();
-  for (const t of turns) byTs.set(t.ts, t.turn);
-  const used = new Set<number>();
   let out = items;
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    const it = items[i];
-    if (it.kind !== "assistant" || it.streaming) continue;
-    const turn = byTs.get(it.ts);
-    if (!turn || used.has(it.ts)) continue;
-    used.add(it.ts);
+  let bound = items.length;
+  // `turnsFromTranscript` 本来就是按行序推的，这里只保证「晚的轮先贴」。
+  for (let n = turns.length - 1; n >= 0; n -= 1) {
+    const turn = turns[n];
+    if (bound <= 0) break;
+    // ① 锚点：本轮最后一条条目。同一条消息的多个内容块共享时间戳，从后往前取到的
+    //    就是最后那块。
+    let anchor = -1;
+    for (let i = bound - 1; i >= 0; i -= 1) {
+      if (items[i].ts === turn.ts) {
+        anchor = i;
+        break;
+      }
+    }
+    if (anchor < 0) continue;
+    // ② 从锚点往回找**有正文**的回答。
+    let target = -1;
+    for (let i = anchor; i >= 0; i -= 1) {
+      const it = items[i];
+      if (it.kind !== "assistant" || it.streaming) continue;
+      if (it.text.trim() === "" || it.apiError) continue;
+      target = i;
+      break;
+    }
+    if (target < 0) {
+      bound = anchor;
+      continue;
+    }
     if (out === items) out = items.slice();
-    out[i] = { ...it, turn };
+    out[target] = { ...(out[target] as Extract<Item, { kind: "assistant" }>), turn: turn.turn };
+    bound = target;
   }
   return out;
 }

@@ -215,7 +215,7 @@ export interface ToolItem extends BaseItem {
    * `run_in_background` 才是后台任务。建卡片时算一次存下来，之后不用再关心入参。
    *
    * **不能只按工具名判**（`isTaskToolName` 的旧口径）：`Bash` 与 `mcp__*` 的
-   * 普通前台调用名上也「像」，判成任务会让 `currentTurnSettled` 永远看不到
+   * 普通前台调用名上也「像」，判成任务会让 `turnSettledByResult` 永远看不到
    * 那张卡还挂着，wake 一条都造不出来；反过来漏判会把后台任务当成前台工具，
    * 它永远等不到 `doneAt`。
    */
@@ -323,7 +323,7 @@ export interface ResultItem extends BaseItem {
    * `terminal_reason:"aborted_streaming"` + `queued_turn_count:1`。用户自己按 Esc 时
    * 前面三项逐字相同，只有这个数是 0（实测 2.1.337）。
    *
-   * 所以「这一轮到底结没结束」不能只看 `isError`/`subtype`（见 `lib/process.handoffResult`
+   * 所以「这一轮到底结没结束」不能只看 `isError`/`subtype`（见 `lib/turnBounds.handoffResult`
    * 与后端 `protocol.QueuedTurnCount`）。缺省（0 / 未下发）按 0 处理。
    */
   queuedTurns?: number;

@@ -19,6 +19,7 @@ import {
   prependSystem,
   stripAnsi,
   subagentFrame,
+  stampTurnUsage,
   textOfContent,
 } from "./normalize";
 
@@ -1254,6 +1255,97 @@ describe("子代理任务事件", () => {
     expect(items.some((it) => it.kind === "wake")).toBe(true);
   });
 
+  // **用户截图报过的 bug**：插话之前起的后台命令，插话之后回报时冒出一条灰条
+  // （「后台命令 … 失败了」）并把整轮切成两段——而刷新之后就消失了。
+  //
+  // 根因是 `currentTurnSettled` 的两处错（现在判据本体在 `lib/turnBounds`）：
+  //   ① 倒序扫描时 `lastActivity` 留下的是**下标最小**那条，`lastResult > lastActivity`
+  //      几乎恒真，所以「result 落在本轮中间」从来没被挡住；
+  //   ② 往前找轮头会**穿过插话气泡**，于是插话打断本轮的**交棒 result** 被当成本轮收尾。
+  // 后台任务卡（`task: true`）又被排除在「前台工具还挂着」之外，两条防线一起漏。
+  it("插话打断之后，后台命令回报不该造唤醒条（这一轮还在跑）", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "大几百个老对话扫描压力大吗" } }, 1000);
+    items = applyCLI(items, { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "先加上限。" }] } }, 1100);
+    // 插话（本地乐观气泡先落地）
+    items = applyCLI(items, { type: "user", message: { role: "user", content: "15 分钟扫一次吧" } }, 1200, undefined, { interjected: true });
+    // 交棒 result：插话打断本轮，几十毫秒后开新一轮
+    items = applyCLI(items, {
+      type: "result", subtype: "error_during_execution", is_error: true, queued_turn_count: 1, duration_ms: 183_000,
+    }, 1210);
+    // 新一轮继续干活：起了个后台命令，并拿到启动回执
+    items = applyCLI(items, {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{
+          type: "tool_use", id: "tu_bg", name: "Bash",
+          input: { command: "bin/ccweb --debug", description: "后台启动服务", run_in_background: true },
+        }],
+      },
+    }, 1300);
+    items = applyCLI(items, {
+      type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_bg", content: "Command running in background with ID: t1" }] },
+    }, 1310);
+    // 后台命令回报
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "t1", tool_use_id: "tu_bg",
+      task_type: "local_bash", status: "failed", summary: 'Background command "后台启动服务" failed with exit code 144',
+    }, 1400);
+    // 结论折进卡片就够了，不能造 wake——那会把这一轮从中间劈开。
+    expect(items.some((it) => it.kind === "wake")).toBe(false);
+    // 整段仍然只有一轮。
+    expect(turnSpans(items, true)).toHaveLength(1);
+    // 交棒 result 也**没有**把用量贴到中途那条回答上（截图里的「23:42 · 本轮 10.4M tok」）。
+    const answers = items.filter((it): it is Extract<Item, { kind: "assistant" }> => it.kind === "assistant");
+    expect(answers.every((it) => it.turn === undefined)).toBe(true);
+  });
+
+  // 同一条判据的另一半：一轮里 result 落在中间、后面又跑了正文/工具。
+  // 旧实现靠「前台工具还挂着」兜，后台任务卡不在那条判据里，于是直接漏。
+  it("result 之后这一轮又跑起来了，后台命令回报不该造唤醒条", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑个测试" } });
+    items = applyCLI(items, {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "tu_bg", name: "Bash", input: { command: "make test", run_in_background: true } }],
+      },
+    });
+    items = applyCLI(items, {
+      type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_bg", content: "running in background" }] },
+    });
+    // 中途那条 result（插话落在工具之间时 CLI 发的是 success + queued_turn_count:1）
+    items = applyCLI(items, { type: "result", subtype: "success", is_error: false, queued_turn_count: 1 });
+    // 这一轮接着跑
+    items = applyCLI(items, { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "趁着跑测试，先看另一处。" }] } });
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "t1", tool_use_id: "tu_bg",
+      task_type: "local_bash", status: "failed", summary: 'Background command "make test" failed',
+    });
+    expect(items.some((it) => it.kind === "wake")).toBe(false);
+  });
+
+  // 反过来钉住：真的收尾了就该切轮（判据不能改成一概不造）。
+  it("这一轮确实收尾时照常开新一轮", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑个测试" } });
+    items = applyCLI(items, {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "tu_bg", name: "Bash", input: { command: "make test", run_in_background: true } }],
+      },
+    });
+    items = applyCLI(items, {
+      type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_bg", content: "running in background" }] },
+    });
+    items = applyCLI(items, { type: "result", subtype: "success", is_error: false, duration_ms: 12_000 });
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "t1", tool_use_id: "tu_bg",
+      task_type: "local_bash", status: "failed", summary: 'Background command "make test" failed',
+    });
+    expect(items.some((it) => it.kind === "wake")).toBe(true);
+  });
+
   // 「前台工具还挂着」这条判据**必须只看本轮**。
   //
   // 用户按「停止」中断一轮时，那条 `tool_use` 的 `tool_result` 永远不会来，卡片上
@@ -2104,6 +2196,83 @@ describe("流式气泡不在末尾时也要被替换", () => {
   });
 });
 
+// 「本轮 tok」贴在哪条回答上。
+//
+// **用户截图报过的 bug**：插话之后冒出一行「23:42 · 本轮 10.4M tok」，而它挂在中途
+// 一条过渡正文下面、这一轮明明还在跑。根因是 `stampTurnUsage` 不知道「这条 result 是
+// 交棒」（只给被打断的那半截作个了结），照旧把用量贴到了「本轮最后一条回答」上。
+describe("轮末用量贴在哪条回答上", () => {
+  const usage = { contextTokens: 1000, turnInputTokens: 10_000, outputTokens: 500 };
+
+  it("正常收尾：贴在最后一条回答上", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "问" },
+      { id: "a1", seq: 0, ts: 0, kind: "assistant", text: "先说一句", streaming: false },
+      { id: "a2", seq: 0, ts: 0, kind: "assistant", text: "答完了", streaming: false },
+    ];
+    const out = stampTurnUsage(items, { durationMs: 9000, usage });
+    expect(out.filter((it) => it.kind === "assistant" && it.turn !== undefined)).toHaveLength(1);
+    expect((out[2] as Extract<Item, { kind: "assistant" }>).turn).toMatchObject({ durationMs: 9000 });
+  });
+
+  it("交棒：一条都不贴（这一轮还在跑）", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "问" },
+      { id: "a1", seq: 0, ts: 0, kind: "assistant", text: "说到一半", streaming: false },
+      { id: "u2", seq: 0, ts: 0, kind: "user", text: "插话", interjected: true },
+    ];
+    const out = stampTurnUsage(items, { durationMs: 183_000, usage }, { handoff: true });
+    expect(out.some((it) => it.kind === "assistant" && it.turn !== undefined)).toBe(false);
+  });
+
+  // 起点必须在本轮内：纯工具回合（只有工具调用、没有正文）不能把上一回合的答案
+  // 挂上这一回合的耗时。
+  it("本轮没有回答时不往上一轮上贴", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "第一问" },
+      { id: "a1", seq: 0, ts: 0, kind: "assistant", text: "第一答", streaming: false },
+      { id: "u2", seq: 0, ts: 0, kind: "user", text: "第二问" },
+      { id: "t1", seq: 0, ts: 0, kind: "tool", toolUseId: "tu1", name: "Bash", input: {}, doneAt: 1 },
+    ];
+    const out = stampTurnUsage(items, { durationMs: 5000, usage });
+    expect((out[1] as Extract<Item, { kind: "assistant" }>).turn).toBeUndefined();
+  });
+
+  // **一个回合里可能来两条 result**：插话没赶上当前回合时，CLI 先把这一轮收尾、再开
+  // 一段跑插话，而插话不是轮头（`turnSpans` 把它算成同一轮）。这时第二次贴要**并进
+  // 已有那份**，不能换一条回答重贴——否则同一轮里挂着两行各自的分段数（实测一段
+  // 150 秒的轮里写着「60s」和「90s」两行），而收起行报的是 150 秒，三处对不上。
+  it("同一轮的第二条 result 并进已有那份，只留一行", () => {
+    const first: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "问" },
+      { id: "a1", seq: 0, ts: 0, kind: "assistant", text: "第一段结论", streaming: false },
+    ];
+    const once = stampTurnUsage(first, {
+      durationMs: 60_000,
+      usage: { contextTokens: 1000, turnInputTokens: 10_000, outputTokens: 500 },
+    });
+    const longer: Item[] = [
+      ...once,
+      { id: "u2", seq: 0, ts: 0, kind: "user", text: "顺便改一下", interjected: true },
+      { id: "a2", seq: 0, ts: 0, kind: "assistant", text: "第二段结论", streaming: false },
+    ];
+    const twice = stampTurnUsage(longer, {
+      durationMs: 90_000,
+      usage: { contextTokens: 2000, turnInputTokens: 20_000, outputTokens: 800 },
+    });
+    const stamped = twice.filter((it) => it.kind === "assistant" && it.turn !== undefined);
+    // 只剩一行（在最后那条回答上），耗时与用量都是两段之和。
+    expect(stamped).toHaveLength(1);
+    expect(stamped[0].id).toBe("a2");
+    expect((stamped[0] as Extract<Item, { kind: "assistant" }>).turn).toMatchObject({
+      durationMs: 150_000,
+      usage: { turnInputTokens: 30_000, outputTokens: 1300 },
+    });
+    // 快照类字段不能被相加：上下文取新的那次请求（2000），不是 3000。
+    expect((stamped[0] as Extract<Item, { kind: "assistant" }>).turn?.usage?.contextTokens).toBe(2000);
+  });
+});
+
 describe("转录回放的回合用量", () => {
   // 转录里没有 result 行（claude 只把 result 写 stdout），重开对话时靠
   // assistant / api-request 行自己推：否则刷新后「本轮耗时 · 输出 tok」全丢。
@@ -2343,6 +2512,46 @@ describe("转录回放的回合用量", () => {
     ]);
     expect(snap?.sessionInputTokens).toBe(30);
   });
+
+  // **用户截图报过的 bug**：同一份对话，实时有「本轮 tok」、刷新之后没了。
+  //
+  // `turnsFromTranscript` 的 `ts` 取的是该轮**最后一条 assistant 行**的时刻，而那一行
+  // 经常是 `tool_use`（这一轮以工具调用收尾、没有收束正文）。按 `ts` 精确匹配的话，
+  // 那条时刻落在工具卡片上，列表里没有任何 `assistant` 条目带这个 `ts` → 整轮丢数。
+  it("本轮回合最后一条是 tool_use 时，用量贴在最后一条有正文的回答上", () => {
+    const toolLast = [
+      { type: "user", timestamp: "2026-01-02T00:00:00.000Z", message: { role: "user", content: "问" } },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:03.000Z",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "先看代码" },
+            { type: "tool_use", id: "tu1", name: "Bash", input: {} },
+          ],
+          usage: { input_tokens: 10, output_tokens: 40 },
+        },
+      },
+      // 这一行的 tool_result 还没来（回合被打断 / 转录截到一半）——锚点就是上面那条。
+      { type: "api-request", timestamp: "2026-01-02T00:00:09.000Z" },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:12.000Z",
+        message: { role: "assistant", content: [{ type: "tool_use", id: "tu2", name: "Bash", input: {} }], usage: { input_tokens: 10, output_tokens: 20 } },
+      },
+    ];
+    let items: Item[] = [];
+    for (const line of toolLast) {
+      const rec = line as { timestamp?: string };
+      items = applyCLI(items, line, Date.parse(rec.timestamp ?? ""));
+    }
+    const stamped = attachTurnUsage(items, turnsFromTranscript(toolLast));
+    const answers = stamped.filter((it): it is Extract<Item, { kind: "assistant" }> => it.kind === "assistant");
+    // 最后一条有正文的回答拿到了用量（以前这里是空的）。耗时按这一轮最后一条
+    // assistant 行（00:00:12）减提问时刻（00:00:00）算。
+    expect(answers[0].turn).toMatchObject({ durationMs: 12000 });
+  });
 });
 
 describe("用户中断", () => {
@@ -2483,7 +2692,7 @@ describe("用户中断", () => {
 
   // 实测（2.1.337）：插话打断本轮时 CLI 发的 result 与用户按 Esc 的那条**逐字相同**
   // （is_error / subtype / terminal_reason / 诊断文本全都一样），只多一个
-  // `queued_turn_count`。这里把它原样带进 ResultItem，`lib/process.handoffResult`
+  // `queued_turn_count`。这里把它原样带进 ResultItem，`lib/turnBounds.handoffResult`
   // 靠它把这条交棒从「用户停手」里捞回来——丢了字段，收起行还会闪一下「已完成」。
   it("result 的 queued_turn_count 进 ResultItem（交棒判定要用）", () => {
     const items = applyCLI([], {

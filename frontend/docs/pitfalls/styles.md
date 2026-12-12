@@ -269,6 +269,39 @@
     切了的话一句话就把这一轮劈成两半：前半截被当成「已完成」收进一行（还冒出复制按钮），
     后半截当新一轮重新铺开。本机发送由 `sendPrompt` 按 `priority` 标记，别的设备收到的
     `prompt.echo` 带 `interjected`（后端 `promptEchoOf` 从 `cmd.Priority` 取）。
+  - **「这一轮的边界与收尾」只有一份判据：`lib/turnBounds.ts`**（`lastTurnStart` /
+    `handoffResult` / `turnSettledByResult`），`normalize/task.ts`、`normalize/assistant.ts`
+    的 `stampTurnUsage`、`lib/process.turnSpans` 共用。**别在任何一处再写一遍**——它曾经
+    各写一遍，写得还互相矛盾：同一时刻 `turnSpans` 说「还在跑」、`currentTurnSettled` 说
+    「已收尾」。两个用户可见的症状都出自这里（都截图复现过）：
+    - **插话之前起的后台命令，插话之后回报时冒出灰条并把整轮切成两段**（刷新后消失）。
+      两个错叠加：① 倒序扫描取 `lastActivity` 时没有 `break`，留下的是**下标最小**那条，
+      `lastResult > lastActivity` 几乎恒真，所以「result 落在本轮中间、后面又跑了正文/工具」
+      从没被挡住；② 往前找轮头**穿过插话气泡**（`isTurnHead` 对 `interjected` 返回 false，
+      这是对的），于是插话打断本轮的**交棒 `result`** 被当成本轮收尾。而任务卡
+      （`task: true`）被排除在「前台工具还挂着」之外，两条防线一起漏。
+    - **插话之后冒出轮末用量与时间**（「23:42 · 本轮 10.4M tok」挂在一条中途的过渡正文下）。
+      `stampTurnUsage` 不知道这条 `result` 是交棒——交棒只给被打断的那半截作个了结，
+      这一轮随后在新的一段里接着跑。现在 `applyResult` 先算 `handoffResult` 再传
+      `{ handoff: true }`，交棒时**一条都不贴**。
+      交棒那份用量并不丢：它挂在 `ResultItem.usage` 上，底栏会话累计与会话结束后的持久化
+      都读它（`lib/usage`、`ChatPane.lastResultUsage`）。
+    - **同一轮里挂着两行「本轮 tok」**：插话没赶上当前回合时 CLI 先把这一轮收尾、再开
+      一段跑插话，而插话不是轮头——`turnSpans` 把它们算成**同一轮**，于是两条 `result`
+      各贴一条回答，界面上读起来像两个互不相干的回合。实测一段 150 秒的轮里写着
+      「60s」与「90s」两行，而收起行报的是 150 秒、三处对不上。现在 `stampTurnUsage`
+      把本轮已贴的那份**并进新的一份并从原处摘掉**，**一轮只挂一行**。
+      合并时的口径差别必须分清：**消耗类**（`turnInputTokens` / `outputTokens` / `apiMs` /
+      `turnGen*`）相加（与 `turnSpans` 的耗时之和同口径），**快照类**（`contextTokens` /
+      `cacheHitRate` / `contextWindow`）取新的那份——相加会报出超出窗口的占用。
+  - **回放的轮末用量不能按 `ts` 精确匹配「回答」**（`normalize/transcript.attachTurnUsage`）：
+    `TranscriptTurn.ts` 是该轮**最后一条 `assistant` 行**的时刻，而那一行经常是 `tool_use`
+    ——那条时刻落在工具卡片上，列表里没有任何 `assistant` 带这个 `ts`，于是整轮的「本轮
+    tok」刷新之后凭空消失（实时有、回放没有）。现在先用 `ts` 定位**锚点条目**（可以是工具
+    卡片），再从锚点往回找最后一条有正文的回答。
+    **锚点必须精确命中、不要退化成「不晚于该时刻的最后一条」**：`turns` 是整份转录推的，
+    而 `items` 只是分页窗口（后端默认只回尾部 8 轮），退化匹配会让窗口外的轮认到窗口末尾
+    那条上，同一批用量被重复贴到好几条回答上（实测一份真实转录上冒出 6 条「本轮 37M」）。
   - **转录回放里的插话只认宿主机记账**（`transcriptRows.interjectedPromptRows`）：
     转录里没有任何可推断的信息——实测 2.1.330，真 `priority=now` 的插话行与排队投递行
     字段集合完全相同（18/18），两者都带 `queue-operation enqueue/dequeue`、都有全新的
@@ -299,7 +332,7 @@
     本段各条 `result.duration_ms` 的**和**（一段里可能有多条）。底栏轮数
     （`ChatPane` 的 `turns`）与计时行起点（`turnStartedAt`）同样跳过插话，否则底栏写着
     「2 轮」而刻度只有一格、计时还会倒回插话那一刻。
-  - **紧跟在插话之后的 `result` 是「交棒」，不是收尾**（`lib/process.handoffResult`）：真实
+  - **紧跟在插话之后的 `result` 是「交棒」，不是收尾**（`lib/turnBounds.handoffResult`）：真实
     顺序是**本地插话气泡先落地、CLI 的 result 随后到**，那一刻 result 就是段里最后一条内容，
     上面的判据会立刻成立 → 收起行闪一下「已完成」，约 1 秒后新一轮思考到达又被推翻（截图
     复现过）。判据因此再加一条：result 往前数第一条有内容的条目若是插话（中间隔着思考/工具/

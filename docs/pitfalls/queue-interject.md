@@ -83,10 +83,18 @@
   所以任何「这一轮到此为止」的判定都不能只看 `isError` / `subtype`：
   - 后端 `session.handleLine` 的 result 分支：`resultStopped` 要**再让 `protocol.QueuedTurnCount` 一票**，
     否则 `takeInterjected` 的交棒豁免被整个吃掉，状态被标回 ready；
-  - 前端 `lib/process.handoffResult`：`queuedTurns > 0` 越过「出错/中断不算交棒」那条排除；
+  - 前端 `lib/turnBounds.handoffResult`：`queuedTurns > 0` 越过「出错/中断不算交棒」那条排除。
+    **它只有这一份**（不是 `lib/process.handoffResult` 的副本）：`normalize` 也要用它
+    （`applyResult` 判「这条 result 该不该贴本轮用量」），而 `normalize` 不能 import
+    `lib/process`（会成环）。`lib/process` 只是转手导出，旧调用点不必改。
   - 前端 `lib/queue.shouldFlushAfter`、store 的 `doneIds` 完成标记：同样不发 / 不打标记。
   **但 `queued_turn_count > 0` 不等于「紧挨着插话」**：用户在一轮结束时连发两条普通消息，
   第一条的 result 也带 `1`，而那一轮确实跑完了——`handoffResult` 仍要求往前找到的那一条是插话。
+  **交棒那条 result 的用量不能贴到任何一条回答上**（`normalize.stampTurnUsage` 的
+  `handoff` 参数）：它只给被打断的那半截作个了结，这一轮随后在新的一段里接着跑。
+  贴上去的症状是「插话之后冒出轮末用量与时间」（「23:42 · 本轮 10.4M tok」挂在中途
+  一条过渡正文下面，截图报过）。那份用量本身不丢——它在 `ResultItem.usage` 上，
+  底栏会话累计与会话结束后的持久化都读它。
 - **插话落在「模型正在写正文」时，被打断的那段正文排在插话气泡之后**（`handoffResult` 必须越过它）：
   CLI 会把中断前已经生成的部分以**完整 `assistant` 帧**补发下来，而本地插话气泡是乐观插入、
   插话那一刻就落地了。实测 2.1.337 的消息流是
