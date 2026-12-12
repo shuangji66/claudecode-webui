@@ -630,6 +630,12 @@ type Settings struct {
 	// 这里决定 claude 子进程里（bash 工具里的 npm / npx 拉 MCP 包之类）走哪个源。
 	NpmMirror *string `json:"npm_mirror,omitempty"`
 
+	// UsageStatsEnabled 是 token 用量统计的开关（默认关闭）。
+	//
+	// 打开后后台会定期扫描 claude 转录（`~/.claude/projects`）累计用量。
+	// 默认关：那是一次「读遍全部转录」的动作，应当是用户明确选择的结果。
+	UsageStatsEnabled bool `json:"usage_stats_enabled,omitempty"`
+
 	// IdleMinutes 是空闲会话的回收阈值（分钟），0 表示用默认值。
 	// 由 manager 的回收循环现读，改完立刻对下一次扫描生效。
 	IdleMinutes int `json:"idle_minutes"`
@@ -722,6 +728,9 @@ type Public struct {
 	// 空串表示显式选择「不注入」。
 	NpmMirror string `json:"npm_mirror"`
 
+	// UsageStatsEnabled 是 token 用量统计的开关。
+	UsageStatsEnabled bool `json:"usage_stats_enabled"`
+
 	// IdleMinutes 是空闲会话的回收阈值（分钟）。
 	IdleMinutes int `json:"idle_minutes"`
 
@@ -804,11 +813,13 @@ type Patch struct {
 	FontSize     *int      `json:"font_size"`
 	ProxyURL     *string   `json:"proxy_url"`
 	// NpmMirror 是注入 claude 子进程的 npm 镜像源；nil = 不改（空串 = 不注入）。
-	NpmMirror             *string `json:"npm_mirror"`
-	IdleMinutes           *int    `json:"idle_minutes"`
-	MaxSessions           *int    `json:"max_sessions"`
-	SubagentMaxConcurrent *int    `json:"subagent_max_concurrent"`
-	SubagentSpawnDepth    *int    `json:"subagent_spawn_depth"`
+	NpmMirror *string `json:"npm_mirror"`
+	// UsageStatsEnabled 是用量统计开关；nil = 不改。
+	UsageStatsEnabled     *bool `json:"usage_stats_enabled"`
+	IdleMinutes           *int  `json:"idle_minutes"`
+	MaxSessions           *int  `json:"max_sessions"`
+	SubagentMaxConcurrent *int  `json:"subagent_max_concurrent"`
+	SubagentSpawnDepth    *int  `json:"subagent_spawn_depth"`
 
 	TCPEnabled  *bool   `json:"tcp_enabled"`
 	TCPPort     *int    `json:"tcp_port"`
@@ -1417,6 +1428,7 @@ func (s *Store) Public() Public {
 		FontSize:                  cur.FontSize,
 		ProxyURL:                  cur.ProxyURL,
 		NpmMirror:                 cur.NpmMirrorValue(),
+		UsageStatsEnabled:         cur.UsageStatsEnabled,
 		IdleMinutes:               cur.IdleMinutes,
 		MaxSessions:               cur.MaxSessions,
 		SubagentMaxConcurrent:     cur.SubagentMaxConcurrent,
@@ -1553,6 +1565,9 @@ func (s *Store) Apply(p Patch) (Public, error) {
 		}
 		// 单独存一份指针：空串是**合法取值**（不注入），不能被 nil 的语义吃掉。
 		next.NpmMirror = &mirror
+	}
+	if p.UsageStatsEnabled != nil {
+		next.UsageStatsEnabled = *p.UsageStatsEnabled
 	}
 	if p.IdleMinutes != nil {
 		if !ValidIdleMinutes(*p.IdleMinutes) {

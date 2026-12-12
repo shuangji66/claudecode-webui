@@ -37,6 +37,18 @@ func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 	if err != nil {
 		return pub, err
 	}
+	// 用量统计的开关同时活在两处：settings.json（持久化、跨重启）与
+	// usagestat.Store（运行期要不要扫描）。只写前者的话，用户打开开关之后
+	// 后台循环仍然按关闭状态空转，界面会一直停在「还没统计」。
+	if p.UsageStatsEnabled != nil && s.d.Usage != nil && *p.UsageStatsEnabled != before.UsageStatsEnabled {
+		if err := s.d.Usage.SetEnabled(*p.UsageStatsEnabled); err != nil {
+			return pub, err
+		}
+		// 刚打开就扫一轮，别让用户等到下一个周期。
+		if *p.UsageStatsEnabled {
+			s.ScanUsageAsync()
+		}
+	}
 	if !reflect.DeepEqual(before, pub) {
 		s.BroadcastSettingsChanged()
 	}

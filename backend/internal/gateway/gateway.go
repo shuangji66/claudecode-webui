@@ -38,6 +38,7 @@ import (
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/skills"
+	"ccweb/backend/internal/usagestat"
 	"ccweb/backend/internal/workspace"
 )
 
@@ -132,6 +133,11 @@ type Deps struct {
 	OfficePreview OfficePreviewer
 	// Sandbox 管理命令沙箱依赖 bubblewrap 的探测与安装；为 nil 时相关路由返回 503。
 	Sandbox *sandboxbin.Manager
+	// Usage 是 token 用量账本（internal/usagestat）；为 nil 时用量页返回 503。
+	//
+	// 它是**离线统计**：定时扫转录、不碰实时流。装配层在启动时也会起一个
+	// 后台扫描循环（见 gateway.StartUsageScanLoop），所以这里只负责查询。
+	Usage *usagestat.Store
 	// Plugins 通过 `claude plugin` 管理插件与 marketplace；为 nil 时相关路由返回 503。
 	Plugins *plugin.Manager
 	// Dirs 读写飞牛「用户授权目录」（scope trim.file.userAccess）；为 nil 时
@@ -162,6 +168,16 @@ type Server struct {
 	// 「有更新」重复推给所有标签页（每次推送前端都会再拉一次 /api/claude/status）。
 	notifiedMu     sync.Mutex
 	notifiedLatest string
+
+	// usageMu 保护 usageStatus（最近一次用量扫描的状态）。
+	//
+	// 扫描本身由 usagestat.Store 串行化（它自己的 scanMu），这里只记「上次扫完
+	// 是什么结果」，给界面那行「上次统计 N 分钟前」用。
+	usageMu     sync.Mutex
+	usageStatus usageScanStatus
+	// usageScanning 表示已有一轮扫描在跑：定时器与手动「立即统计」可能同时触发，
+	// 不去重的话首次全扫会被叠两遍（3.8 秒变成 7.6 秒，且两遍都在算同一批文件）。
+	usageScanning bool
 
 	// pluginMu 同时保护下面四个字段：插件变更任务的状态与「可用插件」缓存。
 	// 任务同一时刻只有一个（CLI 会读改写同一批配置文件），所以用单槽而不是队列。
@@ -338,6 +354,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/schedules", s.authed(s.handleDeleteSchedule))
 	s.mux.HandleFunc("POST /api/schedules/action", s.authed(s.handleScheduleAction))
 	s.mux.HandleFunc("GET /api/schedules/deliveries", s.authed(s.handleScheduleDeliveries))
+	s.mux.HandleFunc("GET /api/usage", s.authed(s.handleUsage))
+	s.mux.HandleFunc("GET /api/usage/settings", s.authed(s.handleUsageSettings))
+	s.mux.HandleFunc("POST /api/usage/settings", s.authed(s.handleUsageSettings))
+	s.mux.HandleFunc("POST /api/usage/rescan", s.authed(s.handleUsageRescan))
 	s.mux.HandleFunc("GET /api/settings", s.authed(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.authed(s.handlePutSettings))
 	s.mux.HandleFunc("POST /api/settings/test", s.authed(s.handleTestProvider))

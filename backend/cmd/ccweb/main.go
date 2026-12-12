@@ -45,6 +45,7 @@ import (
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/skills"
 	"ccweb/backend/internal/trimapi"
+	"ccweb/backend/internal/usagestat"
 	"ccweb/backend/internal/workspace"
 )
 
@@ -150,6 +151,22 @@ func main() {
 	if err != nil {
 		logger.Printf("启动失败: %v", err)
 		os.Exit(1)
+	}
+
+	// Token 用量账本：定时扫转录、按 UTC 小时 × 模型累计（见 internal/usagestat）。
+	//
+	// **建不出来不影响启动**：它只是一个统计页，宁可让那一页显示「不可用」，
+	// 也不能因为数据目录里某个文件不可写就让整个应用起不来。
+	usageStore, usageErr := usagestat.Open(filepath.Join(cfg.DataDir, "usage"))
+	if usageErr != nil {
+		logger.Printf("用量统计不可用: %v", usageErr)
+		usageStore = nil
+	} else {
+		// 开关从设置里读（服务端持久化、所有设备共享）。默认**关闭**：
+		// 扫描要读遍全部转录，应该是用户明确打开的动作。
+		if err := usageStore.SetEnabled(store.Get().UsageStatsEnabled); err != nil {
+			logger.Printf("用量统计开关初始化失败: %v", err)
+		}
 	}
 
 	// 附件字节：上传落盘 + 刷新页面之后把输入框里的附件捡回来（见 internal/attachstore）。
@@ -453,6 +470,7 @@ func main() {
 		// `/api/fs/office` 回 503，前端退回内置解析器。
 		OfficePreview: officePreview,
 		Runtimes:      runtimeMgr,
+		Usage:         usageStore,
 		Sandbox:       sandboxMgr,
 		Plugins:       pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
@@ -523,6 +541,8 @@ func main() {
 	startClaudeUpdateWatch(watchCtx, claudeMgr, srv, claudeUpdateInterval, logger)
 
 	go scheduleRunner.Start(watchCtx)
+	// 用量统计的后台定时扫描（没启用时它自己会立刻返回）。
+	go srv.StartUsageScanLoop(watchCtx)
 
 	// 收到 TERM/INT 时优雅退出：关掉全部子进程，避免 claude 变孤儿。
 	//
