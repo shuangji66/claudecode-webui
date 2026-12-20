@@ -34,6 +34,9 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if b, err := fs.ReadFile(root, p); err == nil {
 		if p == "index.html" {
 			b = rewriteBase(b, base)
+			// 入口文档是唯一能拿到 `?token=` 的地方：在这里把它落成 cookie，
+			// 后续子资源（<link>/<script>）才会自动带上，通过飞牛网关的鉴权。
+			adoptEntryToken(w, r, base)
 		}
 		serveBytes(w, p, b)
 		return
@@ -61,6 +64,56 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveBytes(w, "index.html", rewriteBase(b, base))
+}
+
+// tokenCookieName 是「入口 token 转 cookie」用的 Cookie 名。
+//
+// 飞牛网关（trim_http_cgi）把登录凭据放在入口 URL 的 `?token=` 上打开应用
+// iframe。浏览器对 `<link>` / `<script>` 这类子资源**不会**继承入口文档的 query，
+// 于是 CSS/JS 请求没有 token，网关回 `200 text/plain "invalid token"`，
+// `<link>` 解析失败 → 前端兜底页报「静态资源加载失败（多为 404）」。
+//
+// 名字必须是网关认的那一个：飞牛网关按 Cookie 名 `token` 取凭据（实测
+// `Cookie: token=<v>` 与 `?token=<v>` 等价，`trim_token` / `longToken` 都不认）。
+// HttpOnly 且不进 localStorage，避免被 XSS 读走。
+const tokenCookieName = "token"
+
+// tokenCookieScope 返回该 cookie 的 Path。
+//
+// 必须收敛到应用前缀（`/app/<app>`）而不是 `/`：同一台 NAS 上还有别的应用，
+// 写 `/` 会让这个应用入口的凭据跟着所有应用的请求一起发出去。
+// base 为空（TCP 直连通道）时退回 `/`——那种通道没有网关前缀。
+func tokenCookieScope(base string) string {
+	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	if b == "" {
+		return "/"
+	}
+	return b
+}
+
+// adoptEntryToken 把入口 URL 上的 token 落成 cookie（有就写，没有就什么也不做）。
+//
+// 为什么只在有 token 时写：子资源、API 轮询、WS 都会走 handleSPA 之外的 handler，
+// 这里不覆盖也不删除既有 cookie，避免把一次「带 token 的入口访问」误伤成
+// 「把用户的登录态清掉」。SameSite=Lax：飞牛桌面是 iframe 同站引用，Lax 足够，
+// 同时挡住跨站发起。HttpOnly：前端从不需要读它（它只给网关看）。
+func adoptEntryToken(w http.ResponseWriter, r *http.Request, base string) {
+	tok := r.URL.Query().Get("token")
+	if tok == "" {
+		return
+	}
+	// 值必须能安全进 Set-Cookie：换行/分号会截断头部（响应拆分）。
+	// 网关的 token 是 base64，但这里不假设来源，一律拒绝非法字符。
+	if strings.ContainsAny(tok, ";\r\n\"\\,") {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     tokenCookieName,
+		Value:    tok,
+		Path:     tokenCookieScope(base),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // rewriteBase 把 index.html 里的相对资源改成带 base 前缀的绝对路径，并插入 <base>。

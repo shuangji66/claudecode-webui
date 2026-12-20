@@ -565,6 +565,74 @@ func TestBarePrefixServesIndexWithoutRedirect(t *testing.T) {
 	}
 }
 
+// 入口文档带 `?token=` 时必须把它落成 cookie：浏览器不会让 `<link>`/`<script>`
+// 继承入口文档的 query，子资源到网关那里没有凭据 → 回 "invalid token" → 兜底页
+// 报「静态资源加载失败」。落成 cookie 后子资源自动带上。
+//
+// Path 必须收敛到应用前缀而不是 `/`：同机还有别的应用，写 `/` 会让这个应用的
+// 入口凭据跟着所有应用的请求一起发出去。
+func TestEntryTokenBecomesPathScopedCookie(t *testing.T) {
+	useSPAFS(t, "<html><head></head><body>app</body></html>")
+	srv, _ := newTestServer(t, "")
+	srv.d.Cfg.BaseURL = "/app/ccweb"
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/ccweb?token=abc123", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200", rec.Code)
+	}
+	var got *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == tokenCookieName {
+			got = c
+		}
+	}
+	if got == nil {
+		t.Fatalf("入口带 token 时应写 %q cookie，实际 Set-Cookie: %v", tokenCookieName, rec.Header().Values("Set-Cookie"))
+	}
+	if got.Value != "abc123" {
+		t.Fatalf("cookie 值 = %q, want abc123", got.Value)
+	}
+	if got.Path != "/app/ccweb" {
+		t.Fatalf("cookie Path = %q, want /app/ccweb（不得写到 /）", got.Path)
+	}
+	if !got.HttpOnly {
+		t.Fatal("cookie 必须是 HttpOnly（前端不需要读它）")
+	}
+}
+
+// 没有 token 时不许写空值 cookie，也不许删既有 cookie：子资源请求也会走到
+// 静态分支，若在这里清掉 cookie，一次首页访问就会把登录态抹掉。
+func TestNoTokenWritesNoCookie(t *testing.T) {
+	useSPAFS(t, "<html><head></head><body>app</body></html>")
+	srv, _ := newTestServer(t, "")
+	srv.d.Cfg.BaseURL = "/app/ccweb"
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/ccweb/", nil))
+	if sc := rec.Header().Values("Set-Cookie"); len(sc) != 0 {
+		t.Fatalf("无 token 时不该有任何 Set-Cookie，实际 %v", sc)
+	}
+}
+
+// token 会原样进 Set-Cookie 头，必须挡掉能截断头部的字符（响应拆分）。
+func TestEntryTokenRejectsHeaderBreakingChars(t *testing.T) {
+	useSPAFS(t, "<html><head></head><body>app</body></html>")
+	srv, _ := newTestServer(t, "")
+	srv.d.Cfg.BaseURL = "/app/ccweb"
+
+	for _, bad := range []string{"a;b", "a\r\nX-Injected: 1", "a,b", "a\"b"} {
+		rec := httptest.NewRecorder()
+		u := "/app/ccweb?token=" + url.QueryEscape(bad)
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, u, nil))
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == tokenCookieName {
+				t.Fatalf("token=%q 含非法字符，不该写 cookie（实际写了 %q）", bad, c.Value)
+			}
+		}
+	}
+}
+
 func TestUnknownRoute(t *testing.T) {
 	useSPAFS(t, "<html><head></head><body>app</body></html>")
 	srv, _ := newTestServer(t, "")
