@@ -832,3 +832,123 @@ func TestFsHostBlobAndDownload(t *testing.T) {
 		t.Fatalf("Cache-Control = %q, want no-store", cache)
 	}
 }
+
+func postFsWrite(t *testing.T, srv *Server, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/fs/write", bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestFsWriteRoundTripAndConflict(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	root := srv.d.ProjectsRoot
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	// 先读一次拿 mtime（毫秒）。
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/file?cwd="+url.QueryEscape(root)+"&path=a.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var read struct {
+		Content string `json:"content"`
+		Mtime   int64  `json:"mtime"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &read); err != nil {
+		t.Fatal(err)
+	}
+	if read.Mtime <= 0 {
+		t.Fatalf("读回的 mtime 应为毫秒正数，实际 %d", read.Mtime)
+	}
+
+	// 正常写回。
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt", "content": "new", "expected_mtime_ms": read.Mtime})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("写回应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "a.txt"))
+	if string(got) != "new" {
+		t.Fatalf("内容 = %q", got)
+	}
+
+	// 拿着旧 mtime 再写一次：磁盘已经变了，必须 409 而不是覆盖。
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt", "content": "stale", "expected_mtime_ms": read.Mtime})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("过期 mtime 应 409，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	got, _ = os.ReadFile(filepath.Join(root, "a.txt"))
+	if string(got) != "new" {
+		t.Fatalf("冲突时不该改动磁盘，实际 %q", got)
+	}
+
+	// 空内容是一个合法请求（清空文件）。
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt", "content": ""})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("清空应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 缺 content 与缺 path。
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 content 应 400，实际 %d", rec.Code)
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "content": "x"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 path 应 400，实际 %d", rec.Code)
+	}
+
+	// 不存在 / 越界 / 未授权目录。
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "nope.txt", "content": "x"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在应 404，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "../x.txt", "content": "x"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("越界应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": t.TempDir(), "path": "x.txt", "content": "x"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("未授权目录应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestFsWriteRequiresAuth(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	raw, _ := json.Marshal(map[string]any{"cwd": srv.d.ProjectsRoot, "path": "a.txt", "content": "x"})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fs/write", bytes.NewReader(raw)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
+	}
+}
+
+func TestFsStatCarriesMillis(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	root := srv.d.ProjectsRoot
+	if err := os.WriteFile(filepath.Join(root, "s.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/stat?cwd="+url.QueryEscape(root)+"&path=s.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var body struct {
+		Mtime   int64 `json:"mtime"`
+		MtimeMs int64 `json:"mtime_ms"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.MtimeMs <= 0 || body.MtimeMs < body.Mtime*1000 {
+		t.Fatalf("stat = %+v", body)
+	}
+}

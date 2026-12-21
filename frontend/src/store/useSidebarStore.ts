@@ -6,7 +6,7 @@
 import { create } from "zustand";
 import { apiFetch, apiFetchBytes } from "../lib/runtime";
 import { errText } from "../lib/errors";
-import type { FsEntry, FsFile, FsListing, GitRepo } from "../transport/types";
+import type { FsEntry, FsFile, FsListing, FsStat, FsWriteResult, GitRepo } from "../transport/types";
 
 interface SidebarState {
   cwd: string;
@@ -30,6 +30,21 @@ interface SidebarState {
   loadDir: (path: string, force?: boolean) => Promise<void>;
   reloadTree: () => Promise<void>;
   readFile: (path: string, opts?: { host?: boolean; cwd?: string }) => Promise<FsFile>;
+  /**
+   * 只 stat 一次（体积 + 毫秒 mtime），不读内容。
+   *
+   * 右侧栏的自动刷新靠它：3 秒一次读整份文件在 NAS 上不划算，而判「变了没有」
+   * 只需要 mtime。`/api/fs/stat` 本来就为此存在（工具卡片问体积用的就是它）。
+   */
+  statFile: (path: string, opts?: { cwd?: string }) => Promise<FsStat>;
+  /**
+   * 把一份文本写回工作区里的已有文件（右侧栏编辑器）。
+   *
+   * `expectedMtime` 是**读到这份内容时**的毫秒 mtime；磁盘在这期间被改过时后端回
+   * 409，这里原样抛出（`ApiError.status === 409`），由调用方提示「文件已改动」。
+   * 传 0 / 不传表示不做冲突检测（例如用户明确选择覆盖）。
+   */
+  writeFile: (path: string, content: string, expectedMtime: number, opts?: { cwd?: string }) => Promise<FsWriteResult>;
   /**
    * 文件页顶部的搜索：按名字 / 相对路径子串在整个工作区里找。
    *
@@ -271,6 +286,24 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     if (!cwd) throw new Error("未选择工作区");
     const query = new URLSearchParams({ cwd, path });
     return apiFetch<FsFile>(`/api/fs/file?${query.toString()}`);
+  },
+
+  statFile: async (path, opts) => {
+    const cwd = opts?.cwd ?? get().cwd;
+    if (!cwd) throw new Error("未选择工作区");
+    const query = new URLSearchParams({ cwd, path });
+    return apiFetch<FsStat>(`/api/fs/stat?${query.toString()}`);
+  },
+
+  writeFile: async (path, content, expectedMtime, opts) => {
+    const cwd = opts?.cwd ?? get().cwd;
+    if (!cwd) throw new Error("未选择工作区");
+    // cwd 走请求体（POST），与 GET 那几条放进 query 不同：与 `handleFsWrite` 对齐。
+    return apiFetch<FsWriteResult>("/api/fs/write", {
+      method: "POST",
+      cache: "no-store",
+      body: JSON.stringify({ cwd, path, content, expected_mtime_ms: expectedMtime }),
+    });
   },
 
   searchFiles: async (query, opts) => {
