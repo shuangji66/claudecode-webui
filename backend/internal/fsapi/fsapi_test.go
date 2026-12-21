@@ -221,3 +221,122 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		t.Fatalf("目录应 ErrNotRegular，err = %v", err)
 	}
 }
+
+func TestWriteAtomicallyKeepsModeAndMtime(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.Read("a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Mtime <= 0 {
+		t.Fatalf("Read 应带毫秒 mtime，实际 %d", before.Mtime)
+	}
+	out, err := r.Write("a.txt", []byte("new"), before.Mtime)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if out.Size != 3 || out.Mtime < before.Mtime {
+		t.Fatalf("Write 返回 = %+v", out)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new" {
+		t.Fatalf("内容 = %q", got)
+	}
+	info, err := os.Stat(filepath.Join(root, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("权限位应沿用原文件 0640，实际 %o", info.Mode().Perm())
+	}
+	// 临时文件不能留在目录里。
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".ccweb-write-") {
+			t.Fatalf("残留临时文件: %s", e.Name())
+		}
+	}
+}
+
+func TestWriteRejectsConflictAndNonText(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin.dat"), []byte{0, 1, 2}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := r.Read("a.txt", 0)
+	// 过期 mtime：别人先改过。
+	if _, err := r.Write("a.txt", []byte("mine"), before.Mtime-1000); !errors.Is(err, ErrConflict) {
+		t.Fatalf("过期 mtime 应 ErrConflict，实际 %v", err)
+	}
+	// 二进制目标。
+	if _, err := r.Write("bin.dat", []byte("text"), 0); !errors.Is(err, ErrNotText) {
+		t.Fatalf("二进制目标应 ErrNotText，实际 %v", err)
+	}
+	// 往文本里塞 NUL。
+	if _, err := r.Write("a.txt", []byte("a\x00b"), 0); !errors.Is(err, ErrNotText) {
+		t.Fatalf("含 NUL 的内容应 ErrNotText，实际 %v", err)
+	}
+	// 目录、越界、超限。
+	if _, err := r.Write("dir", []byte("x"), 0); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("目录应 ErrNotRegular，实际 %v", err)
+	}
+	if _, err := r.Write("../x.txt", []byte("x"), 0); !errors.Is(err, ErrOutside) {
+		t.Fatalf("越界应 ErrOutside，实际 %v", err)
+	}
+	if _, err := r.Write("a.txt", make([]byte, MaxWriteBytes+1), 0); !errors.Is(err, ErrTooBig) {
+		t.Fatalf("超限应 ErrTooBig，实际 %v", err)
+	}
+}
+
+func TestWriteFollowsSymlinkInsteadOfReplacingIt(t *testing.T) {
+	root := t.TempDir()
+	// 链接目标必须仍在工作区内：指向外面的软链在 Resolve 就已经被拒（另一条边界）。
+	shared := filepath.Join(root, "shared")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(shared, "x.txt")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "link.txt")); err != nil {
+		t.Skipf("当前环境不支持符号链接: %v", err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Write("link.txt", []byte("new"), 0); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(root, "link.txt")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("符号链接被替换成普通文件（Lstat err=%v）", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new" {
+		t.Fatalf("链接目标内容 = %q", got)
+	}
+}
