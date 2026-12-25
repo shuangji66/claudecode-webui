@@ -1673,6 +1673,8 @@ export interface BrowserStatus {
   running: boolean;
   /** 正在跑启动自检：结论还没出来，「可用」这时只是「还没测出问题」。 */
   testing: boolean;
+  /** 当前版本运行时的磁盘占用（未安装为 0）。 */
+  size_bytes?: number;
 }
 
 /**
@@ -1774,6 +1776,8 @@ export interface SandboxStatus {
   dir: string;
   /** 不可用的原因，可直接显示。 */
   note: string;
+  /** 找到的 bwrap 可执行文件大小（未找到为 0）。 */
+  size_bytes?: number;
 }
 
 /**
@@ -1845,6 +1849,8 @@ export interface RuntimePython {
   venv: string;
   venv_installed: boolean;
   size_bytes: number;
+  /** venv 目录（模型生成文档用的 Python 库）自己的占用。 */
+  venv_size_bytes?: number;
   /** 与 RuntimeNode.outdated_version 同义：磁盘上只有旧托管解释器。 */
   outdated_version: string;
 }

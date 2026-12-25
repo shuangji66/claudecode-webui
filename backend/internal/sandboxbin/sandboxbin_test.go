@@ -121,6 +121,9 @@ func TestProbeFindsManagedBinary(t *testing.T) {
 	if st.Version != "bubblewrap 0.8.0" {
 		t.Fatalf("版本号不对: %q", st.Version)
 	}
+	if st.SizeBytes <= 0 {
+		t.Fatalf("应报出 bwrap 文件大小: %+v", st)
+	}
 	dirs := m.PathDirs()
 	if len(dirs) != 1 || dirs[0] != dir {
 		t.Fatalf("PathDirs 应给出托管目录: %v", dirs)
@@ -168,5 +171,32 @@ func TestDownloadRejectsOversizedBody(t *testing.T) {
 	}
 	if maxDebBytes > 64<<20 {
 		t.Fatalf("上限 %d 太松：正常 deb 只有 47KB", maxDebBytes)
+	}
+}
+
+// 删除只动本应用托管的那份：托管二进制被删掉，目录里别的东西不动。
+func TestRemoveDeletesManagedBinary(t *testing.T) {
+	dir := t.TempDir()
+	m := New(dir)
+	bin := filepath.Join(dir, BinaryName)
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho bubblewrap 0.8.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove(); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Fatalf("托管 bwrap 应被删除，stat err=%v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("目录里的其它文件不该被删: %v", err)
+	}
+	// 重复删除是幂等的。
+	if err := m.Remove(); err != nil {
+		t.Fatalf("重复 Remove 应成功: %v", err)
 	}
 }

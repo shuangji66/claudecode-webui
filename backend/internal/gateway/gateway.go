@@ -560,6 +560,7 @@ func (s *Server) routes() {
 	// `PUT /api/settings`：那条路是所有设置页共用的，绝不能顺手重启会话。
 	s.mux.HandleFunc("GET /api/sandbox", s.authed(s.handleSandboxStatus))
 	s.mux.HandleFunc("POST /api/sandbox/install", s.authed(s.handleSandboxInstall))
+	s.mux.HandleFunc("DELETE /api/sandbox", s.authed(s.handleSandboxRemove))
 	s.mux.HandleFunc("POST /api/sandbox/config", s.authed(s.handleApplySandbox))
 	s.mux.HandleFunc("GET /api/plugins", s.authed(s.handleListPlugins))
 	s.mux.HandleFunc("GET /api/plugins/available", s.authed(s.handleAvailablePlugins))

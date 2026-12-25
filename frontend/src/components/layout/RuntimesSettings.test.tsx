@@ -1,16 +1,18 @@
 // 「运行时」页的几处关键呈现。守的是「说错了比不说更糟」那几条。
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RuntimesSettings } from "./RuntimesSettings";
 import { useRuntimesStore } from "../../store/useRuntimesStore";
 import { useBrowserStore } from "../../store/useBrowserStore";
 import { useOfficeStore } from "../../store/useOfficeStore";
+import { useAppStore } from "../../store/useAppStore";
 import { askConfirm } from "../common/SystemDialogs";
 import type {
   BrowserStatus,
   OfficeStatus,
   RuntimeJobStatus,
   RuntimesStatus,
+  SandboxStatus,
 } from "../../transport/types";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn().mockResolvedValue(true) }));
@@ -39,6 +41,7 @@ function status(patch: Partial<RuntimesStatus> = {}): RuntimesStatus {
       venv: "/data/runtime/python/office-venv/bin/python3",
       venv_installed: true,
       size_bytes: 400 << 20,
+      venv_size_bytes: 130 << 20,
       outdated_version: "",
     },
     install: { node: idle(), python: idle(), libs: idle() },
@@ -66,6 +69,7 @@ const BROWSER: BrowserStatus = {
   stale_versions: [],
   running: false,
   testing: false,
+  size_bytes: 300 << 20,
 };
 
 function officeStatus(patch: Partial<OfficeStatus> = {}): OfficeStatus {
@@ -135,6 +139,12 @@ beforeEach(() => {
     cancelFonts: vi.fn(),
     removeFonts: vi.fn(),
   });
+  useAppStore.setState({
+    sandbox: null,
+    loadSandboxStatus: vi.fn(),
+    installSandbox: vi.fn().mockResolvedValue(true),
+    removeSandbox: vi.fn().mockResolvedValue(true),
+  } as never);
 });
 
 describe("RuntimesSettings", () => {
@@ -154,7 +164,7 @@ describe("RuntimesSettings", () => {
     s.install = { node: idle(), python: idle(), libs: { phase: "", note: "", error: "", running: false } };
     useRuntimesStore.setState({ status: s });
     render(<RuntimesSettings />);
-    expect(screen.getByText(/模型生成文档需要它/)).toBeTruthy();
+    expect(screen.getByText(/模型生成 docx \/ xlsx \/ pptx 用的/)).toBeTruthy();
     expect(screen.getAllByText("重新安装").length).toBe(2);
     expect(screen.getByText("安装").closest("button")).toBeTruthy();
     // 不再留一个空的「安装与更新」区块。
@@ -243,6 +253,111 @@ describe("RuntimesSettings", () => {
     useRuntimesStore.setState({ status: s });
     render(<RuntimesSettings />);
     expect(screen.getByText(/先装 Python 解释器/)).toBeTruthy();
+  });
+
+  // 命令沙箱依赖（bubblewrap）也属于要托管的运行时，排在第一行。
+  it("命令沙箱依赖放在列表第一行，可直接安装", async () => {
+    const installSandbox = vi.fn().mockResolvedValue(true);
+    const sb: SandboxStatus = {
+      available: false,
+      path: "",
+      version: "",
+      managed: false,
+      dir: "/data/sandbox",
+      note: "未安装 bubblewrap",
+      size_bytes: 0,
+    };
+    useRuntimesStore.setState({ status: status() });
+    useAppStore.setState({ sandbox: sb, installSandbox });
+    render(<RuntimesSettings />);
+    expect(screen.getByText("命令沙箱依赖（bubblewrap）")).toBeTruthy();
+    expect(screen.getByText("未安装 bubblewrap")).toBeTruthy();
+    // 排在 Node.js 之前。
+    expect(
+      screen.getByText("命令沙箱依赖（bubblewrap）").compareDocumentPosition(screen.getByText("Node.js")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText("安装").closest("button")!);
+    await waitFor(() => expect(installSandbox).toHaveBeenCalled());
+  });
+
+  it("沙箱依赖可用时显示版本与来源（托管 / 系统），按钮变「重新安装」", () => {
+    const sb: SandboxStatus = {
+      available: true,
+      path: "/data/sandbox/bwrap",
+      version: "bubblewrap 0.8.0",
+      managed: true,
+      dir: "/data/sandbox",
+      note: "",
+      size_bytes: 47 << 10,
+    };
+    useAppStore.setState({ sandbox: sb });
+    render(<RuntimesSettings />);
+    expect(screen.getByText("0.8.0")).toBeTruthy();
+    expect(screen.queryByText(/由本应用托管/)).toBeNull();
+    expect(screen.getByText(/占用 47 KB/)).toBeTruthy();
+    // 沙箱这一行的安装按钮变成「重新安装」（其余行还在读取中）。
+    expect(screen.getAllByText("重新安装")).toHaveLength(1);
+  });
+
+  it("托管的沙箱依赖可删除（二次确认）；来自系统的那份不给删除", async () => {
+    const removeSandbox = vi.fn().mockResolvedValue(true);
+    const managed: SandboxStatus = {
+      available: true,
+      path: "/data/sandbox/bwrap",
+      version: "bubblewrap 0.8.0",
+      managed: true,
+      dir: "/data/sandbox",
+      note: "",
+      size_bytes: 47 << 10,
+    };
+    useAppStore.setState({ sandbox: managed, removeSandbox });
+    const { unmount } = render(<RuntimesSettings />);
+    const row = document.querySelector('[data-runtime="sandbox"]') as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(removeSandbox).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(askConfirm)).toHaveBeenCalled();
+    unmount();
+
+    const system: SandboxStatus = { ...managed, managed: false, path: "/usr/bin/bwrap" };
+    useAppStore.setState({ sandbox: system });
+    render(<RuntimesSettings />);
+    const sysRow = document.querySelector('[data-runtime="sandbox"]') as HTMLElement;
+    expect(within(sysRow).getByText(/来自系统/)).toBeTruthy();
+    expect(within(sysRow).queryByRole("button", { name: "删除" })).toBeNull();
+  });
+
+  // 每行都有同一套描述与元信息（占用 / 额外事实），加新运行时直接沿用这张行卡。
+  it("每个运行时都有统一结构的描述与元信息", () => {
+    const sb: SandboxStatus = {
+      available: true,
+      path: "/data/sandbox/bwrap",
+      version: "bubblewrap 0.8.0",
+      managed: true,
+      dir: "/data/sandbox",
+      note: "",
+      size_bytes: 47 << 10,
+    };
+    useAppStore.setState({ sandbox: sb });
+    useRuntimesStore.setState({ status: status() });
+    useBrowserStore.setState({ status: BROWSER });
+    useOfficeStore.setState({ status: officeStatus() });
+    render(<RuntimesSettings />);
+    const ids = ["sandbox", "node", "python", "libs", "browser", "office", "fonts"];
+    for (const id of ids) {
+      const row = document.querySelector(`[data-runtime="${id}"]`) as HTMLElement;
+      expect(row, id).not.toBeNull();
+      // 描述恒在（统一 <p> 位置），元信息统一带「占用」。
+      expect(row.querySelector("p")).not.toBeNull();
+      expect(within(row).getByText(/占用 /)).toBeTruthy();
+    }
+    // 内置浏览器 / Office 只报包名与版本，不摊内核版本 / engine 版本 / 引擎后端。
+    const browserRow = document.querySelector('[data-runtime="browser"]') as HTMLElement;
+    const officeRow = document.querySelector('[data-runtime="office"]') as HTMLElement;
+    expect(within(browserRow).getByText("playwright 1.66.1")).toBeTruthy();
+    expect(within(browserRow).queryByText(/Chromium 无头内核|161\.0\.8219\.4/)).toBeNull();
+    expect(within(officeRow).getByText("libreoffice-kit 0.2.5")).toBeTruthy();
+    expect(within(officeRow).queryByText(/engine 0\.2\.4|原生引擎/)).toBeNull();
   });
 
   // 浏览器 / Office 引擎 / 中文字体的**运行时**统一在这一页安装与管理；MCP 页只展示状态。
@@ -374,7 +489,7 @@ describe("RuntimesSettings", () => {
   // 状态还没回来时只说「读取中」，不要先摆一句「未安装」或一颗点了必然失败的按钮。
   it("运行时状态还没回来时不谎称未安装", () => {
     render(<RuntimesSettings />);
-    expect(screen.getAllByText("读取中…").length).toBe(6);
+    expect(screen.getAllByText("读取中…").length).toBe(7);
     expect(screen.queryByText("未安装")).toBeNull();
   });
 });

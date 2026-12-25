@@ -6,10 +6,11 @@
 // 内置 Office libreoffice-kit 引擎 / 中文字体）。两者的版本、镜像、升级节奏都不
 // 一样，混在部署页会让人以为「装 claude 顺带把这些也装了」。
 //
-// **这一页是「安装与管理」的运行时的统一入口**：六样都走同一张 `RuntimeRow`
-// （状态 / 版本 / 安装·重装·取消 / 清理旧版本·删除），后续加「检查更新 / 更新」
-// 也只在这张行上扩展，别为浏览器或 Office 另写一套。设置 → MCP 的卡片仍留在
-// MCP 页——它们回答的是「这个内置服务是什么」，运行时管理以本页为准。
+// **这一页是「安装与管理」的运行时的统一入口**：七样都走同一张 `RuntimeRow`
+// （标题+版本 / 一句话描述 / 占用与元信息 / 状态 / 安装·重装·取消 / 清理旧版本·删除），
+// 后续加「检查更新 / 更新」或新的运行时也只在行卡与 `rows` 清单上扩展，别为某个
+// 运行时另写一套。设置 → MCP 的卡片仍留在 MCP 页——它们回答的是「这个内置服务是什么」，
+// 运行时管理以本页为准。
 //
 // **基础运行时三行各自装、各自报错**：Node.js、Python、Python 库是三件独立的事，
 // 下载物（node tarball / CPython 归档 / PyPI wheel）与失败原因都不同。以前是一个
@@ -18,8 +19,9 @@
 // 这些运行时**不回退系统 PATH**（与 claude 二进制同一条约定）：飞牛上它们来自
 // 应用商店的 nodejs_v24 与 Debian 的 python3.11，卸载/升级之后功能会莫名其妙地坏，
 // 而「跑的是哪个版本」根本说不出来。
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useT } from "../../lib/i18n";
+import { useAppStore } from "../../store/useAppStore";
 import { useRuntimesStore } from "../../store/useRuntimesStore";
 import { useBrowserStore } from "../../store/useBrowserStore";
 import { useOfficeStore } from "../../store/useOfficeStore";
@@ -29,9 +31,10 @@ import { IconAlert, IconCheck, IconDownload, IconTrash } from "../common/Icons";
 import { Section, SettingsPage } from "./settings/Section";
 import type { RuntimeJobStatus, RuntimeTarget } from "../../transport/types";
 
-/** 字节数 → 人读的量级。 */
+/** 字节数 → 人读的量级（小到 KB 的沙箱依赖也要有可读的大小）。 */
 function humanSize(bytes: number): string {
   if (bytes <= 0) return "—";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   const mb = bytes / (1024 * 1024);
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
@@ -63,40 +66,30 @@ function percentOf(done: number, total: number): number | null {
 }
 
 /**
- * 一行托管运行时：名字 / 版本 / 状态 / 安装或取消 / 清理与删除。
+ * 一行托管运行时。**所有运行时都走这一张卡**（方便以后加新的）：
  *
- * 动作放在行内而不是页级：六样是各自独立的事，页级一个「安装运行时」按钮
+ *   标题 + 版本                        状态 / 安装·重装·取消 / 管理动作
+ *   一句话描述（必填，说明它是什么 / 谁依赖它）
+ *   统一元信息：占用 X MB · 额外事实（来源 / 组件版本 / 旧版本）
+ *
+ * 动作放在行内而不是页级：七样是各自独立的事，页级一个「安装运行时」按钮
  * 既说不清装哪个，也会让「只想补装 Python 库」变成整轮重下 30MB 的 node。
  *
  * `loading`（还没拿到状态）时只报「读取中」、不挂任何动作——没拿到状态就显示
  * 「未安装 / 安装」是在猜，点了也必然失败。
  */
-function RuntimeRow({
-  title,
-  version,
-  installed,
-  outdated,
-  size = 0,
-  note,
-  warnings = [],
-  job,
-  errorText,
-  progressPercent = null,
-  loading = false,
-  onInstall,
-  onCancel,
-  installLabel,
-  disabled,
-  cancelDisabled,
-  actions,
-}: {
+interface RuntimeRowProps {
+  id: string;
   title: string;
+  /** 一句话描述：每行都必须有，位置与字号统一。 */
+  description: string;
   version: string;
   installed: boolean;
   /** 旧版本号：当前钉死版本没装、磁盘上只剩这个托管版本时显示「需要更新」。 */
   outdated?: string;
   size?: number;
-  note?: string;
+  /** 统一元信息里的额外事实（来源 / 组件版本 / 旧版本号等）。 */
+  details?: string[];
   /** 这一行自己的警告（缺 node/npm、引擎起不来、字体未装等）。 */
   warnings?: string[];
   job?: RuntimeJobStatus;
@@ -115,16 +108,43 @@ function RuntimeRow({
   cancelDisabled: boolean;
   /** 安装完成后的管理动作（清理旧版本 / 删除），与安装按钮同一排。 */
   actions?: ReactNode;
-}) {
+}
+
+function RuntimeRow({
+  id,
+  title,
+  description,
+  version,
+  installed,
+  outdated,
+  size = 0,
+  details = [],
+  warnings = [],
+  job,
+  errorText,
+  progressPercent = null,
+  loading = false,
+  onInstall,
+  onCancel,
+  installLabel,
+  disabled,
+  cancelDisabled,
+  actions,
+}: RuntimeRowProps) {
   const t = useT();
   const running = job?.running ?? false;
   const failed = !running && job?.phase === "error" && Boolean(job.error);
   const err = failed ? job?.error : errorText;
   // 只写占用与说明，不写绝对路径：装到哪个目录是部署细节，界面上没人用得上，
   // 长路径还会把手机上的这一行折成两行、盖住状态。
-  const facts = [installed && size > 0 ? humanSize(size) : "", note ?? ""].filter(Boolean).join(" · ");
+  const meta = [
+    installed && size > 0 ? t(`占用 ${humanSize(size)}`, `${humanSize(size)} used`) : "",
+    ...details,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <div className="rounded-lg border border-line bg-panel/40 px-2.5 py-1.5">
+    <div data-runtime={id} className="rounded-lg border border-line bg-panel/40 px-2.5 py-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="text-[12px] font-medium text-ink">{title}</span>
         {version && <span className="font-mono text-[11px] text-muted">{version}</span>}
@@ -160,7 +180,8 @@ function RuntimeRow({
         )}
         {!loading && !running && actions ? <span className="flex flex-wrap items-center gap-1">{actions}</span> : null}
       </div>
-      {facts && <div className="w-full break-words text-[10px] text-faint">{facts}</div>}
+      <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{description}</p>
+      {meta && <div className="mt-0.5 w-full break-words text-[10px] text-faint">{meta}</div>}
       {warnings.map((w, i) => (
         <div key={i} className="mt-1 flex items-start gap-1 text-[10.5px] leading-relaxed text-warn">
           <IconAlert size={11} className="mt-0.5 shrink-0" />
@@ -222,11 +243,20 @@ export function RuntimesSettings() {
   const cancelFonts = useOfficeStore((s) => s.cancelFonts);
   const removeFonts = useOfficeStore((s) => s.removeFonts);
 
+  // 命令沙箱依赖（bubblewrap）也属于「这台机器要装点什么才能用」：它的安装状态
+  // 与开关在 useAppStore 里（开关仍在「设置 → CLI」），这里只管安装 / 重装。
+  const sandbox = useAppStore((s) => s.sandbox);
+  const loadSandboxStatus = useAppStore((s) => s.loadSandboxStatus);
+  const installSandbox = useAppStore((s) => s.installSandbox);
+  const removeSandbox = useAppStore((s) => s.removeSandbox);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
+
   useEffect(() => {
     void load();
     void loadBrowser();
     void loadOffice();
-  }, [load, loadBrowser, loadOffice]);
+    void loadSandboxStatus();
+  }, [load, loadBrowser, loadOffice, loadSandboxStatus]);
 
   const node = status?.node;
   const py = status?.python;
@@ -322,6 +352,34 @@ export function RuntimesSettings() {
     if (ok) await removeFonts();
   };
 
+  const installSandboxNow = async () => {
+    setSandboxBusy(true);
+    try {
+      await installSandbox();
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
+
+  const confirmRemoveSandbox = async () => {
+    const ok = await askConfirm({
+      title: t("删除命令沙箱依赖？", "Remove the command sandbox dependency?"),
+      message: t(
+        `会删掉本应用托管的 bubblewrap（约 ${humanSize(sandbox?.size_bytes ?? 0)}）。\n\n删掉后「工作区内修改」与「仅查看」两档权限不可用，命令沙箱会自动关闭（正在运行的会话会被重开），直到重新安装。`,
+        `This deletes the hosted bubblewrap binary (~${humanSize(sandbox?.size_bytes ?? 0)}).\n\nThe Edit workspace and Read only permission modes stop working and the command sandbox is turned off (running sessions are reopened) until you install it again.`,
+      ),
+      confirmText: t("删除", "Remove"),
+      danger: true,
+    });
+    if (!ok) return;
+    setSandboxBusy(true);
+    try {
+      await removeSandbox();
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
+
   const nodeOutdated = !node?.installed ? (node?.outdated_version ?? "") : "";
   const pyOutdated = !py?.installed ? (py?.outdated_version ?? "") : "";
 
@@ -368,16 +426,6 @@ export function RuntimesSettings() {
       }
     }
   }
-  const browserNote = [
-    browser?.kernels.map((k) => `${k.label} ${k.version}`).join(" · ") ?? "",
-    browserOutdated ? t(`旧版本 ${browserStale.join("、")}`, `old ${browserStale.join(", ")}`) : "",
-    !browserOutdated && browserInstalled && browserStale.length > 0
-      ? t(`旧版本 ${browserStale.join("、")} 仍占磁盘`, `old ${browserStale.join(", ")} still on disk`)
-      : "",
-    browserInstalled && browser?.testing ? t("内核自检中…", "Checking browser build…") : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
   const browserJob: RuntimeJobStatus | undefined = browser
     ? { phase: browser.phase, note: browser.note, error: browser.error, running: browser.running }
     : undefined;
@@ -438,15 +486,6 @@ export function RuntimesSettings() {
       );
     }
   }
-  const officeNote = [
-    officeInstalled && office?.backend === "" ? t("引擎还没检测", "Engine not checked yet") : "",
-    officeOutdated ? t(`旧版本 ${officeStale.join("、")}`, `old ${officeStale.join(", ")}`) : "",
-    !officeOutdated && officeInstalled && officeStale.length > 0
-      ? t(`旧版本 ${officeStale.join("、")} 仍占磁盘`, `old ${officeStale.join(", ")} still on disk`)
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
   const officeJob: RuntimeJobStatus | undefined = office
     ? { phase: office.phase, note: office.note, error: office.error, running: office.running }
     : undefined;
@@ -494,12 +533,211 @@ export function RuntimesSettings() {
     ? deleteButton(() => void confirmRemoveFonts(), fontsBusy || fontsRunning || Boolean(office?.running))
     : null;
 
+  // 统一运行时清单：每一项必须给齐 description / version / installed / 动作。
+  // 以后加新的运行时只在这里加一项，行内布局、状态、按钮与元信息不用另写。
+  const sandboxVersion = sandbox?.available ? sandbox.version.replace(/^bubblewrap\s+/i, "") : "";
+  const sandboxDetails = sandbox
+    ? sandbox.available
+      ? sandbox.managed
+        ? []
+        : [t("来自系统", "from the system")]
+      : sandbox.note
+        ? [sandbox.note]
+        : []
+    : [];
+  const sandboxActions =
+    sandbox?.available && sandbox.managed
+      ? deleteButton(() => void confirmRemoveSandbox(), sandboxBusy)
+      : null;
+
+  const rows: RuntimeRowProps[] = [
+    {
+      id: "sandbox",
+      title: t("命令沙箱依赖（bubblewrap）", "Command sandbox dependency (bubblewrap)"),
+      description: t(
+        "让「工作区内修改」与「仅查看」两档权限在系统沙箱里跑命令；装好后沙箱会自动开启。",
+        "Lets the Edit workspace and Read only permission modes run commands inside the command sandbox; installing also turns the sandbox on.",
+      ),
+      version: sandboxVersion,
+      installed: Boolean(sandbox?.available),
+      size: sandbox?.size_bytes ?? 0,
+      details: sandboxDetails,
+      loading: !sandbox,
+      onInstall: () => void installSandboxNow(),
+      onCancel: () => {},
+      installLabel: sandboxBusy
+        ? t("安装中…", "Installing…")
+        : sandbox?.available
+          ? t("重新安装", "Reinstall")
+          : t("安装", "Install"),
+      disabled: sandboxBusy,
+      cancelDisabled: true,
+      actions: sandboxActions,
+    },
+    {
+      id: "node",
+      title: "Node.js",
+      description: t(
+        "内置浏览器与内置 Office 引擎共用的 Node.js 运行时（不回退系统 PATH）。",
+        "Node.js runtime shared by the built-in browser and Office engine (no fallback to system PATH).",
+      ),
+      version: node?.version ?? "",
+      installed: Boolean(node?.installed),
+      outdated: nodeOutdated,
+      size: node?.size_bytes ?? 0,
+      details: nodeOutdated
+        ? [t(`旧版本 ${nodeOutdated}`, `old ${nodeOutdated}`)]
+        : node?.version_actual && node.version_actual !== `v${node.version}`
+          ? [t(`实测 ${node.version_actual}`, `actual ${node.version_actual}`)]
+          : [],
+      loading: !status,
+      actions: node?.installed ? deleteButton(() => void removeBase("node"), busy || running) : null,
+      ...row("node", Boolean(node?.installed), nodeOutdated),
+    },
+    {
+      id: "python",
+      title: "Python",
+      description: t(
+        "托管 Python 解释器与 uv；Python 库装在它的 venv 里。",
+        "Hosted Python interpreter and uv; the Python libs live in its venv.",
+      ),
+      version: py?.py_version ?? "",
+      installed: Boolean(py?.installed),
+      outdated: pyOutdated,
+      size: py?.size_bytes ?? 0,
+      details: py
+        ? [
+            t(`uv ${py.uv_version}`, `uv ${py.uv_version}`),
+            ...(pyOutdated ? [t(`旧版本 ${pyOutdated}`, `old ${pyOutdated}`)] : []),
+          ]
+        : [],
+      loading: !status,
+      actions: py?.installed ? deleteButton(() => void removeBase("python"), busy || running) : null,
+      ...row("python", Boolean(py?.installed), pyOutdated),
+    },
+    {
+      id: "libs",
+      title: t("Python 库（docx/xlsx/pptx）", "Python libs (docx/xlsx/pptx)"),
+      description: t(
+        "模型生成 docx / xlsx / pptx 用的 python-docx · openpyxl · python-pptx。",
+        "python-docx, openpyxl and python-pptx for model-authored docx / xlsx / pptx.",
+      ),
+      version: py ? `Python ${py.py_version}` : "",
+      installed: Boolean(py?.venv_installed),
+      size: py?.venv_size_bytes ?? 0,
+      warnings:
+        py && !py.installed
+          ? [t("先装 Python 解释器，再装库：库装在它的 venv 里。", "Install Python first: the libraries live in a venv built on it.")]
+          : [],
+      loading: !status,
+      actions: py?.venv_installed ? deleteButton(() => void removeBase("libs"), busy || running) : null,
+      ...row("libs", Boolean(py?.venv_installed)),
+    },
+    {
+      id: "browser",
+      title: t("内置浏览器（Playwright）", "Built-in browser (Playwright)"),
+      description: t(
+        "让模型用真实浏览器打开页面：JS 渲染、登录态、点击翻页、截图确认布局。",
+        "Lets the model drive a real browser: JS-rendered pages, login state, clicking, screenshots.",
+      ),
+      version: browser ? `playwright ${browser.playwright}` : "",
+      installed: browserInstalled,
+      outdated: browserOutdated ? browserStale.join("、") : "",
+      size: browser?.size_bytes ?? 0,
+      details: browser
+        ? [
+            ...(browserOutdated ? [t(`旧版本 ${browserStale.join("、")}`, `old ${browserStale.join(", ")}`)] : []),
+            ...(!browserOutdated && browserInstalled && browserStale.length > 0
+              ? [t(`旧版本 ${browserStale.join("、")} 仍占磁盘`, `old ${browserStale.join(", ")} still on disk`)]
+              : []),
+            ...(browserInstalled && browser.testing ? [t("内核自检中…", "Checking browser build…")] : []),
+          ]
+        : [],
+      warnings: browserWarnings,
+      loading: browserLoading,
+      job: browserJob,
+      errorText: browserError,
+      progressPercent: browser ? percentOf(browser.progress, browser.total) : null,
+      onInstall: () => void installBrowser(),
+      onCancel: () => void cancelBrowser(),
+      installLabel: browserInstalled
+        ? t("重新安装", "Reinstall")
+        : browserOutdated
+          ? t("更新", "Update")
+          : t("安装", "Install"),
+      disabled: !browser || !browser.node_path || browserBusy,
+      cancelDisabled: browserBusy,
+      actions: browserActions,
+    },
+    {
+      id: "office",
+      title: t("内置 Office 引擎（LibreOffice）", "Built-in Office engine (LibreOffice)"),
+      description: t(
+        "让模型渲染、转换与重算 Office 文档的 LibreOffice 引擎。",
+        "LibreOffice engine for rendering, converting and recalculating Office documents.",
+      ),
+      version: office ? `libreoffice-kit ${office.kit_version}` : "",
+      installed: officeInstalled,
+      outdated: officeOutdated ? officeStale.join("、") : "",
+      size: office?.size_bytes ?? 0,
+      details: office
+        ? [
+            ...(officeOutdated ? [t(`旧版本 ${officeStale.join("、")}`, `old ${officeStale.join(", ")}`)] : []),
+            ...(!officeOutdated && officeInstalled && officeStale.length > 0
+              ? [t(`旧版本 ${officeStale.join("、")} 仍占磁盘`, `old ${officeStale.join(", ")} still on disk`)]
+              : []),
+          ]
+        : [],
+      warnings: officeWarnings,
+      loading: officeLoading,
+      job: officeJob,
+      errorText: officeError,
+      onInstall: () => void installOffice(),
+      onCancel: () => void cancelOffice(),
+      installLabel: officeInstalled
+        ? t("重新安装", "Reinstall")
+        : officeOutdated
+          ? t("更新", "Update")
+          : t("安装", "Install"),
+      disabled:
+        !office ||
+        !office.engine_package ||
+        !office.node_path ||
+        !office.npm_path ||
+        officeBusy ||
+        fontsRunning,
+      cancelDisabled: officeBusy,
+      actions: officeActions,
+    },
+    {
+      id: "fonts",
+      title: t("中文字体（Noto Serif / Sans CJK SC）", "Chinese fonts (Noto Serif / Sans CJK SC)"),
+      description: t(
+        "中文文档渲染用的 Noto Serif / Sans CJK SC 字体。",
+        "Noto Serif / Sans CJK SC fonts for rendering Chinese documents.",
+      ),
+      version: fonts?.version ?? "",
+      installed: fontsInstalled,
+      size: fonts?.size_bytes ?? 0,
+      warnings: fontsWarnings,
+      loading: fontsLoading,
+      job: fontsJob,
+      errorText: fontsError || officeError || fonts?.error,
+      onInstall: () => void installFonts(),
+      onCancel: () => void cancelFonts(),
+      installLabel: fontsInstalled ? t("重新安装", "Reinstall") : t("安装", "Install"),
+      disabled: !office || fontsBusy || Boolean(office.running),
+      cancelDisabled: fontsBusy || Boolean(office?.running),
+      actions: fontsActions,
+    },
+  ];
+
   return (
     <SettingsPage
       title={t("运行时", "Runtimes")}
       desc={t(
-        "本应用自带的全部托管运行时：Node.js、Python、Python 库、内置浏览器、内置 Office 引擎与中文字体。每一项都在这里单独安装、重装、清理或删除；内置浏览器与 Office 都依赖 Node.js。",
-        "Every hosted runtime shipped with this app: Node.js, Python, Python libs, the built-in browser, the built-in Office engine and Chinese fonts. Install, reinstall, clean up or remove each one here; both capabilities rely on Node.js.",
+        "本应用自带的全部托管运行时：命令沙箱依赖（bubblewrap）、Node.js、Python、Python 库、内置浏览器、内置 Office 引擎与中文字体。每一项都在这里单独安装、重装或删除；内置浏览器与 Office 都依赖 Node.js。",
+        "Every hosted runtime shipped with this app: the command sandbox dependency (bubblewrap), Node.js, Python, Python libs, the built-in browser, the built-in Office engine and Chinese fonts. Install, reinstall or remove each one here; both capabilities rely on Node.js.",
       )}
     >
       {error && (
@@ -523,130 +761,9 @@ export function RuntimesSettings() {
 
       <Section title={t("托管运行时", "Hosted runtimes")}>
         <div className="space-y-1.5">
-          <RuntimeRow
-            title="Node.js"
-            version={node?.version ?? ""}
-            installed={Boolean(node?.installed)}
-            outdated={nodeOutdated}
-            size={node?.size_bytes ?? 0}
-            note={
-              nodeOutdated
-                ? t(`旧版本 ${nodeOutdated}`, `old ${nodeOutdated}`)
-                : node?.version_actual && node.version_actual !== `v${node.version}`
-                  ? t(`实测 ${node.version_actual}`, `actual ${node.version_actual}`)
-                  : undefined
-            }
-            loading={!status}
-            actions={
-              node?.installed
-                ? deleteButton(() => void removeBase("node"), busy || running)
-                : null
-            }
-            {...row("node", Boolean(node?.installed), nodeOutdated)}
-          />
-          <RuntimeRow
-            title="Python"
-            version={py ? `${py.py_version}（uv ${py.uv_version}）` : ""}
-            installed={Boolean(py?.installed)}
-            outdated={pyOutdated}
-            size={py?.size_bytes ?? 0}
-            note={pyOutdated ? t(`旧版本 ${pyOutdated}`, `old ${pyOutdated}`) : undefined}
-            loading={!status}
-            actions={
-              py?.installed
-                ? deleteButton(() => void removeBase("python"), busy || running)
-                : null
-            }
-            {...row("python", Boolean(py?.installed), pyOutdated)}
-          />
-          <RuntimeRow
-            title={t("Python 库（docx/xlsx/pptx）", "Python libs (docx/xlsx/pptx)")}
-            version="python-docx · openpyxl · python-pptx"
-            installed={Boolean(py?.venv_installed)}
-            size={0}
-            note={py?.venv_installed ? undefined : t("模型生成文档需要它", "needed to author documents")}
-            warnings={
-              py && !py.installed
-                ? [
-                    t(
-                      "先装 Python 解释器，再装库：库装在它的 venv 里。",
-                      "Install Python first: the libraries live in a venv built on it.",
-                    ),
-                  ]
-                : []
-            }
-            loading={!status}
-            actions={
-              py?.venv_installed
-                ? deleteButton(() => void removeBase("libs"), busy || running)
-                : null
-            }
-            {...row("libs", Boolean(py?.venv_installed))}
-          />
-          <RuntimeRow
-            title={t("内置浏览器（Playwright）", "Built-in browser (Playwright)")}
-            version={browser ? `playwright ${browser.playwright}` : ""}
-            installed={browserInstalled}
-            outdated={browserOutdated ? browserStale.join("、") : ""}
-            note={browserNote}
-            warnings={browserWarnings}
-            loading={browserLoading}
-            job={browserJob}
-            errorText={browserError}
-            progressPercent={browser ? percentOf(browser.progress, browser.total) : null}
-            onInstall={() => void installBrowser()}
-            onCancel={() => void cancelBrowser()}
-            installLabel={
-              browserInstalled ? t("重新安装", "Reinstall") : browserOutdated ? t("更新", "Update") : t("安装", "Install")
-            }
-            disabled={!browser || !browser.node_path || browserBusy}
-            cancelDisabled={browserBusy}
-            actions={browserActions}
-          />
-          <RuntimeRow
-            title={t("内置 Office 引擎（LibreOffice）", "Built-in Office engine (LibreOffice)")}
-            version={office ? `libreoffice-kit ${office.kit_version} · engine ${office.engine_version}` : ""}
-            installed={officeInstalled}
-            outdated={officeOutdated ? officeStale.join("、") : ""}
-            size={office?.size_bytes ?? 0}
-            note={officeNote}
-            warnings={officeWarnings}
-            loading={officeLoading}
-            job={officeJob}
-            errorText={officeError}
-            onInstall={() => void installOffice()}
-            onCancel={() => void cancelOffice()}
-            installLabel={
-              officeInstalled ? t("重新安装", "Reinstall") : officeOutdated ? t("更新", "Update") : t("安装", "Install")
-            }
-            disabled={
-              !office ||
-              !office.engine_package ||
-              !office.node_path ||
-              !office.npm_path ||
-              officeBusy ||
-              fontsRunning
-            }
-            cancelDisabled={officeBusy}
-            actions={officeActions}
-          />
-          <RuntimeRow
-            title={t("中文字体（Noto Serif / Sans CJK SC）", "Chinese fonts (Noto Serif / Sans CJK SC)")}
-            version={fonts?.version ?? ""}
-            installed={fontsInstalled}
-            size={fonts?.size_bytes ?? 0}
-            note={fontsInstalled ? undefined : t("中文文档渲染需要它", "needed to render Chinese documents")}
-            warnings={fontsWarnings}
-            loading={fontsLoading}
-            job={fontsJob}
-            errorText={fontsError || officeError || fonts?.error}
-            onInstall={() => void installFonts()}
-            onCancel={() => void cancelFonts()}
-            installLabel={fontsInstalled ? t("重新安装", "Reinstall") : t("安装", "Install")}
-            disabled={!office || fontsBusy || Boolean(office.running)}
-            cancelDisabled={fontsBusy || Boolean(office?.running)}
-            actions={fontsActions}
-          />
+          {rows.map((row) => (
+            <RuntimeRow key={row.id} {...row} />
+          ))}
         </div>
       </Section>
     </SettingsPage>

@@ -200,6 +200,9 @@ type PythonStatus struct {
 	// VenvInstalled 表示 venv 里那几库都在。
 	VenvInstalled bool  `json:"venv_installed"`
 	SizeBytes     int64 `json:"size_bytes"`
+	// VenvSizeBytes 是 venv 目录（Python 库）自己的占用；与解释器分开统计，
+	// 运行时页把「Python」与「Python 库」画成两行，各自报自己的大小。
+	VenvSizeBytes int64 `json:"venv_size_bytes"`
 	// OutdatedVersion 与 NodeStatus.OutdatedVersion 同义：磁盘上只有旧托管解释器。
 	OutdatedVersion string `json:"outdated_version"`
 }
@@ -457,8 +460,9 @@ func (m *Manager) Status() Status {
 		st.Node.OutdatedVersion = m.oldNodeVersion()
 	}
 	if st.Python.Installed {
-		st.Python.SizeBytes = dirSize(m.PyRuntimeDir()) + dirSize(m.VenvDir())
+		st.Python.SizeBytes = dirSize(m.PyRuntimeDir())
 		st.Python.VenvInstalled = venvInstalled
+		st.Python.VenvSizeBytes = dirSize(m.VenvDir())
 	} else {
 		st.Python.OutdatedVersion = m.oldPyVersion()
 	}

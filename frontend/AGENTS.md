@@ -191,7 +191,7 @@ src/
                        / FeaturePage（功能区整页视图的外壳与分派：模型 / 插件 / MCP / 技能四页自己渲染
                        PageShell，调度页与历史页各自渲染）
                        / SchedulePage（自动化任务）/ HistoryPage（历史记录）
-                       / WorkspaceDialog / ModelsSettings / SkillsSettings / PluginsSettings / McpSettings / SearchSettings / BrowserSettings / OfficeSettings / RuntimesSettings（设置 → 运行时：六样托管运行时——Node.js / Python / Python 库 / 内置浏览器 / 内置 Office 引擎 / 中文字体——的统一安装与管理） / DeploySettings
+                       / WorkspaceDialog / ModelsSettings / SkillsSettings / PluginsSettings / McpSettings / SearchSettings / BrowserSettings / OfficeSettings / RuntimesSettings（设置 → 运行时：命令沙箱依赖 bubblewrap + Node.js / Python / Python 库 / 内置浏览器 / 内置 Office 引擎 / 中文字体 七样运行时的统一安装与管理；每行统一「标题+版本 / 说明 / 占用与元信息 / 状态与动作」） / DeploySettings
                        / ClaudeInstallPrompt
   components/layout/plugins/  插件页的分块（布局对齐 DSH 的插件页：页头页签 + 两个独立视图）：
                        PluginsSettings（壳：页头动作、页签、job 状态、详情切换）/ InstalledTab（已安装，按作用域分组 + 行内开关）

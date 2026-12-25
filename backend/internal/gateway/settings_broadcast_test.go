@@ -46,7 +46,7 @@ func TestFailedSettingsSaveDoesNotBroadcast(t *testing.T) {
 }
 
 // 沙箱开关与加速页走的是另外两条接口，但它们同样改的是同一份 settings：
-// 不推的话，别的设备上「设置 → 部署」里的沙箱状态与本机对不上。
+// 不推的话，别的设备上「设置 → 运行时」里的沙箱状态与本机对不上。
 func TestApplySandboxBroadcastsSettingsChanged(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 	rec := &recClient{}

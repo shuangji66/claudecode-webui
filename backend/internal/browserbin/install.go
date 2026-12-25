@@ -100,6 +100,7 @@ func (m *Manager) Remove() error {
 	if err := os.RemoveAll(filepath.Join(m.dir, "playwright")); err != nil {
 		return fmt.Errorf("browserbin: 删除运行时: %w", err)
 	}
+	m.resetSizeCache()
 	return nil
 }
 
@@ -109,6 +110,7 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob, source string
 		defer job.cancel()
 	}
 	err := m.install(ctx, job, source)
+	m.resetSizeCache()
 
 	m.mu.Lock()
 	job.running = false

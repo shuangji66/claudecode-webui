@@ -247,7 +247,7 @@ func main() {
 			if _, err := store.Apply(settings.Patch{SandboxEnabled: boolPtr(false)}); err != nil {
 				logger.Printf("自动关闭命令沙箱失败: %v", err)
 			} else {
-				logger.Printf("未找到 bubblewrap，已自动关闭命令沙箱（设置 → 部署 可安装）")
+				logger.Printf("未找到 bubblewrap，已自动关闭命令沙箱（设置 → 运行时 可安装）")
 			}
 		}
 	}

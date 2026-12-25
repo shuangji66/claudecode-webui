@@ -71,7 +71,7 @@ function withCurrent(options: number[], current: number): number[] {
 export function CliSettings() {
   const t = useT();
   const locale = useLocale();
-  // 沙箱依赖的探测结果（「设置 → 部署」里安装）。开关与依赖是两件事：
+  // 沙箱依赖的探测结果（「设置 → 运行时」里安装）。开关与依赖是两件事：
   // 缺 bwrap 时后端会在启动时把开关关掉，界面这里也要说清为什么。
   const sandbox = useAppStore((s) => s.sandbox);
   const applySandbox = useAppStore((s) => s.applySandbox);
@@ -110,7 +110,7 @@ export function CliSettings() {
     // 依赖缺失时不允许打开：后端会照旧把沙箱关掉（启动检测），
     // 界面上留着「开启」只会让人以为它生效了。
     if (on && sandbox?.available === false) {
-      notify(tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"));
+      notify(tr(locale, "请先在「设置 → 运行时」里安装沙箱依赖", "Install the sandbox dependency under Settings → Runtimes first"));
       return;
     }
     if (liveSessions.length > 0) {
@@ -401,7 +401,7 @@ export function CliSettings() {
 
         {/* 命令沙箱：claude 的权限模式是按「命令种类」判的，acceptEdits 只放行文件类
             操作，Bash 照样逐条审批。真正让「工作区内免审批」成立的是沙箱的
-            autoAllowBashIfSandboxed。它依赖 bubblewrap，装没装由「设置 → 部署」管。
+            autoAllowBashIfSandboxed。它依赖 bubblewrap，装没装由「设置 → 运行时」管。
             **这一颗开关与这一页其它开关都不同**：沙箱是进程启动参数，切换必须重开
             存活的会话（见 `changeSandbox`），所以它走 `applySandbox` 而不是
             `saveSettings`。写成 saveSettings 的话界面写着「关闭」而进程照样免审批。 */}
@@ -410,8 +410,8 @@ export function CliSettings() {
           desc={
             sandbox?.available === false
               ? t(
-                  "依赖 bubblewrap 尚未安装，沙箱无法启用。请到「设置 → 部署」里安装，装好后会自动开启。",
-                  "bubblewrap is not installed, so the sandbox cannot be enabled. Install it under Settings → Deploy; the sandbox turns on automatically afterwards.",
+                  "依赖 bubblewrap 尚未安装，沙箱无法启用。请到「设置 → 运行时」里安装，装好后会自动开启。",
+                  "bubblewrap is not installed, so the sandbox cannot be enabled. Install it under Settings → Runtimes; the sandbox turns on automatically afterwards.",
                 )
               : t(
                   "工作区内的命令免审批执行，越界由系统拦下。关掉则每条命令都要审批，权限菜单也会退回原生那几档。切换会重开正在运行的会话。",

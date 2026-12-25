@@ -184,6 +184,8 @@ type Status struct {
 	// Testing 表示正在跑启动自检（结论还没出来）。界面用它区分
 	// 「还没测」与「测过、起不来」——两者的可用性判断不同。
 	Testing bool `json:"testing"`
+	// SizeBytes 是当前版本运行时的磁盘占用（未安装时为 0；一次遍历后缓存）。
+	SizeBytes int64 `json:"size_bytes"`
 }
 
 // Manager 管理一份托管运行时。并发安全。
@@ -208,6 +210,11 @@ type Manager struct {
 	nodeVersion string
 	// runtimes 是托管的 node（internal/runtimebin）；nil 时退回系统 PATH。
 	runtimes NodeProvider
+	// sizeMu/sizeOnce/sizeBytes 缓存运行时目录占用：Status 会被前端 1.5s 轮询，
+	// 而这份目录有几百 MB / 很多文件，每轮遍历会把 NAS 的 IO 打满。
+	sizeMu    sync.Mutex
+	sizeOnce  sync.Once
+	sizeBytes int64
 }
 
 // NodeProvider 是 browserbin 需要 runtimebin 提供的那一个回答。
@@ -491,6 +498,7 @@ func (m *Manager) Status() Status {
 		st.Phase = ""
 	} else {
 		st.Phase = PhaseDone
+		st.SizeBytes = m.Size()
 	}
 
 	m.mu.Lock()
@@ -523,6 +531,38 @@ func (m *Manager) Status() Status {
 		st.Error = snap.err
 	}
 	return st
+}
+
+// Size 返回当前版本运行时的磁盘占用（缓存一次；安装 / 删除后重置缓存）。
+func (m *Manager) Size() int64 {
+	m.sizeMu.Lock()
+	defer m.sizeMu.Unlock()
+	m.sizeOnce.Do(func() {
+		m.sizeBytes = dirSize(m.runtimeDir())
+	})
+	return m.sizeBytes
+}
+
+func (m *Manager) resetSizeCache() {
+	m.sizeMu.Lock()
+	m.sizeOnce = sync.Once{}
+	m.sizeBytes = 0
+	m.sizeMu.Unlock()
+}
+
+// dirSize 递归统计目录字节数。
+func dirSize(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, statErr := d.Info(); statErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 // SetSource 切换 npm 源（只影响下一次安装）。

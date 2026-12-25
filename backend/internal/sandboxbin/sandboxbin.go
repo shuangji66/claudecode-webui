@@ -60,6 +60,8 @@ type Status struct {
 	Dir string `json:"dir"`
 	// Note 说明不可用的原因，给界面直接显示。
 	Note string `json:"note"`
+	// SizeBytes 是找到的 bwrap 可执行文件大小（未找到时为 0）。
+	SizeBytes int64 `json:"size_bytes"`
 }
 
 // Manager 负责探测与安装 bwrap。
@@ -162,6 +164,7 @@ func (m *Manager) Probe(ctx context.Context) Status {
 		st.Path = c.path
 		st.Version = ver
 		st.Managed = c.managed
+		st.SizeBytes = fi.Size()
 		return st
 	}
 
@@ -197,4 +200,21 @@ func runVersion(ctx context.Context, path string) (string, error) {
 // Available 是 Probe 的简化版（只要布尔值）。
 func (m *Manager) Available(ctx context.Context) bool {
 	return m.Probe(ctx).Available
+}
+
+// Remove 删除本应用托管的 bwrap（不碰系统 PATH 里那份）。
+//
+// 与安装互斥：正在下载安装时拒绝。系统里另有一份可用的 bwrap 时，删完 Probe
+// 仍会报 Available（只是 Managed 变成 false）——那是正确的结果，不是失败。
+func (m *Manager) Remove() error {
+	m.mu.Lock()
+	busy := m.installing
+	m.mu.Unlock()
+	if busy {
+		return ErrBusy
+	}
+	if err := os.Remove(m.managedPath()); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("sandboxbin: 删除托管 bwrap: %w", err)
+	}
+	return nil
 }

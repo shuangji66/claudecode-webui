@@ -528,7 +528,7 @@ interface AppState {
   loadClaudeStatus: () => Promise<void>;
   /** 查询 registry 最新版本；失败只写 claudeError。 */
   checkClaudeUpdate: () => Promise<ClaudeCheck | null>;
-  /** 拉一次沙箱依赖状态（启动时、部署页打开时）。失败静默：它只影响菜单档位。 */
+  /** 拉一次沙箱依赖状态（启动时、运行时页打开时）。失败静默：它只影响菜单档位。 */
   loadSandboxStatus: () => Promise<void>;
   /** 查一次托管运行时（Node.js / Python / 内置浏览器 / 内置 Office）；缺失或升级后未重装时挂横幅 + 首次提示。 */
   loadRuntimesStatus: () => Promise<void>;
@@ -550,8 +550,10 @@ interface AppState {
    * 缓存的实际失效点是**页面重载**。
    */
   loadDiskSkills: (cwd: string, force?: boolean) => Promise<void>;
-  /** 安装托管 bwrap；成功返回 true。 */
-  installSandbox: () => Promise<boolean>;  /** 触发后台安装并轮询进度；成功返回 true。 */
+  /** 安装托管 bwrap（同步接口）；成功返回 true。 */
+  installSandbox: () => Promise<boolean>;
+  /** 删除本应用托管的 bwrap（系统 PATH 里那份不动）；成功返回 true。 */
+  removeSandbox: () => Promise<boolean>;
   installClaude: (version: string, source?: string) => Promise<boolean>;
   /** 取消正在进行的安装；没有任务时后端幂等返回当前状态。 */
   cancelClaudeInstall: () => Promise<boolean>;
@@ -2921,7 +2923,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 依赖缺失只提示一次：启动时后端已经把沙箱自动关掉了（缺 bwrap 会让 claude
       // 拒绝启动），用户需要知道「工作区那两档权限为什么不见了」以及去哪装。
       //
-      // 判据是「本次页面生命周期里第一次拿到状态」（`prev` 为空）：部署页打开、
+      // 判据是「本次页面生命周期里第一次拿到状态」（`prev` 为空）：运行时页打开、
       // 安装后重探都会再进这个函数，每次都弹就是噪音。**不用 localStorage 去重**
       // ——那样第一次弹完之后就再也不提，而这件事需要一直可见；常驻的那份提示
       // 交给对话页顶部的横幅（`ChatPane` 的 `sandboxMissing`）。
@@ -2929,13 +2931,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
         get().showToast(
           tr(
             get().settings?.locale,
-            "沙箱环境未安装，已自动关闭命令沙箱（设置 → 部署 可安装）",
-            "The sandbox dependency is not installed, so the command sandbox was turned off (install it under Settings → Deploy)",
+            "沙箱环境未安装，已自动关闭命令沙箱（设置 → 运行时 可安装）",
+            "The sandbox dependency is not installed, so the command sandbox was turned off (install it under Settings → Runtimes)",
           ),
         );
       }
     } catch {
-      // 静默：拿不到状态只影响「部署页能不能显示依赖」，不该弹错误条。
+      // 静默：拿不到状态只影响「运行时页能不能显示依赖」，不该弹错误条。
       // 沙箱开没开由 settings.sandbox_enabled 说了算，与这里的探测无关。
     }
   },
@@ -3000,6 +3002,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // `[cwdOfPane, hasInit, loadDiskSkills]`，失败后三者都没变，它不会重跑。
     } finally {
       inflightDiskSkills.delete(cwd);
+    }
+  },
+
+  removeSandbox: async () => {
+    try {
+      const st = await apiFetch<SandboxStatus>("/api/sandbox", { method: "DELETE" });
+      set({ sandbox: st });
+      // 删掉托管那份后没有可用 bwrap 了，而沙箱开关还开着：走 applySandbox(false)
+      // 统一落盘并重开存活会话（沙箱配置是进程启动参数，不重开会话的话它们下一次
+      // 命令会因为 bwrap 没了而失败）。applyRestartAll 同时负责设置/会话/activeId 回写。
+      if (!st.available && (get().settings?.sandbox_enabled ?? false)) {
+        const res = await get().applySandbox(false);
+        if (!res.ok) get().showToast(res.warning || errText(new Error("关闭命令沙箱失败")));
+      }
+      return true;
+    } catch (e) {
+      get().showToast(errText(e));
+      void get().loadSandboxStatus();
+      return false;
     }
   },
 

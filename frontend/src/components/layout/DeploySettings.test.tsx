@@ -238,8 +238,7 @@ describe("DeploySettings", () => {
   it("选中已安装的版本时不摆安装按钮", () => {
     useAppStore.setState({ claude: { ...STATUS, latest: "2.1.325" } });
     render(<DeploySettings />);
-    // 只看「要安装的版本」那一行：沙箱依赖那一段也有个「安装」按钮（缺 bwrap 时），
-    // 按全页匹配会把它算进来。
+    // 只看「要安装的版本」那一行。
     const row = screen.getByText("要安装的版本").closest("div")!.parentElement!;
     const controls = row.nextElementSibling!;
     expect(within(controls as HTMLElement).queryByRole("button", { name: /^安装$/ })).toBeNull();

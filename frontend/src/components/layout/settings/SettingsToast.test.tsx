@@ -157,7 +157,7 @@ describe("设置页里的说明性提示", () => {
     render(
       <SettingsToastProvider>
         <SettingsToastViewport />
-        <Notice text="请先在「设置 → 部署」里安装沙箱依赖" />
+        <Notice text="请先在「设置 → 运行时」里安装沙箱依赖" />
       </SettingsToastProvider>,
     );
     act(() => {

@@ -347,7 +347,7 @@ func (s *Server) handleApplySandbox(w http.ResponseWriter, r *http.Request) {
 		st := s.d.Sandbox.Probe(ctx)
 		cancel()
 		if !st.Available {
-			writeErr(w, "命令沙箱依赖不可用，请先在「设置 → 部署」里安装", http.StatusBadRequest)
+			writeErr(w, "命令沙箱依赖不可用，请先在「设置 → 运行时」里安装", http.StatusBadRequest)
 			return
 		}
 	}

@@ -1,4 +1,4 @@
-// 「设置 → 部署」：claude 二进制的版本管理 + 命令沙箱依赖。
+// 「设置 → 部署」：claude 二进制的版本管理。
 //
 // 应用不再内置 claude：二进制按版本从 npm 平台包下载到数据目录，按版本号隔离
 // 存放，面板里可以切换生效版本。切换只影响之后新建的会话——已经在跑的 claude
@@ -6,11 +6,14 @@
 //
 // 这一页回答的第一性问题只有一个：**现在能不能用、跑的是哪个版本、有没有更新**。
 // 所以顶部只在需要动手时给一块提示（没装任何版本 / 有更新），下面才是「能改什么」
-// （已安装清单 / 下载源 / 安装 / 沙箱依赖）。已安装且已是最新时那块是空的——
+// （已安装清单 / 下载源 / 安装）。已安装且已是最新时那块是空的——
 // 那时这一页唯一的信息由清单第一行（带「使用中」徽章）给。
 //
+// 命令沙箱依赖（bubblewrap）不在这里：它是另一件「要托管的运行时」，统一在
+// 「设置 → 运行时」里安装与管理（见 RuntimesSettings）。
+//
 // 三条硬约定（细节见 `frontend/AGENTS.md` 第 26.0 条）：
-//   - 不显示安装路径，只报来源（托管 / 系统）；
+//   - 不显示安装路径（装到哪个目录是部署细节，界面上没人用得上）；
 //   - 「已完成」用徽章表达，**不摆禁用按钮**；
 //   - 状态胶囊只走主题令牌（`StatusPill`），不要在这里写死 emerald/amber 色值。
 
@@ -54,11 +57,9 @@ function phaseLabel(phase: ClaudeJobPhase, t: (zh: string, en: string) => string
 }
 
 /**
- * 状态胶囊：版本徽章与沙箱依赖共用。
+ * 状态胶囊：版本徽章与任务状态共用。
  *
- * **色调只走主题令牌**（`ok` / `warn` / `muted`），不要像以前那样给沙箱那一颗
- * 单独写 `bg-emerald-50 dark:bg-emerald-950/40` —— 同一页里两处「已安装」用两套
- * 色值，切主题时其中一处必然漂移。
+ * **色调只走主题令牌**（`ok` / `warn` / `muted`），不要这里写死色值。
  */
 function StatusPill({
   tone,
@@ -95,13 +96,6 @@ export function DeploySettings() {
   const deleteClaudeVersion = useAppStore((s) => s.deleteClaudeVersion);
   const setClaudeActive = useAppStore((s) => s.setClaudeActive);
   const setClaudeSource = useAppStore((s) => s.setClaudeSource);
-  // 命令沙箱依赖（bubblewrap）：沙箱是「工作区内命令免审批」的前提，
-  // 但它要一个额外的可执行文件，所以装在这里、开关在「设置 → CLI」。
-  const sandbox = useAppStore((s) => s.sandbox);
-  const loadSandboxStatus = useAppStore((s) => s.loadSandboxStatus);
-  const installSandbox = useAppStore((s) => s.installSandbox);
-  const [sandboxBusy, setSandboxBusy] = useState(false);
-
   const [versions, setVersions] = useState<string[]>([]);
   const [checking, setChecking] = useState(false);
   const [picked, setPicked] = useState("");
@@ -111,8 +105,7 @@ export function DeploySettings() {
 
   useEffect(() => {
     void loadClaudeStatus();
-    void loadSandboxStatus();
-  }, [loadClaudeStatus, loadSandboxStatus]);
+  }, [loadClaudeStatus]);
 
   // 安装完成后刷新可用列表，避免"刚装完还是旧的最新版"。
   useEffect(() => {
@@ -463,61 +456,6 @@ export function DeploySettings() {
           </p>
         )}
 
-        {/* 命令沙箱依赖：与 claude 版本无关的另一件可执行文件，但它同样属于
-            「这台机器上要装点什么才能用」，所以放在这一页。
-            装完自动把沙箱打开（store.installSandbox 里做），不必再回 CLI 页拨开关。 */}
-        <Section title={t("命令沙箱依赖", "Command sandbox dependency")}>
-          <SettingRows>
-            <SettingRow
-              title="bubblewrap"
-              desc={
-                <>
-                  {t(
-                    "「工作区内修改」与「仅查看」两档权限靠命令沙箱实现。装上之后沙箱会自动开启。",
-                    "The Edit workspace and Read only permission modes rely on the command sandbox. Installing it enables the sandbox automatically.",
-                  )}
-                  {/* 只报版本与来源（托管 / 系统），**不显示安装路径**：这一页
-                      回答的是「装没装、用的哪个版本」，路径既不是用户能改的选项，
-                      又在窄屏上必然截断成半行看不懂的东西，需要它的是排障而不是配置。 */}
-                  {sandbox?.available && sandbox.version && (
-                    <span className="mt-1 block truncate font-mono text-[10px] text-faint">
-                      {sandbox.version}
-                      {sandbox.managed ? t(" · 由本应用托管", " · managed by this app") : t(" · 来自系统", " · from the system")}
-                    </span>
-                  )}
-                </>
-              }
-            >
-              <div className="flex items-center gap-2">
-                <StatusPill
-                  tone={sandbox?.available ? "ok" : "warn"}
-                  icon={sandbox?.available ? <IconCheck size={10} /> : <IconAlert size={10} />}
-                >
-                  {sandbox?.available ? t("已安装", "Installed") : t("未安装", "Not installed")}
-                </StatusPill>
-                <Button
-                  variant={sandbox?.available ? "secondary" : "primary"}
-                  size="sm"
-                  icon={<IconDownload size={13} />}
-                  disabled={sandboxBusy}
-                  onClick={async () => {
-                    setSandboxBusy(true);
-                    try {
-                      await installSandbox();
-                    } finally {
-                      setSandboxBusy(false);
-                    }
-                  }}
-                >
-                  {sandboxBusy ? t("安装中…", "Installing…") : sandbox?.available ? t("重新安装", "Reinstall") : t("安装", "Install")}
-                </Button>
-              </div>
-            </SettingRow>
-          </SettingRows>
-          {sandbox && !sandbox.available && sandbox.note && (
-            <p className="mt-2 break-words text-[10.5px] leading-relaxed text-faint">{sandbox.note}</p>
-          )}
-        </Section>
       </div>
     </SettingsPage>
   );

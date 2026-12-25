@@ -927,8 +927,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           <IconAlert size={13} className="mt-0.5 shrink-0" />
           <span className="min-w-0">
             {t(
-              "未安装命令沙箱依赖 bubblewrap，工作区内免审批已关闭。请到「设置 → 部署」里安装。",
-              "The command sandbox dependency bubblewrap is not installed, so workspace auto-approval is off. Install it under Settings → Deploy.",
+              "未安装命令沙箱依赖 bubblewrap，工作区内免审批已关闭。请到「设置 → 运行时」里安装。",
+              "The command sandbox dependency bubblewrap is not installed, so workspace auto-approval is off. Install it under Settings → Runtimes.",
             )}
           </span>
         </div>
