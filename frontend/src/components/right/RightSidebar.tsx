@@ -2279,6 +2279,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                             cwd={surface.cwd}
                             active={on}
                             sessionId={key.startsWith("s:") ? key.slice(2) : activeSession}
+                            onQuoted={closeOnJump}
                           />
                         )}
                         {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}

@@ -14,6 +14,7 @@ import {
 // 面板本身另有实现细节（文件树 / Git / xterm），这里只验证标签页自己的开合逻辑。
 const captured = vi.hoisted(() => ({
   filesQuoted: null as (() => void) | null,
+  gitQuoted: null as (() => void) | null,
   fileTabQuoted: null as (() => void) | null,
   deleteTerminal: vi.fn(async (_id: string) => {}),
   listTerminals: vi.fn(async (_opts?: { conversation?: string; cwd?: string }) => [] as unknown[]),
@@ -24,7 +25,12 @@ vi.mock("./FilesPanel", () => ({
     return <div>FILES</div>;
   },
 }));
-vi.mock("./GitPanel", () => ({ GitPanel: () => <div>GIT</div> }));
+vi.mock("./GitPanel", () => ({
+  GitPanel: ({ onQuoted }: { onQuoted?: () => void }) => {
+    captured.gitQuoted = onQuoted ?? null;
+    return <div>GIT</div>;
+  },
+}))
 vi.mock("./TerminalView", () => ({ default: () => <div>TERM</div> }));
 vi.mock("../../transport/terminal", () => ({
   deleteTerminal: captured.deleteTerminal,
@@ -1720,6 +1726,23 @@ describe("右侧栏引用文本后按视口/全屏状态收起", () => {
     openFiles();
     act(() => captured.filesQuoted?.());
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Git 面板（含 PR/MR 页签）在移动端引用后收起", () => {
+    setWidth(390);
+    const { onClose } = setup();
+    openGit();
+    expect(captured.gitQuoted).not.toBeNull();
+    act(() => captured.gitQuoted?.());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Git 面板在桌面停靠态引用后不收起", () => {
+    setWidth(1400);
+    const { onClose } = setup();
+    openGit();
+    act(() => captured.gitQuoted?.());
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("文件标签面板同样在移动端引用后收起", () => {
