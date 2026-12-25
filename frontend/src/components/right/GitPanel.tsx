@@ -45,13 +45,16 @@ import {
 } from "../common/Icons";
 import { WrapToggle } from "../common/WrapToggle";
 import { GitErrorBar } from "./GitErrorBar";
+import { WorktreesTab } from "./WorktreesTab";
+import { PullRequestsPanel } from "./PullRequestsPanel";
+import { LocalScopePanel } from "./LocalScopePanel";
 
 interface Props {
   cwd: string;
   active: boolean;
 }
 
-type Mode = "changes" | "history";
+type Mode = "changes" | "history" | "worktrees" | "prs";
 
 /**
  * 打开的是「一处改动」还是「一次提交」。
@@ -92,7 +95,31 @@ function LineCounts({ counts }: { counts: GitLineCounts | undefined }) {
 }
 
 /** 右侧栏 Git 面板：变更分组 + diff 预览 + 提交框 + 最近提交 + 分支底栏。 */
+interface PropsWithWorktree {
+  cwd: string;
+  active: boolean;
+}
+
+/** Git 面板外壳：负责「当前查看的工作树目录」覆盖；切到别的对话/cwd 时自动复位主目录。 */
 export function GitPanel({ cwd, active }: Props) {
+  const [worktreeView, setWorktreeView] = useState<string | null>(null);
+  useEffect(() => {
+    setWorktreeView(null);
+  }, [cwd]);
+  return (
+    <GitPanelBody
+      cwd={cwd}
+      active={active}
+      viewWorktree={worktreeView}
+      onViewWorktree={setWorktreeView}
+    />
+  );
+}
+
+function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWorktree & {
+  viewWorktree: string | null;
+  onViewWorktree: (path: string | null) => void;
+}) {
   const t = useT();
   // 每个 GitPanel 实例自己的仓库状态：分栏后两栏可以各看一个仓库，互不跟随。
   const {
@@ -126,11 +153,15 @@ export function GitPanel({ cwd, active }: Props) {
     checkout,
     pull,
     clearActionError,
-  } = useGitRepo(cwd, active);
+  } = useGitRepo(cwd, active, viewWorktree || "");
   const repoLabel = useMemo(() => repoLabels(repos), [repos]);
   const readFile = useSidebarStore((s) => s.readFile);
 
   const [mode, setMode] = useState<Mode>("changes");
+  /** 「分支」范围差异面板：覆盖在列表之上，点返回关闭。 */
+  const [localScopeOpen, setLocalScopeOpen] = useState(false);
+  /** 主仓库根（进入某个 worktree 查看时保留，便于一键回到主目录）。 */
+
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   /**
@@ -469,6 +500,7 @@ export function GitPanel({ cwd, active }: Props) {
             // 换页签是「换一份列表」，不该把上一页的位置搬到这一页。
             resetListScroll();
             setMode("changes");
+            setLocalScopeOpen(false);
             setDiff(null);
           }}
           aria-pressed={mode === "changes" && diff?.kind !== "commit"}
@@ -487,6 +519,7 @@ export function GitPanel({ cwd, active }: Props) {
             diffSeq.current += 1;
             resetListScroll();
             setMode("history");
+            setLocalScopeOpen(false);
             setDiff(null);
           }}
           aria-pressed={mode === "history"}
@@ -495,6 +528,53 @@ export function GitPanel({ cwd, active }: Props) {
           }`}
         >
           {t("历史", "History")}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            resetListScroll();
+            setDiff(null);
+            setLocalScopeOpen(false);
+            setMode((m) => (m === "worktrees" ? "changes" : "worktrees"));
+          }}
+          aria-pressed={mode === "worktrees"}
+          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+            mode === "worktrees" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+          }`}
+          title={t("管理工作树与切换查看目录", "Manage worktrees and inspect them")}
+        >
+          {t("工作树", "Trees")}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            resetListScroll();
+            setDiff(null);
+            setLocalScopeOpen(false);
+            setMode((m) => (m === "prs" ? "changes" : "prs"));
+          }}
+          aria-pressed={mode === "prs"}
+          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+            mode === "prs" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+          }`}
+          title={t("变更请求（GitHub PR / GitLab MR）", "Change requests (PR / MR)")}
+        >
+          {t("PR/MR", "PR/MR")}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setDiff(null);
+            setLocalScopeOpen((v) => !v);
+          }}
+          aria-pressed={localScopeOpen}
+          aria-label={t("范围对比", "Scope diff")}
+          title={t("对比分支分叉点或指定暂存/未提交范围", "Compare against a base branch fork point or scope")}
+          className={`rounded-md px-1.5 py-1 text-[10.5px] pointer-coarse:px-2 pointer-coarse:py-1.5 ${
+            localScopeOpen ? "bg-panel-strong font-medium text-ink" : "text-muted hover:bg-black/5 hover:text-ink"
+          }`}
+        >
+          {t("对比", "Diff")}
         </button>
         <button
           type="button"
@@ -539,7 +619,28 @@ export function GitPanel({ cwd, active }: Props) {
         />
       )}
 
-      {diff || diffLoading || diffError ? (
+      {localScopeOpen ? (
+        <LocalScopePanel
+          cwd={repoRoot || cwd}
+          active={active && localScopeOpen}
+          branchRefs={branches?.refs ?? []}
+          onClose={() => setLocalScopeOpen(false)}
+        />
+      ) : mode === "worktrees" ? (
+        <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto">
+          <WorktreesTab
+            cwd={repoRoot || cwd}
+            viewCwd={repoRoot || cwd}
+            active={active}
+            onViewWorktree={(p) => {
+              onViewWorktree(p);
+              setMode("changes");
+            }}
+          />
+        </div>
+      ) : mode === "prs" ? (
+        <PullRequestsPanel cwd={repoRoot || cwd} active={active} />
+      ) : diff || diffLoading || diffError ? (
         <div className="flex min-h-0 flex-1 flex-col">
           {diffLoading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取差异…", "Loading diff…")}</p>}
           {diffError && (
@@ -583,7 +684,25 @@ export function GitPanel({ cwd, active }: Props) {
       ) : (
         <>
           {mode === "changes" && repo && (
-            <div className="shrink-0 border-b border-line p-2">
+            <div className="shrink-0 border-b border-line">
+            {viewWorktree && (
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-brand/[0.04] px-2.5 py-1 text-[10.5px] text-muted">
+                <span className="min-w-0 truncate">工作树：{viewWorktree.split("/").slice(-2).join("/")}</span>
+                <button
+                  type="button"
+                  onClick={() => onViewWorktree(null)}
+                  className="shrink-0 text-brand hover:underline"
+                >
+                  {t("回主工作区", "Back to workspace")}
+                </button>
+              </div>
+            )}
+            </div>
+          )}
+
+          {mode === "changes" && repo && (
+            <>
+            <div className="border-b border-line p-2">
               <textarea
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
@@ -615,6 +734,7 @@ export function GitPanel({ cwd, active }: Props) {
                 </button>
               </div>
             </div>
+            </>
           )}
 
           {/* 历史页的分支过滤：只看某一条分支的历史，与底栏「切换分支」是两件事
@@ -716,7 +836,7 @@ export function GitPanel({ cwd, active }: Props) {
         </>
       )}
 
-      {repo && !diff && (
+      {repo && !diff && mode !== "worktrees" && mode !== "prs" && (
         <div className="shrink-0 border-t border-line px-2 py-1.5 pointer-coarse:py-2">
           <div className="flex items-center gap-1.5">
             <IconGitBranch size={13} className="shrink-0 text-muted pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />

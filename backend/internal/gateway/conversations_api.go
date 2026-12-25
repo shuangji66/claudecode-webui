@@ -23,10 +23,11 @@ import (
 
 // conversationEntry 是侧栏对话列表的一行：history（转录） + 应用元数据 + 实时会话。
 type conversationEntry struct {
-	ID        string    `json:"id"`
-	Cwd       string    `json:"cwd"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string                       `json:"id"`
+	Cwd       string                       `json:"cwd"`
+	Worktree  *conversation.WorktreeRecord `json:"worktree,omitempty"`
+	Title     string                       `json:"title"`
+	CreatedAt time.Time                    `json:"created_at"`
 	// LastActive 是最后一次**打开**这条对话的时间。
 	//
 	// 它**不该拿来渲染那一行、也不该拿来排序**：打开一条历史对话只是看一眼，
@@ -194,6 +195,9 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			e := ensure(rec.ID)
 			if e.Cwd == "" {
 				e.Cwd = rec.Cwd
+			}
+			if rec.Worktree != nil {
+				e.Worktree = rec.Worktree
 			}
 			if rec.Title != "" {
 				e.Title = rec.Title
@@ -536,6 +540,7 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 		if *req.Archived {
 			_ = s.d.Manager.Close(req.ID)
 			s.terminals.CloseConversation(req.ID)
+			s.cleanupWorktreeOnArchive(req.ID, rec)
 		}
 	}
 	// 置顶：纯列表偏好，不结束进程、不动归档状态。
@@ -1153,6 +1158,9 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 	_ = s.d.Manager.Close(id)
 	// 这条对话拥有的终端也一起结束（终端按对话归属，删除后不该留下无主 shell）。
 	s.terminals.CloseConversation(id)
+	if rec, ok := s.d.Conversations.Get(id); ok {
+		s.cleanupWorktreeOnArchive(id, rec)
+	}
 	// 没有转录（空对话）不是错误：那种对话本来就只有一条元数据。
 	if err := history.DeleteTranscript(s.d.HistoryDir, id); err != nil && !errors.Is(err, history.ErrTranscriptNotFound) {
 		s.log.Printf("删除对话 %s 的转录失败: %v", id, err)
@@ -1248,6 +1256,13 @@ func (s *Server) touchConversation(info manager.Info) (created bool) {
 		return false
 	}
 	_ = s.d.Conversations.UpdateMetaMode(info.ID, info.Provider, info.Model, info.Effort, info.Mode)
+	s.worktreeMu.Lock()
+	wt := s.pendingWorktrees[info.ID]
+	delete(s.pendingWorktrees, info.ID)
+	s.worktreeMu.Unlock()
+	if wt != nil {
+		_ = s.d.Conversations.SetWorktree(info.ID, wt)
+	}
 	return !existed
 }
 

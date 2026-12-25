@@ -327,6 +327,9 @@ func (s *Server) NoteTurnStart(id, cwd string) {
 		return
 	}
 	bases := s.turnRepoBases(cwd)
+	// 若当前 cwd 是托管工作树（.claude/worktrees/<name>），模型也可能同时改主仓目录下的文件，
+	// 把主仓根也拍一份基线（roots 去重）。
+
 	entry := &turnGitEntry{
 		cwd:       cwd,
 		bases:     bases,
@@ -419,6 +422,8 @@ func (s *Server) turnGitResult(id string, entry *turnGitEntry) (*gitctl.TurnResu
 	ctx, cancel := context.WithTimeout(context.Background(), turnGitTimeout)
 	results := make([]gitctl.TurnResult, 0, len(entry.bases))
 	for _, base := range entry.bases {
+		// 每个快照按它自己的 Root 计算（会话一轮中途通过 EnterWorktree 切到工作树时，
+		// 基线包含主仓 + 工作树两份，各自对自己的根算差值才不会漏）。
 		res, err := gitctl.TurnChangesSince(ctx, base, entry.cwd)
 		if err != nil {
 			continue

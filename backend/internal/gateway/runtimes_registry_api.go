@@ -17,6 +17,7 @@ import (
 	"ccweb/backend/internal/customruntime"
 	"ccweb/backend/internal/runtimebin"
 	"ccweb/backend/internal/runtimereg"
+	"ccweb/backend/internal/settings"
 )
 
 // registrySnapshot 是运行时页一次性拉走的全量快照。
@@ -41,6 +42,8 @@ func (s *Server) runtimeReg() *runtimereg.Registry {
 		Browser: s.d.Browser,
 		Office:  s.d.Office,
 		Sandbox: s.d.Sandbox,
+		GH:      s.d.GH,
+		Glab:    s.d.Glab,
 	})
 }
 
@@ -80,6 +83,7 @@ func (s *Server) builtinRuntimeAction(w http.ResponseWriter, r *http.Request, ac
 	switch action {
 	case "install":
 		err = reg.Install(ctx, id)
+
 	case "cancel":
 		err = reg.Cancel(id)
 	case "check":
@@ -96,6 +100,10 @@ func (s *Server) builtinRuntimeAction(w http.ResponseWriter, r *http.Request, ac
 		writeBuiltinRegistryError(w, err)
 		return
 	}
+	if id == runtimereg.IDGh || id == runtimereg.IDGlab {
+		s.disableForgeSwitchIfCLIUninstalled(id)
+	}
+	s.broadcastRuntimesChanged()
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -143,6 +151,7 @@ func (s *Server) handleBuiltinRuntimeRemove(w http.ResponseWriter, r *http.Reque
 			s.log.Printf("运行时已删除，但同步 Office MCP 失败: %v", syncErr)
 		}
 	}
+	s.broadcastRuntimesChanged()
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -277,4 +286,20 @@ func (s *Server) handleInternalRuntimesRegister(w http.ResponseWriter, r *http.R
 	}
 	s.broadcastRuntimesChanged()
 	writeJSON(w, view)
+}
+
+// disableForgeSwitchIfCLIUninstalled 删除托管 gh/glab 后自动关掉对应平台的启用开关，
+// 保证「未安装 = 功能必关」，不留一个开着却跑不了的死开关。
+func (s *Server) disableForgeSwitchIfCLIUninstalled(id string) {
+	if s.d.Settings == nil {
+		return
+	}
+	if id == runtimereg.IDGh && (s.d.GH == nil || s.d.GH.InstalledPath() == "") {
+		off := false
+		_, _ = s.applySettings(settings.Patch{GitHubEnabled: &off})
+	}
+	if id == runtimereg.IDGlab && (s.d.Glab == nil || s.d.Glab.InstalledPath() == "") {
+		off := false
+		_, _ = s.applySettings(settings.Patch{GitLabEnabled: &off})
+	}
 }

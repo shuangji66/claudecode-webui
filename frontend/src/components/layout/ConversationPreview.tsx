@@ -50,6 +50,11 @@ export function ConversationPreview({
         {path}
       </p>
       <p className="mt-0.5 truncate text-[10.5px] text-faint">{meta}</p>
+      {conv.worktree && (
+        <p className="mt-0.5 truncate text-[10.5px] text-brand" title={conv.worktree.path}>
+          {t(`工作树：${conv.worktree.branch}`, `Worktree: ${conv.worktree.branch}`)}
+        </p>
+      )}
       {/* 「分叉自」放在状态之前：它是「这条是哪来的」，比当前状态更接近标题的身份信息。
           标题本身只带一个编号后缀（列表里够短、不被截），完整来源在这里说清楚。 */}
       {forkedFrom && (

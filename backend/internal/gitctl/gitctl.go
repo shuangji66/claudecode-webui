@@ -989,3 +989,35 @@ func Pull(ctx context.Context, cwd string) error {
 	_, err = run(ctx, root, "pull", "--ff-only")
 	return err
 }
+
+// RemoteURLs 返回 `git remote -v` 里所有 fetch/push URL（去重，按上游与 origin 优先顺序排列）。
+func RemoteURLs(ctx context.Context, cwd string) ([]string, error) {
+	root, err := repoRoot(ctx, cwd)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := run(ctx, root, "remote", "-v")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	// 第一遍先收非 origin 的 upstream？与 dsh 同序：先看 origin，再看其余。
+	var originURLs, otherURLs []string
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name, u := fields[0], fields[1]
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		if name == "origin" {
+			originURLs = append(originURLs, u)
+		} else {
+			otherURLs = append(otherURLs, u)
+		}
+	}
+	return append(originURLs, otherURLs...), nil
+}

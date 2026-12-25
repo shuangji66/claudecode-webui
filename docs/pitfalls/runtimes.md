@@ -6,7 +6,7 @@
 
 - **统一发生在门面层，不动底层安装器**：Node/Python/库（`runtimebin`）、bubblewrap（`sandboxbin`）、
   浏览器（`browserbin`）、Office 引擎与字体（`officebin`）各有验证过的下载器与后台任务状态机，**不要合并底层 Manager**。
-  统一适配在 `internal/runtimereg`（固定七项 `sandbox / node / python / libs / browser / office / fonts`），
+  统一适配在 `internal/runtimereg`（九项：`sandbox / node / python / libs / browser / office / fonts / gh / glab`），
   HTTP 门面在 `internal/gateway/runtimes_registry_api.go`。
 - **旧接口不能删**：`/api/browser`、`/api/office`、`/api/runtimes`、`/api/sandbox` 仍被 MCP 页状态卡
   （`BrowserSettings` / `OfficeSettings` 读 kernels / backend / venv）和首屏横幅读。运行时页改走

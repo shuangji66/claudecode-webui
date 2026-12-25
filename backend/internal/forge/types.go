@@ -1,0 +1,270 @@
+package forge
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"ccweb/backend/internal/clitool"
+	"ccweb/backend/internal/netproxy"
+)
+
+// Service 封装 gh / glab 的 PR / MR 读取与简单写操作。
+//
+// 不包含任何持久状态或轮询循环——轮询订阅由 gateway 按「右栏可见才订阅」
+// 的生命周期管理（与 git.watch 同一原则），这里只做无状态调用与短时缓存。
+type Service struct {
+	GH    *clitool.Manager
+	Glab  *clitool.Manager
+	Proxy func() string
+
+	mu    sync.Mutex
+	cache map[string]cacheEntry
+}
+
+type cacheEntry struct {
+	snapshot *PRSnapshot
+	expireAt time.Time
+}
+
+func NewService(gh, glab *clitool.Manager) *Service {
+	return &Service{
+		GH: gh, Glab: glab,
+		cache: make(map[string]cacheEntry),
+	}
+}
+
+func (s *Service) managerFor(tool string) *clitool.Manager {
+	switch tool {
+	case clitool.ToolGH:
+		return s.GH
+	case clitool.ToolGlab:
+		return s.Glab
+	default:
+		return nil
+	}
+}
+
+// RepoRemote 是从 Git remote URL 解析出的代码托管仓库。
+type RepoRemote struct {
+	Forge string `json:"forge"` // "github" | "gitlab" | "" (未识别)
+	Host  string `json:"host"`
+	Owner string `json:"owner"` // GitLab 可能是 group/sub
+	Name  string `json:"name"`
+}
+
+// PRRef 是一个变更请求引用。
+type PRRef struct {
+	Forge  string `json:"forge"` // github / gitlab
+	Host   string `json:"host"`
+	Owner  string `json:"owner"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+func (r PRRef) Key() string {
+	return strings.ToLower(fmt.Sprintf("%s|%s|%s/%s|%d", r.Forge, r.Host, r.Owner, r.Repo, r.Number))
+}
+
+// Check 是一条检查 / CI 状态。
+type Check struct {
+	Name  string `json:"name"`
+	State string `json:"state"` // success / failure / pending / skipped / neutral
+	Link  string `json:"link,omitempty"`
+}
+
+// Reviewer 是评审人及其最近结论。
+type Reviewer struct {
+	Login string `json:"login"`
+	State string `json:"state,omitempty"` // APPROVED / CHANGES_REQUESTED / COMMENTED / PENDING
+}
+
+// PRSnapshot 是一个 PR / MR 的状态快照。
+type PRSnapshot struct {
+	Ref             PRRef      `json:"ref"`
+	Title           string     `json:"title"`
+	Body            string     `json:"body,omitempty"`
+	State           string     `json:"state"` // OPEN / CLOSED / MERGED
+	Draft           bool       `json:"draft"`
+	Author          string     `json:"author,omitempty"`
+	HeadBranch      string     `json:"head_branch"`
+	BaseBranch      string     `json:"base_branch"`
+	HeadSHA         string     `json:"head_sha"`
+	Additions       int        `json:"additions"`
+	Deletions       int        `json:"deletions"`
+	Checks          []Check    `json:"checks,omitempty"`
+	ChecksState     string     `json:"checks_state"` // success / failure / pending / none
+	ReviewDecision  string     `json:"review_decision,omitempty"`
+	Reviewers       []Reviewer `json:"reviewers,omitempty"`
+	Mergeable       string     `json:"mergeable,omitempty"`
+	MergeState      string     `json:"merge_state,omitempty"`
+	CanMerge        bool       `json:"can_merge"`
+	CanReady        bool       `json:"can_ready"`
+	MergeMethods    []string   `json:"merge_methods,omitempty"`
+	AutoMerge       bool       `json:"auto_merge,omitempty"`
+	UnresolvedCount int        `json:"unresolved_count,omitempty"`
+	Labels          []string   `json:"labels,omitempty"`
+	UpdatedAt       string     `json:"updated_at"`
+	Error           string     `json:"error,omitempty"`
+	FetchedAt       time.Time  `json:"fetched_at"`
+}
+
+// PRComment 是 PR 时间线上的评论或评审正文摘要（用于「引用到对话」）。
+type PRComment struct {
+	Author string `json:"author"`
+	Body   string `json:"body"`
+	URL    string `json:"url,omitempty"`
+}
+
+// ParseRepoRemote 把 `git remote get-url` 输出解析为 RepoRemote。
+// 支持 scp 形式（git@host:owner/repo.git）与 http(s)/ssh/git URL。
+func ParseRepoRemote(rawURL string) (RepoRemote, error) {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return RepoRemote{}, errors.New("forge: 远端地址为空")
+	}
+	if strings.Contains(s, "://") {
+		rest := s[strings.Index(s, "://")+3:]
+		slash := strings.IndexByte(rest, '/')
+		hostPart, pathPart := rest, ""
+		if slash >= 0 {
+			hostPart, pathPart = rest[:slash], rest[slash+1:]
+		}
+		if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
+			hostPart = hostPart[at+1:]
+		}
+		return repoFromHostPath(hostPart, pathPart)
+	}
+	// scp-like: user@host:owner/repo.git（注意 IPv6 [::1]:... 暂按常规主机处理）
+	if at := strings.IndexByte(s, '@'); at >= 0 {
+		s = s[at+1:]
+	}
+	colon := strings.IndexByte(s, ':')
+	if colon >= 0 {
+		return repoFromHostPath(s[:colon], s[colon+1:])
+	}
+	return RepoRemote{}, fmt.Errorf("forge: 无法识别的远端地址 %q", rawURL)
+}
+
+func repoFromHostPath(host, p string) (RepoRemote, error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	p = strings.Trim(strings.TrimSuffix(p, ".git"), "/")
+	parts := strings.Split(p, "/")
+	if len(parts) < 2 || host == "" {
+		return RepoRemote{}, fmt.Errorf("forge: 仓库路径不完整 %q", p)
+	}
+	owner := strings.Join(parts[:len(parts)-1], "/")
+	name := parts[len(parts)-1]
+	out := RepoRemote{Host: host, Owner: owner, Name: name}
+	switch {
+	case host == "github.com" || strings.Contains(host, "github"):
+		out.Forge = "github"
+	case host == "gitlab.com" || strings.Contains(host, "gitlab"):
+		out.Forge = "gitlab"
+	}
+	return out, nil
+}
+
+// ParsePRURL 把 PR / MR 网页 URL 解析为 PRRef。
+func ParsePRURL(u string) (PRRef, error) {
+	s := strings.TrimSpace(u)
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	// 去掉 fragment 与 query
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	parts := strings.Split(strings.Trim(s, "/"), "/")
+	if len(parts) < 3 {
+		return PRRef{}, fmt.Errorf("forge: 不是有效的变更请求 URL: %q", u)
+	}
+	host := strings.ToLower(parts[0])
+	rest := parts[1:]
+	// GitHub: <owner>/<repo>/pull/<num>
+	// GitLab: <group>/.../<proj>/-/merge_requests/<num>
+	if idx := indexSlice(rest, "pull"); idx >= 2 && idx+1 < len(rest) {
+		n, ok := parsePosInt(rest[idx+1])
+		if !ok {
+			return PRRef{}, fmt.Errorf("forge: PR 编号无效: %s", u)
+		}
+		owner := strings.Join(rest[:idx-1], "/")
+		repo := rest[idx-1]
+		return PRRef{
+			Forge: "github", Host: host, Owner: owner, Repo: repo, Number: n,
+			URL: fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, n),
+		}, nil
+	}
+	for i, seg := range rest {
+		if seg == "-" && i+2 < len(rest) && rest[i+1] == "merge_requests" {
+			n, ok := parsePosInt(rest[i+2])
+			if !ok || i < 2 {
+				return PRRef{}, fmt.Errorf("forge: MR 编号无效: %s", u)
+			}
+			owner := strings.Join(rest[:i-1], "/")
+			repo := rest[i-1]
+			return PRRef{
+				Forge: "gitlab", Host: host, Owner: owner, Repo: repo, Number: n,
+				URL: fmt.Sprintf("https://%s/%s/%s/-/merge_requests/%d", host, owner, repo, n),
+			}, nil
+		}
+	}
+	return PRRef{}, fmt.Errorf("forge: 不支持识别的变更请求 URL: %q", u)
+}
+
+func indexSlice(ss []string, want string) int {
+	for i, s := range ss {
+		if s == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func parsePosInt(s string) (int, bool) {
+	n := 0
+	if s == "" || len(s) > 9 {
+		return 0, false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n, n > 0
+}
+
+func (s *Service) proxyArgs(extraEnv ...string) string {
+	if s.Proxy != nil {
+		return strings.TrimSpace(s.Proxy())
+	}
+	return ""
+}
+
+func proxyEnvPairs(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	return netproxy.Env(raw)
+}
+
+// NetEnv 返回带代理、非交互与指定主机的子进程 env（在 clitool 已清理的基础上补 GH_HOST 等）。
+func (s *Service) EnvForHost(m *clitool.Manager, host string) []string {
+	env := m.Env()
+	out := []string{}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GH_HOST=") || strings.HasPrefix(kv, "GITLAB_HOST=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	if host != "" {
+		out = append(out, "GH_HOST="+host)
+	}
+	return out
+}

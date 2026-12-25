@@ -119,6 +119,18 @@ type Record struct {
 	// 同时出现「清空前」和「清空后」两条，用户还以为 /clear 失败了。所以留一份
 	// 指向新 id 的标记，列表里跳过它（记录本身不删，历史记录仍可找回）。
 	SupersededBy string `json:"superseded_by,omitempty"`
+	// Worktree 非空表示这条会话在（或曾进入）一个由面板管理的工作树里工作。
+	// Cwd 在会话期间始终指向当前工作目录（工作树路径）；归档时据此判断清理。
+	Worktree *WorktreeRecord `json:"worktree,omitempty"`
+}
+
+// WorktreeRecord 记录会话与工作树的关联。
+type WorktreeRecord struct {
+	Path       string `json:"path"`
+	Branch     string `json:"branch"`
+	BaseCommit string `json:"base_commit,omitempty"`
+	BaseRef    string `json:"base_ref,omitempty"`
+	SourceCwd  string `json:"source_cwd"`
 }
 
 // maxUsageBytes 是单条用量快照的上限：它只有几个数字，正常不到 200 字节。
@@ -303,6 +315,42 @@ func (s *Store) Touch(id, cwd string) error {
 //
 // 仅用于**已有转录/记录**的对话：`Ensure`/`Touch` 先落元数据（那一步之前绝不能
 // 造记录，否则空对话会留下 `--resume` 不起来的幽灵条目）。
+// SetCwd 更新会话的当前工作目录（EnterWorktree / ExitWorktree 切目录后调用），
+// 不动 LastActive / LastMessageAt（切目录不是「打开」也不是「发消息」）。
+func (s *Store) SetCwd(id, cwd string) error {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(cwd) == "" {
+		return nil
+	}
+	return s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return ErrNotFound
+		}
+		if filepath.Clean(rec.Cwd) == filepath.Clean(cwd) {
+			return nil
+		}
+		rec.Cwd = filepath.Clean(cwd)
+		f.Records[id] = rec
+		return nil
+	})
+}
+
+// SetWorktree 写入或清除会话的工作树元数据；记录不存在时静默忽略（空对话不落记录原则）。
+func (s *Store) SetWorktree(id string, wt *WorktreeRecord) error {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	return s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return nil
+		}
+		rec.Worktree = wt
+		f.Records[id] = rec
+		return nil
+	})
+}
+
 func (s *Store) NoteMessage(id string, at time.Time) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("conversation: id 不能为空")

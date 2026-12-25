@@ -563,7 +563,7 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		case "":
 			// 写 stdin 之前拍一份仓库基线：轮末改动卡据此算「这一轮改了哪些文件」，
 			// 把 Bash / 子代理 / MCP 的改动也算进去（见 turn_changes.go）。
-			s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
+			s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
 			promptID, err = sess.PromptWithAttachmentsID(cmd.Text, atts)
 		case "now":
 			promptID, err = sess.PromptInterjectID(cmd.Text, atts)

@@ -274,6 +274,11 @@ func (s *Server) handleInternalTerminalOpen(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	cwdRaw := strings.TrimSpace(req.Cwd)
+	if cwdRaw == "" {
+		if info, ok := s.conversationInfo(conv); ok && info.Cwd != "" {
+			cwdRaw = info.Cwd
+		}
+	}
 	if cwdRaw == "" && s.d.Conversations != nil {
 		if rec, ok := s.d.Conversations.Get(conv); ok {
 			cwdRaw = rec.Cwd

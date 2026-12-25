@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 // handleGetSettings 返回脱敏后的配置（密钥不回传）。
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	pub := s.d.Settings.Public()
+	s.maskUninstalledForgeFlags(&pub)
 	pub.TimelineActive = s.timelineActive()
 	pub.TerminalActive = s.terminalActive()
 	writeJSON(w, pub)
@@ -35,7 +37,19 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 // 广播本身由 `BroadcastSettingsChanged` 发，载荷只有信号——设置里含密钥掩码，
 // 推送里再抄一份就是两份会漂移的掩码规则。
 func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
+	// gh / glab 没安装时禁止开启对应平台跟踪（关闭始终允许）。
+	if p.GitHubEnabled != nil && *p.GitHubEnabled {
+		if s.d.GH == nil || s.d.GH.InstalledPath() == "" {
+			return settings.Public{}, errors.New("请先在「设置 → 运行时」安装 GitHub CLI（gh）后再开启 GitHub 功能")
+		}
+	}
+	if p.GitLabEnabled != nil && *p.GitLabEnabled {
+		if s.d.Glab == nil || s.d.Glab.InstalledPath() == "" {
+			return settings.Public{}, errors.New("请先在「设置 → 运行时」安装 GitLab CLI（glab）后再开启 GitLab 功能")
+		}
+	}
 	before := s.d.Settings.Public()
+	s.maskUninstalledForgeFlags(&before)
 	before.TimelineActive = s.timelineActive()
 	before.TerminalActive = s.terminalActive()
 	pub, err := s.d.Settings.Apply(p)
@@ -91,6 +105,7 @@ func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 			s.log.Printf("同步内置持久终端 MCP 失败: %v", err)
 		}
 	}
+	s.maskUninstalledForgeFlags(&pub)
 	pub.TimelineActive = s.timelineActive()
 	pub.TerminalActive = s.terminalActive()
 	if !reflect.DeepEqual(before, pub) {
@@ -441,4 +456,15 @@ func (s *Server) restartAllSessions() []string {
 		s.BroadcastConversationsChanged()
 	}
 	return warnings
+}
+
+// maskUninstalledForgeFlags 在对外返回的 Public 设置里把「对应 CLI 未安装」的平台开关压回 false。
+// 持久化值保留（用户以后装回 CLI 偏好还在），但当前生效态明确为关。
+func (s *Server) maskUninstalledForgeFlags(pub *settings.Public) {
+	if s.d.GH == nil || s.d.GH.InstalledPath() == "" {
+		pub.GitHubEnabled = false
+	}
+	if s.d.Glab == nil || s.d.Glab.InstalledPath() == "" {
+		pub.GitLabEnabled = false
+	}
 }

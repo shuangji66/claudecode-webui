@@ -25,7 +25,7 @@ import { LoadingDots } from "./components/common/LoadingDots";
 import { DOCK_MIN, RightSidebarDock } from "./components/right/RightSidebar";
 // 设置抽屉同理：点「设置」是打开应用后最先做的事之一，懒加载的代价（两趟 chunk、
 // 切页签闪白）比它省下的 19 KB 显眼得多。理由写在下面那段注释里。
-import { SettingsDrawer } from "./components/layout/SettingsDrawer";
+import { SettingsDrawer, type SettingsTabKey } from "./components/layout/SettingsDrawer";
 import type { FeatureKey } from "./lib/sidebarFeatures";
 
 // 设置抽屉**静态 import，进入口包**：它和右侧栏同理——点「设置」是打开应用后最先
@@ -137,7 +137,7 @@ function AppShell() {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"general" | "proxy" | "deploy" | "access" | undefined>(undefined);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabKey | undefined>(undefined);
   const [installPromptDismissed, setInstallPromptDismissed] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   /** 侧栏功能区当前打开的整页视图；null = 回到对话区。 */
@@ -151,6 +151,20 @@ function AppShell() {
 
   // 三个模态首次打开才挂载；之后保持挂载，行为和以前一致。
   const settingsMounted = useLazyMount(settingsOpen);
+
+  // 允许深层面板（如右侧栏设置）直接跳到「设置 → 运行时 / 加速」：
+  // window 事件避免给整个组件树透传 setSettingsOpen 回调。
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<{ tab?: SettingsTabKey }>).detail;
+      const tab = detail?.tab;
+      if (tab) setSettingsTab(tab);
+      else setSettingsTab(undefined);
+      setSettingsOpen(true);
+    };
+    window.addEventListener("ccweb:open-settings", onOpen);
+    return () => window.removeEventListener("ccweb:open-settings", onOpen);
+  }, []);
   const workspaceMounted = useLazyMount(workspaceOpen);
   const viewMounted = useLazyMount(view !== null);
   /**

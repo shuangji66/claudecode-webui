@@ -1,4 +1,4 @@
-// Package runtimereg 把七个内置托管运行时的分散 Manager 收敛成一张注册表。
+// Package runtimereg 把内置托管运行时的分散 Manager 收敛成一张注册表。
 //
 // ## 为什么做适配层而不合并底层 Manager
 //
@@ -7,7 +7,7 @@
 // 强行合并成一个包风险大，也没必要。统一发生在这一层：**对运行时页和 MCP
 // 只暴露同一种 Item 结构与一组动作**，具体怎么做仍委派回各自的 Manager。
 //
-// 七个 id 固定为：sandbox / node / python / libs / browser / office / fonts。
+// 内置 id：sandbox / node / python / libs / browser / office / fonts / gh / glab。
 // 加新的内置运行时只需往 Default 里追加一个实现 Item 适配器的条目。
 package runtimereg
 
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"ccweb/backend/internal/browserbin"
+	"ccweb/backend/internal/clitool"
 	"ccweb/backend/internal/officebin"
 	"ccweb/backend/internal/runtimebin"
 	"ccweb/backend/internal/sandboxbin"
@@ -34,6 +35,8 @@ const (
 	IDBrowser = "browser"
 	IDOffice  = "office"
 	IDFonts   = "fonts"
+	IDGh      = "gh"
+	IDGlab    = "glab"
 )
 
 var (
@@ -86,9 +89,11 @@ type Deps struct {
 	Browser *browserbin.Manager
 	Office  *officebin.Manager
 	Sandbox *sandboxbin.Manager
+	GH      *clitool.Manager
+	Glab    *clitool.Manager
 }
 
-// Registry 持有七个内置运行时适配器（注册顺序即界面展示顺序）。
+// Registry 持有内置运行时适配器（注册顺序即界面展示顺序）。
 type Registry struct {
 	mu    sync.Mutex
 	order []string
@@ -100,12 +105,24 @@ type Registry struct {
 func New(deps Deps) *Registry {
 	return &Registry{
 		deps:  deps,
-		order: []string{IDSandbox, IDNode, IDPython, IDLibs, IDBrowser, IDOffice, IDFonts},
+		order: []string{IDSandbox, IDNode, IDPython, IDLibs, IDBrowser, IDOffice, IDFonts, IDGh, IDGlab},
 	}
 }
 
 // Lang 返回底层语言运行时 Manager（给 MCP 判断 node/uv 可用性用）。
 func (r *Registry) Lang() *runtimebin.Manager { return r.deps.Lang }
+
+// CliTool 返回 gh / glab 底层管理器（非 cli 工具 id 或 nil 时返回 nil）。
+func (r *Registry) CliTool(id string) *clitool.Manager {
+	switch id {
+	case IDGh:
+		return r.deps.GH
+	case IDGlab:
+		return r.deps.Glab
+	default:
+		return nil
+	}
+}
 
 // validID 校验内置 id。
 func (r *Registry) validID(id string) error {
@@ -117,7 +134,7 @@ func (r *Registry) validID(id string) error {
 	return fmt.Errorf("%w: %q", ErrUnknownID, id)
 }
 
-// Builtin 汇总七个内置运行时的快照（顺序固定）。
+// Builtin 汇总内置运行时的快照（顺序固定）。
 func (r *Registry) Builtin(ctx context.Context) []BuiltinItem {
 	out := make([]BuiltinItem, 0, len(r.order))
 	for _, id := range r.order {
@@ -294,6 +311,23 @@ func (r *Registry) item(ctx context.Context, id string) BuiltinItem {
 			b.CanUpdate = false
 			b.CanCancel = false
 		}
+	case IDGh, IDGlab:
+		if m := r.CliTool(id); m != nil {
+			st := m.Status()
+			b.Version = st.Version
+			b.Installed = st.Installed
+			b.SizeBytes = st.SizeBytes
+			b.Latest = st.Latest
+			b.UpdateAvailable = st.UpdateAvailable
+			b.CheckError = st.CheckError
+			b.StaleVersions = st.StaleVersions
+			b.Job = Job{Phase: st.Job.Phase, Note: st.Job.Note, Error: st.Job.Error, Running: st.Job.Running, Progress: st.Job.Progress, Total: st.Job.Total}
+			b.CanRemove = st.Installed
+			if st.UpdateAvailable && st.Latest != "" {
+				b.Outdated = st.Latest
+			}
+			b.CanPrune = len(st.StaleVersions) > 0
+		}
 	}
 	return b
 }
@@ -338,6 +372,12 @@ func (r *Registry) Install(ctx context.Context, id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.StartFontInstall()
+	case IDGh, IDGlab:
+		m := r.CliTool(id)
+		if m == nil {
+			return ErrUnknownID
+		}
+		return m.StartInstall("", false)
 	}
 	return ErrUnknownID
 }
@@ -365,6 +405,12 @@ func (r *Registry) Cancel(id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.CancelFonts()
+	case IDGh, IDGlab:
+		m := r.CliTool(id)
+		if m == nil {
+			return ErrUnknownID
+		}
+		return m.Cancel()
 	default:
 		return fmt.Errorf("%w: %s 安装很快，不支持取消", ErrUnsupportedAction, id)
 	}
@@ -397,6 +443,10 @@ func (r *Registry) CheckOne(ctx context.Context, id string) error {
 		if m := r.deps.Office; m != nil {
 			_ = m.CheckFontsUpdate(ctx)
 		}
+	case IDGh, IDGlab:
+		if m := r.CliTool(id); m != nil {
+			m.CheckUpdate(ctx)
+		}
 	}
 	return nil
 }
@@ -406,7 +456,7 @@ func (r *Registry) CheckAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	// 语言通道 CheckUpdates 一次同时查 node+python，只调一次避免两路并发写 state。
 	for _, group := range [][]string{
-		{IDSandbox}, {IDNode}, {IDBrowser}, {IDOffice}, {IDFonts},
+		{IDSandbox}, {IDNode}, {IDBrowser}, {IDOffice}, {IDFonts}, {IDGh}, {IDGlab},
 	} {
 		wg.Add(1)
 		go func(ids []string) {
@@ -448,6 +498,12 @@ func (r *Registry) Update(ctx context.Context, id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.StartFontUpdate()
+	case IDGh, IDGlab:
+		m := r.CliTool(id)
+		if m == nil {
+			return ErrUnknownID
+		}
+		return m.StartUpdate()
 	}
 	return ErrUnknownID
 }
@@ -468,6 +524,12 @@ func (r *Registry) Prune(id string) error {
 			_, err := r.deps.Office.PruneStale()
 			return err
 		}
+	case IDGh, IDGlab:
+		if m := r.CliTool(id); m != nil {
+			_, err := m.PruneStale()
+			return err
+		}
+		return ErrUnknownID
 	default:
 		return fmt.Errorf("%w: %s 的旧版本在更新时已自动清理", ErrUnsupportedAction, id)
 	}
@@ -506,6 +568,12 @@ func (r *Registry) RemoveFiles(id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.RemoveFonts()
+	case IDGh, IDGlab:
+		m := r.CliTool(id)
+		if m == nil {
+			return ErrUnknownID
+		}
+		return m.Remove()
 	}
 	return ErrUnknownID
 }

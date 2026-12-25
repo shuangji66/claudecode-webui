@@ -915,3 +915,62 @@ func MCPReconnect(requestID, serverName string) []byte {
 func MCPStatus(requestID string) []byte {
 	return ControlRequest(requestID, SubtypeMCPStatus)
 }
+
+// InitCwdOf 从 system/init 帧取 cwd（CLI 启动或切目录后的 init 会带它）。
+func InitCwdOf(raw []byte) (string, bool) {
+	var msg struct {
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+		Cwd     string `json:"cwd"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return "", false
+	}
+	if msg.Type != TypeSystem || msg.Subtype != "init" || strings.TrimSpace(msg.Cwd) == "" {
+		return "", false
+	}
+	return msg.Cwd, true
+}
+
+// WorktreeCwdOf 从 EnterWorktree / ExitWorktree 的 user(tool_result) 帧里提取新 cwd。
+// 提取优先级：ExitWorktree 的 restoredCwd（或 worktreePath）优先于 EnterWorktree 的 worktreePath
+// ——ExitWorktree 的 structured 同样可能带 worktreePath（已离开的工作树），不能误用。
+func WorktreeCwdOf(raw []byte) (string, bool) {
+	var msg struct {
+		Type          string `json:"type"`
+		ToolUseResult struct {
+			RestoredCwd  string `json:"restoredCwd"`
+			WorktreePath string `json:"worktreePath"`
+			Type         string `json:"type"`
+			Message      string `json:"message"`
+		} `json:"tool_use_result"`
+		Message *struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type != TypeUser {
+		return "", false
+	}
+	// 排除失败结果
+	if msg.Message != nil && len(msg.Message.Content) > 0 {
+		var blocks []struct {
+			Type    string `json:"type"`
+			IsError bool   `json:"is_error"`
+		}
+		if json.Unmarshal(msg.Message.Content, &blocks) == nil {
+			for _, b := range blocks {
+				if b.IsError {
+					return "", false
+				}
+			}
+		}
+	}
+	r := msg.ToolUseResult
+	if r.RestoredCwd != "" {
+		return r.RestoredCwd, true
+	}
+	if r.WorktreePath != "" {
+		return r.WorktreePath, true
+	}
+	return "", false
+}

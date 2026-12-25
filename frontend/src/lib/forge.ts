@@ -1,0 +1,256 @@
+// 变更请求（GitHub PR / GitLab MR）与工作树的 API 封装与类型。
+import { apiFetch } from "./runtime";
+
+export interface WorktreeEntry {
+  path: string;
+  head?: string;
+  branch?: string;
+  detached?: boolean;
+  locked?: boolean;
+  prunable?: boolean;
+  is_main: boolean;
+  managed?: boolean;
+  exists: boolean;
+}
+
+export interface WorktreeBase {
+  ref: string;
+  name: string;
+  remote: boolean;
+}
+
+export interface WorktreeListResponse {
+  worktrees: WorktreeEntry[];
+  bases: WorktreeBase[] | null;
+  current: string;
+  root: string;
+  worktree_dir: string;
+}
+
+export interface LocalFileDiff {
+  path: string;
+  previous_path?: string;
+  status: string;
+  binary?: boolean;
+  untracked?: boolean;
+  additions: number;
+  deletions: number;
+  diff: string;
+}
+
+export interface LocalDiffResult {
+  scope: string;
+  base?: string;
+  branch?: string;
+  base_commit?: string;
+  files: LocalFileDiff[];
+  total_added: number;
+  total_removed: number;
+  oversized?: boolean;
+}
+
+export function fetchGitWorktrees(cwd: string): Promise<WorktreeListResponse> {
+  return apiFetch<WorktreeListResponse>(`/api/git/worktrees?cwd=${encodeURIComponent(cwd)}`);
+}
+
+export function createGitWorktree(
+  cwd: string,
+  opts: { branch?: string; from?: string; fetch?: boolean },
+): Promise<{ path: string; branch: string; base_commit: string }> {
+  return apiFetch("/api/git/worktrees/create", {
+    method: "POST",
+    body: JSON.stringify({ cwd, branch: opts.branch ?? "", from: opts.from ?? "", fetch: opts.fetch ?? false }),
+  });
+}
+
+export function removeGitWorktree(
+  cwd: string,
+  path: string,
+  opts: { force?: boolean; deleteBranch?: boolean } = {},
+): Promise<{ ok: boolean; branch_deleted: boolean }> {
+  return apiFetch("/api/git/worktrees/remove", {
+    method: "POST",
+    body: JSON.stringify({
+      cwd,
+      path,
+      force: opts.force ?? false,
+      delete_branch: opts.deleteBranch ?? false,
+    }),
+  });
+}
+
+export function fetchLocalDiff(cwd: string, scope: string, base = "", head = ""): Promise<LocalDiffResult> {
+  const q = new URLSearchParams({ cwd, scope });
+  if (base) q.set("base", base);
+  if (head) q.set("head", head);
+  return apiFetch<LocalDiffResult>(`/api/git/local-diff?${q.toString()}`);
+}
+
+/* ------------------------------------------------------------------ forge */
+
+export interface HostAuth {
+  host: string;
+  logged_in: boolean;
+  user?: string;
+  state: string;
+  error?: string;
+  sign_in_cmd?: string;
+  git_protocol?: string;
+}
+
+export interface ForgeToolStatus {
+  installed: boolean;
+  version?: string;
+  error?: string;
+  hosts: HostAuth[];
+}
+
+export interface ForgeAuthOverview {
+  github_enabled: boolean;
+  gitlab_enabled: boolean;
+  gh: ForgeToolStatus;
+  glab: ForgeToolStatus;
+}
+
+export interface PRRef {
+  forge: "github" | "gitlab" | string;
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  url: string;
+}
+
+export interface PRCheck {
+  name: string;
+  state: string;
+  link?: string;
+}
+
+export interface PRReviewer {
+  login: string;
+  state?: string;
+}
+
+export interface PRSnapshot {
+  ref: PRRef;
+  title: string;
+  body?: string;
+  state: string;
+  draft: boolean;
+  author?: string;
+  head_branch: string;
+  base_branch: string;
+  head_sha: string;
+  additions: number;
+  deletions: number;
+  checks?: PRCheck[];
+  checks_state: string;
+  review_decision?: string;
+  reviewers?: PRReviewer[];
+  mergeable?: string;
+  merge_state?: string;
+  can_merge: boolean;
+  can_ready: boolean;
+  merge_methods?: string[];
+  auto_merge?: boolean;
+  labels?: string[];
+  updated_at?: string;
+  error?: string;
+  fetched_at: string;
+}
+
+export interface PRCommentItem {
+  author: string;
+  body: string;
+  url?: string;
+}
+
+export function fetchForgeAuth(): Promise<ForgeAuthOverview> {
+  return apiFetch<ForgeAuthOverview>("/api/forge/auth");
+}
+
+export function forgeLoginToken(tool: "gh" | "glab", host: string, token: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ tool, host, token }),
+  });
+}
+
+export function forgeLogout(tool: "gh" | "glab", host: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/auth/logout", {
+    method: "POST",
+    body: JSON.stringify({ tool, host }),
+  });
+}
+
+export function forgeOpenWebLoginTerminal(
+  tool: "gh" | "glab",
+  host: string,
+  cwd?: string,
+): Promise<{ id: string; title?: string }> {
+  return apiFetch("/api/forge/auth/web-terminal", {
+    method: "POST",
+    body: JSON.stringify({ tool, host, cwd: cwd ?? "" }),
+  });
+}
+
+export function fetchForgePulls(cwd: string): Promise<{
+  repo: { forge: string; host: string; owner: string; name: string } | null;
+  pulls: PRSnapshot[];
+  discovery_error: string;
+}> {
+  return apiFetch(`/api/forge/pulls?cwd=${encodeURIComponent(cwd)}`);
+}
+
+export function trackForgePR(cwd: string, url: string): Promise<{ ok: boolean; ref: PRRef }> {
+  return apiFetch("/api/forge/pulls/track", {
+    method: "POST",
+    body: JSON.stringify({ cwd, url }),
+  });
+}
+
+export function dismissForgePR(cwd: string, url: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/pulls/dismiss", {
+    method: "POST",
+    body: JSON.stringify({ cwd, url }),
+  });
+}
+
+export function fetchPRDiff(pr: PRRef): Promise<{ diff: string }> {
+  return apiFetch<{ diff: string }>(`/api/forge/pr/diff?url=${encodeURIComponent(pr.url)}`);
+}
+
+export function fetchPRComments(pr: PRRef): Promise<{ comments: PRCommentItem[] }> {
+  return apiFetch<{ comments: PRCommentItem[] }>(`/api/forge/pr/comments?url=${encodeURIComponent(pr.url)}`);
+}
+
+export function forgePRReady(pr: PRRef): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/pr/ready", { method: "POST", body: JSON.stringify({ url: pr.url }) });
+}
+
+export function forgePRMerge(
+  pr: PRRef,
+  opts: { headSha: string; method: string; auto?: boolean; deleteBranch?: boolean },
+): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/pr/merge", {
+    method: "POST",
+    body: JSON.stringify({
+      url: pr.url,
+      head_sha: opts.headSha,
+      method: opts.method,
+      auto: opts.auto ?? false,
+      delete_branch: opts.deleteBranch ?? false,
+    }),
+  });
+}
+
+export function restoreConversationWorktree(
+  id: string,
+  mode: "restore" | "leave",
+): Promise<{ ok: boolean; cwd: string }> {
+  return apiFetch("/api/session/worktree", {
+    method: "POST",
+    body: JSON.stringify({ id, mode }),
+  });
+}

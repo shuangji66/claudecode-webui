@@ -254,6 +254,9 @@ export interface SettingsPatch {
   tcp_password?: string;
   /** 登录会话有效期（小时，12–72）。 */
   login_ttl_hours?: number;
+  github_enabled?: boolean;
+  gitlab_enabled?: boolean;
+  worktree_retain_on_archive?: boolean;
 }
 
 interface AppState {
@@ -457,6 +460,9 @@ interface AppState {
    * 设置的默认**（那会让设置页改完之后这一页停在旧值上）。
    */
   newChatPermission: string | null;
+  /** 新对话页上选定的「在独立工作树中开始」（只作用于下一次新建，落地后清空）。 */
+  newChatWorktree: { branch: string; from: string } | null;
+  setNewChatWorktree: (next: { branch: string; from: string } | null) => void;
   /** 在新对话页上改权限档位（只改本地，不落 localStorage、不碰设置）；传 null 清掉。 */
   setNewChatPermission: (mode: string | null) => void;
   /**
@@ -2559,6 +2565,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   newChatMode: null,
   // null = 没在新对话页上临时选过权限档位，用设置里那一份默认（见 `newChatPermission`）。
   newChatPermission: null,
+  newChatWorktree: null,
+  setNewChatWorktree: (next) => set({ newChatWorktree: next }),
   // 草稿态新对话页开着没有（见 `newChatDraft` 的注释）。首屏由 bootstrap 决定。
   newChatDraft: false,
   usage: {},
@@ -3801,6 +3809,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // 请求里的值只在**没有记录**时才被后端采用（`handleCreateSession` 记录优先），
     // 而这正是草稿态的情形：空对话按约定不落元数据。
     const permissionMode = get().newChatPermission || "";
+    const wantWorktree = get().newChatWorktree;
     startingCount += 1;
     set({ starting: true, error: null });
     const task = (async (): Promise<SessionInfo | null> => {
@@ -3811,6 +3820,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
             cwd: dir,
             mode: sessionMode,
             ...(permissionMode ? { permission_mode: permissionMode } : {}),
+            ...(wantWorktree ? { worktree: { branch: wantWorktree.branch, from: wantWorktree.from } } : {}),
           }),
         });
         // 会话列表要重建（新会话 live）；对话列表也要（后端在首条消息前后会推）。
@@ -3866,7 +3876,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         startingCount = Math.max(0, startingCount - 1);
         // 临时选的两档都只属于这一次新建：落地结束就复位，下一张新对话页回到设置里
         // 那两份默认（`newChatPermission` 同理，见 `setPermissionMode`）。
-        if (startingCount === 0) set({ starting: false, newChatMode: null, newChatPermission: null });
+        if (startingCount === 0) set({ starting: false, newChatMode: null, newChatPermission: null, newChatWorktree: null });
       }
     })();
     createTask = task;
@@ -4792,7 +4802,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     //
     // `newChatPermission` 一起清掉：上一次在新对话页上临时选的权限档位不该跟到
     // 这张新的上来（它只属于那一次新建，与 `newChatMode` 同一条规矩）。
-    set({ activeId: null, newChatDraft: true, newChatPermission: null, newChatMode: null });
+    set({ activeId: null, newChatDraft: true, newChatPermission: null, newChatMode: null, newChatWorktree: null });
     writeActiveId(null);
     writeDraftNewChat(true);
   },

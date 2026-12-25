@@ -645,3 +645,9 @@
   - **「不是仓库」不往上抛成面板错误**（`useGitRepo.loadLog`）：正文已经整块写着
     「不是 Git 仓库」，再顶一条 `fatal: not a git repository …` 是同一件事说两遍，
     第二遍还是英文原文（用户截图里就是这条）。空态负责这句话，红条只管其余失败。
+
+- **工作树与变更请求（PR / MR）页签**：Git 面板顶部「工作树」与「PR/MR」是面板内的 `Mode`（不是 `RightTabKind`，不进 `rightTabs` 持久化）。四条约束：
+  - **工作树建在 `.claude/worktrees/` 并写 `commonDir/info/exclude`**：不写 exclude 时 `status --untracked-files=all` 会把工作树里的文件全报成未跟踪；目录放在主仓内部是为了天然落在原工作区授权围栏内（`RepoScope` 的 `commonDir` 指向主仓 `.git` 也在授权内）。
+  - **查看某个工作树走 `useGitRepo(cwd, active, pinnedRepo)` 的第三参**：工作树目录在 `.claude/` 下、不在 `FindRepos` 扫描列表里，不 pin 住 `repo` 会被 `pickRepo` 弹回主仓库。
+  - **PR 只读轮询只发生在「PR/MR」页签可见且对应平台开关开启时**：45s 慢速拉快照、绝不 `fetch`、绝不后台自动 merge/push。合并必须二次确认并核对 `head_sha`（服务端合并前再取一次实时快照比对），head 变了回 409。
+  - **会话动态 cwd 不能只读 `session.Cwd`**：`EnterWorktree`/`ExitWorktree` 在 CLI 进程内改目录，由 `ObserveTurnFrame` 观察 `tool_use_result` 的 `worktreePath`/`restoredCwd`（Exit 优先取 `restoredCwd`！）更新 `Session.UpdateCwd` 并 `Conversations.SetCwd`，恢复 `--resume` 必须按 `rec.Cwd`（claude 按 cwd 归档转录）。归档清理只回收 `IsCleanWorktree` 为真的托管工作树，保留分支。

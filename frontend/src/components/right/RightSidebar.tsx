@@ -1272,8 +1272,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
 
   /** 模型 terminal_open 打开的 agent 终端：在当前对话的右侧栏自动开标签页。 */
   useEffect(() => {
-    if (!scope || !activeSession || !surfaceReady) return;
-    const pending = openTerminalRequests.filter((req) => req.sessionId === activeSession);
+    if (!scope || !surfaceReady) return;
+    const curSid = activeSession ?? "";
+    const pending = openTerminalRequests.filter((req) => req.sessionId === curSid);
     const opened = new Set<string>();
     for (const req of pending) {
       if (opened.has(req.terminalId)) {

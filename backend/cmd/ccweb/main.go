@@ -27,10 +27,12 @@ import (
 	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/claudebin"
+	"ccweb/backend/internal/clitool"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/customruntime"
 	"ccweb/backend/internal/envpath"
+	"ccweb/backend/internal/forge"
 	"ccweb/backend/internal/gateway"
 	"ccweb/backend/internal/gitctl"
 	"ccweb/backend/internal/grouphistory"
@@ -235,6 +237,7 @@ func main() {
 	plugin.SetProxySource(proxyNow)
 	// 沙箱依赖（bwrap）的下载同样是面板自己的出站请求。
 	sandboxbin.SetProxySource(proxyNow)
+	clitool.SetProxySource(proxyNow)
 	// IM 机器人里的 Telegram 适配器：`api.telegram.org` 国内不可达，收与发都是同一个
 	// 域名，复用全局代理（钉钉 / 飞书 / QQ 是境内平台，不受它影响，见 bot/proxy.go）。
 	bot.SetProxySource(proxyNow)
@@ -243,6 +246,10 @@ func main() {
 	// 启动时探测一次——**没有就自动把沙箱关掉**：缺 bwrap 时 claude 会直接拒绝
 	// 启动（`Sandbox required but unavailable`），那比「退回逐条审批」糟得多。
 	sandboxMgr := sandboxbin.New(filepath.Join(cfg.DataDir, "sandbox"))
+	ghToolMgr := clitool.New(clitool.ToolGH, filepath.Join(cfg.DataDir, "clitool", "gh"))
+	glabToolMgr := clitool.New(clitool.ToolGlab, filepath.Join(cfg.DataDir, "clitool", "glab"))
+	forgeSvc := forge.NewService(ghToolMgr, glabToolMgr)
+	forgeSvc.Proxy = proxyNow
 	if !sandboxMgr.Available(context.Background()) {
 		if store.SandboxEnabled() {
 			if _, err := store.Apply(settings.Patch{SandboxEnabled: boolPtr(false)}); err != nil {
@@ -549,6 +556,8 @@ func main() {
 	//     新会话直接敲命令名即可；正在跑的会话由 runtime_register 返回绝对路径。
 	mgr.SetExtraPathDirs(func() []string {
 		dirs := append(sandboxMgr.PathDirs(), runtimeMgr.PathDirs()...)
+		dirs = append(dirs, ghToolMgr.PathDirs()...)
+		dirs = append(dirs, glabToolMgr.PathDirs()...)
 		return append(dirs, customRTMgr.BinDir())
 	})
 
@@ -622,6 +631,9 @@ func main() {
 		CustomRuntimes: customRTMgr,
 		Usage:          usageStore,
 		Sandbox:        sandboxMgr,
+		GH:             ghToolMgr,
+		Glab:           glabToolMgr,
+		Forge:          forgeSvc,
 		Plugins:        pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
 		// token 由飞牛在启动 cmd/main 时注入，这里传函数每次现读。
@@ -686,19 +698,23 @@ func main() {
 	// IM 机器人长连接：与调度循环同一档「后台常驻、不影响启动」。
 	// 投递走 srv.DeliverBotChat，轮末回复挂在 srv 的回合结束旁路上。
 	var botSup *bot.Supervisor
+
+	// gh / glab 凭据与配置目录共享给 claude 子进程：在右栏登录一次，模型在 Bash 里敲
+	// gh / glab 用的也是同一份登录态（只注入配置目录路径，绝不注入 token 环境变量）。
+	mgr.SetEnvExtra(func(id string) []string {
+		out := append(ghToolMgr.SharedConfigEnv(), glabToolMgr.SharedConfigEnv()...)
+		if botSup != nil {
+			if key := botSup.GroupHistoryKey(id); key != "" {
+				out = append(out, "CCWEB_GROUP_HISTORY_KEY="+key)
+			}
+		}
+		return out
+	})
 	if botStore != nil {
 		botSup = bot.NewSupervisor(botStore, botDeliverer{srv}, cfg.HistoryDir, logger)
 		// 群聊记录归档：存数据目录下，供对话里的 mcp-ccweb 工具按会话绑定读取。
 		botSup.SetGroupHistory(grouphistory.New(filepath.Join(cfg.DataDir, "group-history")))
-		mgr.SetEnvExtra(func(id string) []string {
-			if botSup == nil {
-				return nil
-			}
-			if key := botSup.GroupHistoryKey(id); key != "" {
-				return []string{"CCWEB_GROUP_HISTORY_KEY=" + key}
-			}
-			return nil
-		})
+
 		srv.SetBotSupervisor(botSup)
 		botSup.Start()
 	}

@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"ccweb/backend/internal/agent/protocol"
 	"strings"
 	"sync"
 
@@ -277,7 +279,18 @@ func (s *Server) captureTurnContent(id, path string, budget *turnBudget) turnCon
 // ObserveTurnFrame 观察一条 CLI 原始帧：assistant 消息里的文件工具调用在真正
 // 执行之前先把目标文件复制下来（见本文件头的说明）。
 func (s *Server) ObserveTurnFrame(sid, cliType string, raw json.RawMessage) {
-	if sid == "" || cliType != "assistant" || len(raw) == 0 {
+	if sid == "" || len(raw) == 0 {
+		return
+	}
+	if cliType == "user" {
+		// EnterWorktree / ExitWorktree 改变 CLI 当前目录时，同步会话的 CurrentCwd 并落盘，
+		// 这样进程被空闲回收或 ccweb 重启后，恢复时 --resume 仍指向转录真正所在的目录。
+		if cwd, ok := protocol.WorktreeCwdOf(raw); ok {
+			s.noteSessionCwdChange(sid, cwd)
+		}
+		return
+	}
+	if cliType != "assistant" {
 		return
 	}
 	var msg struct {

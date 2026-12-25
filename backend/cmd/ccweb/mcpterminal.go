@@ -291,11 +291,10 @@ func callTerminalTool(name string, rawArgs json.RawMessage) toolContent {
 			return errResult("参数解析失败: " + err.Error())
 		}
 		cwd := strings.TrimSpace(in.Cwd)
+		// 相对路径仍相对启动 cwd 解析；不传 cwd 时留给后端按会话当前 cwd（含
+		// EnterWorktree 后的目录）决定，避免 MCP 子进程 env 冻结在启动目录。
 		if cwd != "" && !filepath.IsAbs(cwd) && rpc.sessionCwd != "" {
 			cwd = filepath.Join(rpc.sessionCwd, cwd)
-		}
-		if cwd == "" {
-			cwd = rpc.sessionCwd
 		}
 		var info terminalInfoWire
 		err := rpc.post(ctx, "/api/internal/terminals/open", map[string]any{

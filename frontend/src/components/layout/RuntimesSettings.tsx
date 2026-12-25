@@ -25,6 +25,7 @@ import { askConfirm } from "../common/SystemDialogs";
 import { Button } from "../common/Button";
 import { IconAlert, IconCheck, IconDownload, IconRefresh, IconTrash } from "../common/Icons";
 import { Section, SettingsPage } from "./settings/Section";
+import { openAppSettings } from "../../lib/openSettings";
 import type {
   BuiltinRuntimeId,
   BuiltinRuntimeItem,
@@ -303,6 +304,38 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
     }),
   },
   {
+    id: "gh",
+    title: (t) => t("GitHub CLI（gh）", "GitHub CLI (gh)"),
+    description: (t) =>
+      t(
+        "GitHub 变更请求（PR）跟踪与查询依赖的命令行工具，建议通过「设置 → 加速」配置 HTTP 代理下载。装好后在右侧栏「设置 → 代码托管」里登录。",
+        "CLI tool for GitHub PR tracking. Downloading via an HTTP proxy in Settings → Speed is recommended. Sign in under Sidebar Settings → Code Hosting once installed.",
+      ),
+    removeConfirm: (_item, t) => ({
+      title: t("删除托管的 GitHub CLI？", "Remove the managed GitHub CLI?"),
+      message: t(
+        "会删掉本应用托管的 gh 二进制；已保存的登录凭据保留，重新安装后无需重新登录。",
+        "This deletes the managed gh binary. Saved credentials are kept and reused after reinstalling.",
+      ),
+    }),
+  },
+  {
+    id: "glab",
+    title: (t) => t("GitLab CLI（glab）", "GitLab CLI (glab)"),
+    description: (t) =>
+      t(
+        "GitLab 合并请求（MR）跟踪与查询依赖的命令行工具，建议通过「设置 → 加速」配置 HTTP 代理下载。装好后在右侧栏「设置 → 代码托管」里登录。",
+        "CLI tool for GitLab MR tracking. Downloading via an HTTP proxy in Settings → Speed is recommended. Sign in under Sidebar Settings → Code Hosting once installed.",
+      ),
+    removeConfirm: (_item, t) => ({
+      title: t("删除托管的 GitLab CLI？", "Remove the managed GitLab CLI?"),
+      message: t(
+        "会删掉本应用托管的 glab 二进制；已保存的登录凭据保留，重新安装后无需重新登录。",
+        "This deletes the managed glab binary. Saved credentials are kept and reused after reinstalling.",
+      ),
+    }),
+  },
+  {
     id: "fonts",
     title: (t) => t("中文字体（Noto Serif / Sans CJK SC）", "Chinese fonts (Noto Serif / Sans CJK SC)"),
     description: (t) =>
@@ -492,7 +525,7 @@ export function RuntimesSettings() {
       details,
       warnings: builtinWarnings(item, t),
       job: item.job,
-      errorText: error,
+      errorText: null, // 接口报错统一由页面顶部横幅展示，不再同时塞到每一行（会让 gh 的错误出现在 glab 下）
       progressPercent: percentOf(item.job?.progress, item.job?.total),
       loading: !snap,
       installLabel: updateLabel,
@@ -595,11 +628,15 @@ export function RuntimesSettings() {
       )}
     >
       {error && (
-        <div className="mb-3 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11.5px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+        <div className="mb-3 flex flex-wrap items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11.5px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
           <IconAlert size={13} className="mt-0.5 shrink-0" />
-          <span className="min-w-0 break-words">{error}</span>
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <Button size="sm" variant="ghost" onClick={() => openAppSettings("proxy")}>
+            {t("检查加速代理", "Check proxy")}
+          </Button>
         </div>
       )}
+
 
       {snap && !snap.supported && (
         <div className="mb-3 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11.5px] text-warn dark:border-amber-900/60 dark:bg-amber-950/30">

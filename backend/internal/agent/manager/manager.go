@@ -719,9 +719,6 @@ func (m *Manager) ResumeWithModel(id, cwd string, ref ModelRef, permissionMode, 
 		// 转录里追加，Info.ID 也会同时对应两个活进程。
 		m.waitClosed(id)
 		if info, ok := m.infoByID(id); ok {
-			if filepath.Clean(info.Cwd) != abs {
-				return Info{}, errors.New("manager: 该对话属于其它工作目录")
-			}
 			return info, nil
 		}
 		return m.create(abs, id, id, ref, permissionMode, mode)
@@ -761,9 +758,6 @@ func (m *Manager) StartFreshWithModel(id, cwd string, ref ModelRef, permissionMo
 		// 走到这里，但那个进程正拿着同一份历史在跑——再起一个会把两份输出写进
 		// 同一份转录。
 		if info, ok := m.infoByID(id); ok {
-			if filepath.Clean(info.Cwd) != abs {
-				return Info{}, errors.New("manager: 该对话属于其它工作目录")
-			}
 			return info, nil
 		}
 		return m.create(abs, id, "", ref, permissionMode, mode)
@@ -1526,7 +1520,7 @@ func infoOf(s *session.Session) Info {
 		// manager 的键换到新 id 上了），继续报启动时那个旧 id 会让列表里那一行
 		// 与真正的对话对不上。
 		ID:         s.CurrentID(),
-		Cwd:        s.Cwd,
+		Cwd:        s.CurrentCwd(),
 		State:      s.State(),
 		CreatedAt:  s.CreatedAt,
 		LastActive: s.LastActive(),

@@ -736,6 +736,12 @@ export interface PublicSettings {
   timeline_active?: boolean;
   /** 持久终端开关（默认关闭）。 */
   terminal_enabled?: boolean;
+  /** GitHub PR 跟踪开关（默认关闭）。 */
+  github_enabled?: boolean;
+  /** GitLab MR 跟踪开关（默认关闭）。 */
+  gitlab_enabled?: boolean;
+  /** 归档对话时不删除其托管工作树（默认 false，即回收干净工作树）。 */
+  worktree_retain_on_archive?: boolean;
   /** 实际生效的持久终端状态（开关开启且内置 MCP 服务未被停用）。 */
   terminal_active?: boolean;
   /**
@@ -1072,9 +1078,19 @@ export interface SessionStatsWire {
   decode_tokens?: number;
 }
 
+export interface WorktreeInfoRecord {
+  path: string;
+  branch: string;
+  base_commit?: string;
+  base_ref?: string;
+  source_cwd: string;
+}
+
 export interface ConversationInfo {
   id: string;
   cwd: string;
+  /** 非空表示这条对话当前/曾在托管工作树中工作。 */
+  worktree?: WorktreeInfoRecord;
   /** 自定义标题优先；为空时前端用首条消息 / 目录名回落。 */
   title: string;
   /**
@@ -1896,7 +1912,7 @@ export interface RuntimePython {
 /* ---------------------------------------------------------------- 运行时注册制统一门面 */
 
 /** 统一门面下的内置托管运行时 id（与后端 runtimereg 常量一一对应）。 */
-export type BuiltinRuntimeId = "sandbox" | "node" | "python" | "libs" | "browser" | "office" | "fonts";
+export type BuiltinRuntimeId = "sandbox" | "node" | "python" | "libs" | "browser" | "office" | "fonts" | "gh" | "glab";
 
 /** 内置托管运行时行（`GET /api/runtimes/registry` 的 builtin 项）。 */
 export interface BuiltinRuntimeItem {

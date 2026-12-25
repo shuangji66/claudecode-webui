@@ -98,7 +98,7 @@ export interface GitRepoState {
  * `active` 只在面板真的可见时为真：不可见时不订阅 `git.watch`（不然没人看的屏幕
  * 也会让后端每几秒跑一次 git），但仓库选择与数据保留着，切回来直接显示。
  */
-export function useGitRepo(cwd: string, active: boolean): GitRepoState {
+export function useGitRepo(cwd: string, active: boolean, pinnedRepo = ""): GitRepoState {
   const repos = useSidebarStore((s) => s.repos);
   const cwdRepo = useSidebarStore((s) => s.cwdRepo);
 
@@ -152,6 +152,10 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
   // 仓库列表刷新（含刚建立工作区、新建/删除仓库）后，保持当前选择；
   // 选择失效时按 cwd 归属重选。
   useEffect(() => {
+    if (pinnedRepo) {
+      setRepo(pinnedRepo);
+      return;
+    }
     if (!cwd) {
       setRepo("");
       return;
@@ -160,7 +164,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       const next = pickRepo(repos, current, cwd, cwdRepo);
       return next === current ? current : next;
     });
-  }, [cwd, repos, cwdRepo]);
+  }, [cwd, repos, cwdRepo, pinnedRepo]);
 
   /**
    * 拉一次状态。

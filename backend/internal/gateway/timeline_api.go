@@ -238,7 +238,7 @@ func (s *Server) deliverTimelinePrompt(id, text string) error {
 	if !ok {
 		return errors.New("会话启动后不可用")
 	}
-	s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
+	s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
 	var promptID string
 	interjected := sess.State() == session.StateBusy
 	if interjected {

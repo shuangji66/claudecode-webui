@@ -30,9 +30,11 @@ import (
 	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/browserbin"
+	"ccweb/backend/internal/clitool"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/customruntime"
+	"ccweb/backend/internal/forge"
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
 	"ccweb/backend/internal/officebin"
@@ -142,6 +144,9 @@ type Deps struct {
 	OfficePreview OfficePreviewer
 	// Sandbox 管理命令沙箱依赖 bubblewrap 的探测与安装；为 nil 时相关路由返回 503。
 	Sandbox *sandboxbin.Manager
+	GH      *clitool.Manager
+	Glab    *clitool.Manager
+	Forge   *forge.Service
 	// CustomRuntimes 管理「模型下载备货、ccweb 落位注册」的自定义命令行运行时；
 	// 为 nil 时自定义运行时接口回 503（单测未装配时）。
 	CustomRuntimes *customruntime.Manager
@@ -171,6 +176,9 @@ type Server struct {
 	// terminals 管理本进程内的持久终端（PTY、输出缓冲、附着者、空闲回收）。
 	// 终端不再随 WebSocket 连接生死：连接只附着，关闭标签页才显式关闭。
 	terminals *terminal.Manager
+	// pendingWorktrees 暂存「新建时刚预建好工作树、还没发过首条消息落 Record」的关联。
+	pendingWorktrees map[string]*conversation.WorktreeRecord
+	worktreeMu       sync.Mutex
 	// loginSem 限制同时进行的密码校验（PBKDF2）数量：限流器按来源计数，
 	// 同一来源并发打进来时仍可能有多个请求同时跑 PBKDF2 打满 CPU。
 	loginSem chan struct{}
@@ -412,6 +420,23 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/git/checkout", s.authed(s.handleGitCheckout))
 	s.mux.HandleFunc("POST /api/git/fetch", s.authed(s.handleGitFetch))
 	s.mux.HandleFunc("POST /api/git/pull", s.authed(s.handleGitPull))
+	s.mux.HandleFunc("GET /api/git/worktrees", s.authed(s.handleGitWorktrees))
+	s.mux.HandleFunc("POST /api/git/worktrees/create", s.authed(s.handleGitWorktreeCreate))
+	s.mux.HandleFunc("POST /api/git/worktrees/remove", s.authed(s.handleGitWorktreeRemove))
+	s.mux.HandleFunc("GET /api/git/local-diff", s.authed(s.handleGitLocalDiff))
+	s.mux.HandleFunc("GET /api/forge/auth", s.authed(s.handleForgeAuthStatus))
+	s.mux.HandleFunc("POST /api/forge/auth/login", s.authed(s.handleForgeAuthLogin))
+	s.mux.HandleFunc("POST /api/forge/auth/logout", s.authed(s.handleForgeAuthLogout))
+	s.mux.HandleFunc("POST /api/forge/auth/web-terminal", s.authed(s.handleForgeWebTerminal))
+	s.mux.HandleFunc("GET /api/forge/pulls", s.authed(s.handleForgePulls))
+	s.mux.HandleFunc("POST /api/forge/pulls/discover", s.authed(s.handleForgeDiscover))
+	s.mux.HandleFunc("POST /api/forge/pulls/track", s.authed(s.handleForgeTrack))
+	s.mux.HandleFunc("POST /api/forge/pulls/dismiss", s.authed(s.handleForgeDismiss))
+	s.mux.HandleFunc("GET /api/forge/pr", s.authed(s.handleForgeSnapshot))
+	s.mux.HandleFunc("GET /api/forge/pr/diff", s.authed(s.handleForgeDiff))
+	s.mux.HandleFunc("GET /api/forge/pr/comments", s.authed(s.handleForgeComments))
+	s.mux.HandleFunc("POST /api/forge/pr/ready", s.authed(s.handleForgeReady))
+	s.mux.HandleFunc("POST /api/forge/pr/merge", s.authed(s.handleForgeMerge))
 	s.mux.HandleFunc("GET /api/history", s.authed(s.handleListHistory))
 	s.mux.HandleFunc("GET /api/history/transcript", s.authed(s.handleHistoryTranscript))
 	// 转录里被外置的图片字节（内容寻址，可长期缓存）。见 history/images.go。
@@ -430,6 +455,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/session/turn-changes", s.authed(s.handleSessionTurnChanges))
 	// 轮末改动卡的逐文件对比：轮初 ↔ 轮末内容（见 turn_diff.go）。
 	s.mux.HandleFunc("GET /api/session/turn-diff", s.authed(s.handleSessionTurnDiff))
+	s.mux.HandleFunc("POST /api/session/worktree", s.authed(s.handleConversationWorktreeRestore))
 	s.mux.HandleFunc("GET /api/timeline", s.authed(s.handleGetTimeline))
 	s.mux.HandleFunc("POST /api/timeline/priority", s.authed(s.handleTimelinePriority))
 	s.mux.HandleFunc("POST /api/timeline/annotate", s.authed(s.handleTimelineAnnotate))

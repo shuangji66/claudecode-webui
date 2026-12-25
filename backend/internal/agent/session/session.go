@@ -11,6 +11,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,9 +66,12 @@ type Session struct {
 	// 它是 `--session-id` / `--resume` 传进去的那个值，也是外部按 id 找这条会话的键。
 	// 事件的路由 id 用 CurrentID()：`/clear` 之后 CLI 会换 id，那时两者的差异才是
 	// 事实，把它写回这个字段就是在跨 goroutine 改一个别人正在读的变量。
-	ID        string
-	Cwd       string
-	CreatedAt time.Time
+	ID  string
+	Cwd string
+	// currentCwd 是 CLI 进程当前实际工作目录：初始等于 Cwd；模型调用
+	// EnterWorktree / ExitWorktree 后 CLI 会在进程内切目录，这里随工具结果帧更新。
+	currentCwd atomic.Pointer[string]
+	CreatedAt  time.Time
 
 	tr   Transport
 	emit func(Event)
@@ -284,6 +288,8 @@ func New(id, cwd string, tr Transport, emit func(Event)) *Session {
 		// （实测踩过：链路全对，就是不触发）。
 		cliSID: id,
 	}
+	cwdInit := cwd
+	s.currentCwd.Store(&cwdInit)
 	s.state.Store(StateStarting)
 	s.idle.Store(time.Now().UnixNano())
 	go s.writeLoop()
@@ -322,7 +328,7 @@ func (s *Session) Start() error {
 	s.setState(StateReady)
 	s.emitData(KindSessionReady, map[string]any{
 		"id":      s.CurrentID(),
-		"cwd":     s.Cwd,
+		"cwd":     s.CurrentCwd(),
 		"init":    json.RawMessage(resp.payload),
 		"mode":    s.Mode(),
 		"version": protocolVersion(resp.payload),
@@ -566,4 +572,21 @@ func (s *Session) SetLineLimit(n int64) {
 	if n > 0 {
 		s.maxLine = n
 	}
+}
+
+// CurrentCwd 返回 CLI 当前实际工作目录（EnterWorktree 后可能与初始 Cwd 不同）。
+func (s *Session) CurrentCwd() string {
+	if p := s.currentCwd.Load(); p != nil && *p != "" {
+		return *p
+	}
+	return s.Cwd
+}
+
+// UpdateCwd 更新当前工作目录（调用方已做授权与有效性校验）。
+func (s *Session) UpdateCwd(cwd string) {
+	c := strings.TrimSpace(cwd)
+	if c == "" {
+		return
+	}
+	s.currentCwd.Store(&c)
 }

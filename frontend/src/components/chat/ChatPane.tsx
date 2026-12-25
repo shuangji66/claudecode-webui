@@ -1,3 +1,4 @@
+import { WorktreePicker } from "./WorktreePicker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
@@ -317,9 +318,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 请求留在队列里，等用户自己打开右侧栏时由 `RightSidebar` 消费开标签，也不弹提示。
   const openTerminalRequests = useSidebarStore((s) => s.openTerminalRequests);
   useEffect(() => {
-    if (!activeId || rightOpen) return;
+    if (rightOpen) return;
     if (typeof window !== "undefined" && window.innerWidth < DOCK_MIN) return;
-    if (openTerminalRequests.some((req) => req.sessionId === activeId)) onToggleRight();
+    if (openTerminalRequests.some((req) => req.sessionId === (activeId ?? ""))) onToggleRight();
   }, [activeId, openTerminalRequests, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
@@ -1085,6 +1086,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
                   之后就固定下来（模式是 `--bare` 启动参数，CLI 没有能改它的控制请求）。
                   所以它只在这一页出现，已经有消息的对话不给这个入口。 */}
               <ModePicker disabled={starting} />
+              <WorktreePicker disabled={starting} />
             </div>
           )}
 

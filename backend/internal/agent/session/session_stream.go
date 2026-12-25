@@ -205,6 +205,9 @@ func (s *Session) handleLine(line []byte) {
 		if protocol.IsTurnInit(env.Raw) && s.State() == StateReady && s.justFinishedTurn() {
 			s.setState(StateBusy)
 		}
+		if cwd, ok := protocol.InitCwdOf(env.Raw); ok {
+			s.UpdateCwd(cwd)
+		}
 		s.emitCLI(env)
 
 	case protocol.TypeUser:

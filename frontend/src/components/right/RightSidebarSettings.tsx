@@ -4,6 +4,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { IconChevronLeft } from "../common/Icons";
 import { Select } from "../common/Select";
 import { SettingRow } from "../layout/settings/Section";
+import { CodeHostingSettings } from "./CodeHostingSettings";
 
 /**
  * 右侧栏开始页的「右侧栏设置」。
@@ -111,6 +112,8 @@ export function RightSidebarSettings({ onBack }: { onBack: () => void }) {
             onChange={(next) => void save({ terminal_enabled: next === "on" })}
           />
         </SettingRow>
+
+        <CodeHostingSettings />
       </div>
     </div>
   );

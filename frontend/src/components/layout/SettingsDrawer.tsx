@@ -34,7 +34,8 @@ import {
 // 内容区凭空消失再出现，比多下载 19 KB 显眼得多。**仍然门住的是「挂载」**（下面的
 // `visited`）：各页 `useEffect` 一挂载就发请求（目录列表、claude 状态、沙箱状态），
 // 全部常驻会让「打开设置」变成一次并发拉取。
-type Tab = "general" | "cli" | "dirs" | "attachments" | "proxy" | "deploy" | "runtimes" | "access" | "about";
+export type SettingsTabKey = "general" | "cli" | "dirs" | "attachments" | "proxy" | "deploy" | "runtimes" | "access" | "about";
+type Tab = SettingsTabKey;
 
 /**
  * 某一页这一帧要不要渲染。

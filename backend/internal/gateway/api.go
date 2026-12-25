@@ -1,12 +1,15 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"strings"
 
 	"ccweb/backend/internal/agent/manager"
+	"ccweb/backend/internal/conversation"
+	"ccweb/backend/internal/gitctl"
 	"ccweb/backend/internal/history"
 	"ccweb/backend/internal/project"
 	"ccweb/backend/internal/settings"
@@ -113,6 +116,14 @@ type createSessionReq struct {
 	// 恢复时以 conversations.json 里记的那份为准（见 handleCreateSession 的 resume
 	// 分支），请求里带的值会被忽略——否则同一台设备上换个页面重开对话，模式就变了。
 	Mode string `json:"mode,omitempty"`
+	// Worktree 非空时（仅新建对话首次创建进程时生效），先在该仓库下创建独立工作树，
+	// 以工作树目录作为会话启动 cwd。
+	Worktree *createWorktreeOption `json:"worktree,omitempty"`
+}
+
+type createWorktreeOption struct {
+	Branch string `json:"branch"`
+	From   string `json:"from"`
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -185,9 +196,16 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, "该对话已删除", http.StatusConflict)
 				return
 			}
-			if rec.Cwd != "" && filepath.Clean(rec.Cwd) != abs {
-				writeErr(w, "该对话属于其它工作目录", http.StatusConflict)
-				return
+			if rec.Cwd != "" {
+				// 会话可能在之前的轮次里通过 EnterWorktree 切到了工作树目录（rec.Cwd 已随之更新）。
+				// 此时必须按 rec.Cwd 恢复——claude 按 cwd 找转录文件，且不能在别的目录下
+				// 把「属于其它工作目录」误报给只是隔了几天重新打开的用户。
+				// 但请求的 req.Cwd 若是用户显式从别的目录指定，仍以授权检查为准。
+				abs = filepath.Clean(rec.Cwd)
+				if err := s.ensureCwdAuthorizedReal(abs); err != nil {
+					writeErr(w, "该对话当前所在目录未授权："+abs, http.StatusForbidden)
+					return
+				}
 			}
 			hasRecord = true
 			// **只有记录里真的写了模式才覆盖**：`rec.Mode` 为空说明这是老对话
@@ -207,6 +225,27 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var createdWorktree *conversation.WorktreeRecord
+	if resume == "" && req.Worktree != nil {
+		wtRes, werr := gitctl.AddWorktree(r.Context(), abs, gitctl.CreateWorktreeOptions{
+			Name: req.Worktree.Branch, From: req.Worktree.From,
+		})
+		if werr != nil {
+			writeGitError(w, werr)
+			return
+		}
+		if werr := s.ensureCwdAuthorizedReal(wtRes.Path); werr != nil {
+			_, _ = gitctl.RemoveWorktree(context.Background(), abs, wtRes.Path, true, true)
+			writeErr(w, "工作树目录不在授权工作区内："+werr.Error(), http.StatusForbidden)
+			return
+		}
+		createdWorktree = &conversation.WorktreeRecord{
+			Path: wtRes.Path, Branch: wtRes.Branch, BaseCommit: wtRes.BaseCommit,
+			BaseRef: req.Worktree.From, SourceCwd: abs,
+		}
+		abs = wtRes.Path
+	}
+
 	var info manager.Info
 	switch {
 	case resume == "":
@@ -217,8 +256,20 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		info, err = s.d.Manager.StartFreshWithModel(resume, abs, ref, permissionMode, mode)
 	}
 	if err != nil {
+		if createdWorktree != nil {
+			_, _ = gitctl.RemoveWorktree(context.Background(), createdWorktree.SourceCwd, createdWorktree.Path, true, true)
+		}
 		writeErr(w, err.Error(), http.StatusConflict)
 		return
+	}
+	// 若创建会话时预建了工作树，首条消息发出去落元数据时一并记上关联（touchConversation 只建基础记录）。
+	if createdWorktree != nil {
+		s.worktreeMu.Lock()
+		if s.pendingWorktrees == nil {
+			s.pendingWorktrees = make(map[string]*conversation.WorktreeRecord)
+		}
+		s.pendingWorktrees[info.ID] = createdWorktree
+		s.worktreeMu.Unlock()
 	}
 	if resume != "" && (hasTranscript || hasRecord) {
 		// 打开已有对话 = 一次「最近活跃」。**没转录又没有记录的**就是「刚点完

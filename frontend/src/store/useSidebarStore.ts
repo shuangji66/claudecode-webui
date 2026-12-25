@@ -391,7 +391,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   requestOpenTerminal: (sessionId, terminalId, title) => {
     const sid = sessionId.trim();
     const id = terminalId.trim();
-    if (!sid || !id) return;
+    // sid 允许空串：代表「当前草稿态（新对话页）」，终端在该对话落地前开在草稿的作用域里。
+    if (!id) return;
     // 同一条 terminal.open 可能同时从会话通道与系统通道到达：按 对话+终端 id 去重。
     if (get().openTerminalRequests.some((req) => req.sessionId === sid && req.terminalId === id)) return;
     openTerminalSeq += 1;

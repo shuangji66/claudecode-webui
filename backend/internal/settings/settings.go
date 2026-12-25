@@ -793,6 +793,13 @@ type Settings struct {
 	// 都是会话启动参数，只对新建会话生效（已运行会话需重启进程）。
 	TerminalEnabled bool `json:"terminal_enabled,omitempty"`
 
+	// GitHubEnabled 是「变更请求」里的 GitHub（PR）跟踪开关（默认关闭）。
+	GitHubEnabled bool `json:"github_enabled,omitempty"`
+	// GitLabEnabled 是 GitLab（MR）跟踪开关（默认关闭）。
+	GitLabEnabled bool `json:"gitlab_enabled,omitempty"`
+	// WorktreeRetainOnArchive 为真时，归档对话不回收它创建的干净工作树（默认回收）。
+	WorktreeRetainOnArchive bool `json:"worktree_retain_on_archive,omitempty"`
+
 	// IdleMinutes 是空闲会话的回收阈值（分钟），0 表示用默认值。
 	// 由 manager 的回收循环现读，改完立刻对下一次扫描生效。
 	IdleMinutes int `json:"idle_minutes"`
@@ -923,6 +930,12 @@ type Public struct {
 	TimelineEnabled bool `json:"timeline_enabled"`
 	// TerminalEnabled 是持久终端的开关（默认关闭）。
 	TerminalEnabled bool `json:"terminal_enabled"`
+	// GitHubEnabled 是 GitHub PR 跟踪开关（默认关闭）。
+	GitHubEnabled bool `json:"github_enabled"`
+	// GitLabEnabled 是 GitLab MR 跟踪开关（默认关闭）。
+	GitLabEnabled bool `json:"gitlab_enabled"`
+	// WorktreeRetainOnArchive 为真时归档对话保留工作树。
+	WorktreeRetainOnArchive bool `json:"worktree_retain_on_archive"`
 	// TerminalActive 是**实际生效**的持久终端状态：设置开启且内置 MCP 服务未被停用。
 	TerminalActive bool `json:"terminal_active"`
 	// TimelineActive 是**实际生效**的时间线状态：设置开启且内置 MCP 服务没有被
@@ -1034,11 +1047,14 @@ type Patch struct {
 	// TimelineEnabled 是时间线开关；nil = 不改（定时报告随它一起启用）。
 	TimelineEnabled *bool `json:"timeline_enabled"`
 	// TerminalEnabled 是持久终端开关；nil = 不改。
-	TerminalEnabled       *bool `json:"terminal_enabled"`
-	IdleMinutes           *int  `json:"idle_minutes"`
-	MaxSessions           *int  `json:"max_sessions"`
-	SubagentMaxConcurrent *int  `json:"subagent_max_concurrent"`
-	SubagentSpawnDepth    *int  `json:"subagent_spawn_depth"`
+	TerminalEnabled         *bool `json:"terminal_enabled"`
+	GitHubEnabled           *bool `json:"github_enabled"`
+	GitLabEnabled           *bool `json:"gitlab_enabled"`
+	WorktreeRetainOnArchive *bool `json:"worktree_retain_on_archive"`
+	IdleMinutes             *int  `json:"idle_minutes"`
+	MaxSessions             *int  `json:"max_sessions"`
+	SubagentMaxConcurrent   *int  `json:"subagent_max_concurrent"`
+	SubagentSpawnDepth      *int  `json:"subagent_spawn_depth"`
 	// CleanupPeriodDays 是转录保留期（天）；nil = 不改。
 	CleanupPeriodDays *int `json:"cleanup_period_days"`
 	// CommitAttribution 是提交 / PR 的署名开关；nil = 不改。
@@ -1751,6 +1767,9 @@ func (s *Store) Public() Public {
 		UsageStatsEnabled:          cur.UsageStatsEnabled,
 		TimelineEnabled:            cur.TimelineEnabled,
 		TerminalEnabled:            cur.TerminalEnabled,
+		GitHubEnabled:              cur.GitHubEnabled,
+		GitLabEnabled:              cur.GitLabEnabled,
+		WorktreeRetainOnArchive:    cur.WorktreeRetainOnArchive,
 		IdleMinutes:                cur.IdleMinutes,
 		MaxSessions:                cur.MaxSessions,
 		SubagentMaxConcurrent:      cur.SubagentMaxConcurrent,
@@ -1971,6 +1990,15 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.TerminalEnabled != nil {
 		next.TerminalEnabled = *p.TerminalEnabled
+	}
+	if p.GitHubEnabled != nil {
+		next.GitHubEnabled = *p.GitHubEnabled
+	}
+	if p.GitLabEnabled != nil {
+		next.GitLabEnabled = *p.GitLabEnabled
+	}
+	if p.WorktreeRetainOnArchive != nil {
+		next.WorktreeRetainOnArchive = *p.WorktreeRetainOnArchive
 	}
 	if p.IdleMinutes != nil {
 		if !ValidIdleMinutes(*p.IdleMinutes) {

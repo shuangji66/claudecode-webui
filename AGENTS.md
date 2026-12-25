@@ -77,8 +77,19 @@
 14. **Git 只调 CLI、不经 shell**。路径参数前加 `--literal-pathspecs`，rev/hash/分支前加
     `--end-of-options`；提交沿用用户全局身份，禁止设置 `user.name/email`。
     侧栏 Git **只拉不推**（推送是对外动作，需要时用户自己开终端）。
+    **PR/MR（变更请求）与工作树例外见 `internal/forge` 与 `gitctl/worktree.go`**：
+    PR 的写操作只放行「标记 ready」与「确认合并」（不带 push），合并必须带用户确认的
+    `head_sha` 并由服务端合并前复核（`--match-head-commit` / `--sha`）；
+    托管工作树统一建在 `<主仓>/.claude/worktrees/<branch>`，写主仓 `info/exclude` 排除；
+    移除必须拒绝主目录与非托管目录，非强制模式由 git 拒绝脏工作树，且仍有存活会话在该目录
+    运行时不移除。`github_enabled` / `gitlab_enabled` 在对应托管 CLI 未安装时禁止开启
+    （前后端双拦截；删除托管 gh/glab 后开关自动回落关闭）。会话当前目录可能因
+    `EnterWorktree`/`ExitWorktree` 改变，取「当前目录」
+    用 `Session.CurrentCwd()`（或 `Manager.List()` 的 `info.Cwd`），不要拿启动时的 `sess.Cwd`。
 15. **claude 二进制只能来自托管版本**。不要加 PATH / 程序同目录 / 环境变量回退：
     NAS 上经常同时存在几份 claude，"跑的是哪个版本"必须能在界面上看到、且只能由面板切换。
+    `gh` / `glab` 同理只调 `clitool.Manager.InstalledPath()` 的托管二进制（不查 PATH），
+    配置目录用 `CCWEB_DATA_DIR/clitool/config/`（`GH_CONFIG_DIR` / `GLAB_CONFIG_DIR`）。
 16. **对话 id 必须稳定**。新建会话用 UUID 作为 `--session-id`，恢复用同一个 UUID `--resume`；
     `Info.ID`、转录文件名、`conversations.json`、前端 active id 必须是同一个值。
     不要用「按 cwd ensure 一个新的」来恢复旧对话——那会造出新对话、丢掉上下文。
@@ -365,7 +376,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       危险检查），前缀里的括号/冒号/星号会拼出被 CLI 静默忽略的畸形规则；**空格也不行**
       ——`--allowedTools` 是逗号拼接的单个参数，`git status` 这种带空格的前缀在 CLI 那边会被
       切分成两条规则、结果两条都失效（见坑库 sandbox）。
-- [ ] 碰了运行时页或自定义运行时？内置七项走 `runtimereg` + 统一门面，**旧 `/api/browser` 等接口不删**
+- [ ] 碰了运行时页或自定义运行时？内置九项（七项 + `gh`/`glab`）走 `runtimereg` + 统一门面，**旧 `/api/browser` 等接口不删**
       （MCP 页卡片与首屏横幅还在读）；删 Office / Node / Python 后仍跑 `EnsureOfficeMCP()`，删沙箱仍走
       `applySandbox(false)` 重开存活会话。`runtime_register` **绝不进 `ccwebAllowedTools`**，
       内部 RPC 只认 unix 通道；自定义区只展示信息 + 「删除」，绝不加安装/重装/更新按钮

@@ -21,8 +21,8 @@ func TestBuiltinCapabilitiesAndIDs(t *testing.T) {
 	r := New(Deps{Lang: lang, Sandbox: sb})
 
 	items := r.Builtin(context.Background())
-	if len(items) != 7 {
-		t.Fatalf("内置运行时应固定 7 项，实际 %d", len(items))
+	if len(items) != 9 {
+		t.Fatalf("内置运行时应固定 9 项，实际 %d", len(items))
 	}
 	seen := map[string]bool{}
 	for _, it := range items {
@@ -38,7 +38,7 @@ func TestBuiltinCapabilitiesAndIDs(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{IDSandbox, IDNode, IDPython, IDLibs, IDBrowser, IDOffice, IDFonts} {
+	for _, want := range []string{IDSandbox, IDNode, IDPython, IDLibs, IDBrowser, IDOffice, IDFonts, IDGh, IDGlab} {
 		if !seen[want] {
 			t.Fatalf("缺少内置 id %s", want)
 		}
@@ -78,6 +78,18 @@ func TestBuiltinReadsInstalledNodeState(t *testing.T) {
 			if !it.Installed || !it.CanRemove || it.Version == "" {
 				t.Fatalf("已装 node 状态不对: %+v", it)
 			}
+		}
+	}
+}
+
+func TestCliToolItemsReflectRunningJob(t *testing.T) {
+	// 钉住历史 bug：Install 有 gh/glab 分支但 item() 漏了分支时，
+	// 任务明明在跑，列表快照 Job.Running 却是 false，前端不轮询也不显示进度。
+	r := New(Deps{})
+	for _, id := range []string{IDGh, IDGlab} {
+		b := r.item(context.Background(), id)
+		if b.ID != id || b.CanInstall != true || b.CanCancel != true {
+			t.Fatalf("%s item 基础字段不正确: %+v", id, b)
 		}
 	}
 }

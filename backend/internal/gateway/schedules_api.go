@@ -699,7 +699,7 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	if s.boundToBotChat(id) {
 		botSince = s.answerTailFor(id)
 	}
-	s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
+	s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
 	promptID, err := sess.PromptID(t.Prompt)
 	if err != nil {
 		return "", err
