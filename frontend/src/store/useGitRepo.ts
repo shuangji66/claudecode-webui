@@ -89,6 +89,10 @@ export interface GitRepoState {
   commit: (message: string) => Promise<boolean>;
   checkout: (branch: string) => Promise<boolean>;
   pull: () => Promise<boolean>;
+  /** 推送当前分支到上游（或指定远端分支）。opts.setUpstream 首次推送时加 -u。 */
+  push: (opts?: { branch?: string; remote?: string; setUpstream?: boolean; forceWithLease?: boolean }) => Promise<string | null>;
+  /** 同步（先 pull --ff-only 再 push，DSH 同款口径）。 */
+  sync: () => Promise<boolean>;
   clearActionError: () => void;
 }
 
@@ -524,6 +528,53 @@ export function useGitRepo(cwd: string, active: boolean, pinnedRepo = ""): GitRe
     }
   }, [loadBranches, refreshGit, target]);
 
+  const refreshAfterRemote = useCallback(async () => {
+    await refreshGit(true);
+    await loadBranches();
+    await loadLog();
+  }, [loadBranches, loadLog, refreshGit]);
+
+  const push = useCallback(async (opts?: { branch?: string; remote?: string; setUpstream?: boolean; forceWithLease?: boolean }): Promise<string | null> => {
+    const dir = target();
+    if (!dir) return "无仓库目录";
+    try {
+      await postGit("/api/git/push", {
+        cwd: dir,
+        branch: opts?.branch ?? "",
+        remote: opts?.remote ?? "",
+        set_upstream: opts?.setUpstream ?? false,
+        force_with_lease: opts?.forceWithLease ?? false,
+      });
+      setActionError("");
+      setActionIssue(null);
+      await refreshAfterRemote();
+      return null;
+    } catch (reason) {
+      const msg = errText(reason);
+      setActionError(msg);
+      setActionIssue(errorIssue(reason));
+      await refreshGit(true);
+      return msg;
+    }
+  }, [refreshAfterRemote, refreshGit, target]);
+
+  const sync = useCallback(async () => {
+    const dir = target();
+    if (!dir) return false;
+    try {
+      await postGit("/api/git/sync", { cwd: dir });
+      setActionError("");
+      setActionIssue(null);
+      await refreshAfterRemote();
+      return true;
+    } catch (reason) {
+      setActionError(errText(reason));
+      setActionIssue(errorIssue(reason));
+      await refreshGit(true);
+      return false;
+    }
+  }, [refreshAfterRemote, refreshGit, target]);
+
   const pull = useCallback(async () => {
     const dir = target();
     if (!dir) return false;
@@ -585,6 +636,8 @@ export function useGitRepo(cwd: string, active: boolean, pinnedRepo = ""): GitRe
     commit,
     checkout,
     pull,
+    push,
+    sync,
     clearActionError,
   };
 }

@@ -665,6 +665,18 @@ export function IconGitPull(props: Props) {
   );
 }
 
+/** 推送到远端（上传箭头落进托盘）：与 IconGitPull 对称的一组（推送箭头朝上，托盘在下）。
+ * 不用 IconUpload：那一枚是无托盘的通用上传图标，在 Git 面板里与拉取的「入托盘」语义不对称。 */
+export function IconGitPush(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 12.5v-9" />
+      <path d="m8.5 7 3.5-3.5L15.5 7" />
+      <path d="M5.5 16v3h13v-3" />
+    </Svg>
+  );
+}
+
 /** 取消暂存：与 IconPlus 配对的横线。 */
 export function IconMinus(props: Props) {
   return (

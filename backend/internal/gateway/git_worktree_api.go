@@ -38,10 +38,11 @@ func (s *Server) handleGitWorktrees(w http.ResponseWriter, r *http.Request) {
 }
 
 type createWorktreeReq struct {
-	Cwd    string `json:"cwd"`
-	Branch string `json:"branch"`
-	From   string `json:"from"`
-	Fetch  bool   `json:"fetch"`
+	Cwd            string `json:"cwd"`
+	Branch         string `json:"branch"`
+	From           string `json:"from"`
+	Fetch          bool   `json:"fetch"`
+	ExistingBranch string `json:"existing_branch"`
 }
 
 func (s *Server) handleGitWorktreeCreate(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +60,7 @@ func (s *Server) handleGitWorktreeCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	res, err := gitctl.AddWorktree(r.Context(), cwd, gitctl.CreateWorktreeOptions{
-		Name: req.Branch, From: req.From, Fetch: req.Fetch,
+		Name: req.Branch, From: req.From, Fetch: req.Fetch, ExistingBranch: req.ExistingBranch,
 	})
 	if err != nil {
 		writeGitError(w, err)
@@ -132,4 +133,126 @@ func (s *Server) handleGitLocalDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, res)
+}
+
+// --- 分支管理（与工作树联动） ---
+
+func (s *Server) decodeBranchCwd(w http.ResponseWriter, r *http.Request, rawCwd *string, v any) (string, bool) {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return "", false
+	}
+	cwd, err := s.authorizedCwd(*rawCwd)
+	if err != nil {
+		s.writeCwdError(w, err)
+		return "", false
+	}
+	if !s.gitRootAuthorized(w, r, cwd) {
+		return "", false
+	}
+	return cwd, true
+}
+
+type branchCwdReq struct {
+	Cwd      string `json:"cwd"`
+	Branch   string `json:"branch"`
+	Ref      string `json:"ref"`
+	From     string `json:"from"`
+	NewName  string `json:"new_name"`
+	Force    bool   `json:"force"`
+	Checkout bool   `json:"checkout"`
+}
+
+func (s *Server) handleGitBranchesManage(w http.ResponseWriter, r *http.Request) {
+	cwd, ok := s.gitExecCwd(w, r)
+	if !ok {
+		return
+	}
+	local, err := gitctl.ListLocalBranches(r.Context(), cwd)
+	if err != nil {
+		writeGitError(w, err)
+		return
+	}
+	br, berr := gitctl.ListBranches(r.Context(), cwd)
+	remote := []gitctl.BranchRef{}
+	current := ""
+	if berr == nil {
+		current = br.Current
+		for _, ref := range br.Refs {
+			if ref.Remote {
+				remote = append(remote, ref)
+			}
+		}
+	}
+	writeJSON(w, map[string]any{"local": local, "remote": remote, "current": current})
+}
+
+func (s *Server) handleGitBranchCreate(w http.ResponseWriter, r *http.Request) {
+	var req branchCwdReq
+	cwd, ok := s.decodeBranchCwd(w, r, &req.Cwd, &req)
+	if !ok {
+		return
+	}
+	if err := gitctl.CreateBranch(r.Context(), cwd, req.Branch, req.From, req.Checkout); err != nil {
+		writeGitError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGitBranchCheckoutRemote(w http.ResponseWriter, r *http.Request) {
+	var req branchCwdReq
+	cwd, ok := s.decodeBranchCwd(w, r, &req.Cwd, &req)
+	if !ok {
+		return
+	}
+	ref := req.Ref
+	if ref == "" {
+		ref = req.Branch
+	}
+	name, err := gitctl.CheckoutRemoteBranch(r.Context(), cwd, ref)
+	if err != nil {
+		writeGitError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "branch": name})
+}
+
+func (s *Server) handleGitBranchDelete(w http.ResponseWriter, r *http.Request) {
+	var req branchCwdReq
+	cwd, ok := s.decodeBranchCwd(w, r, &req.Cwd, &req)
+	if !ok {
+		return
+	}
+	if err := gitctl.DeleteBranch(r.Context(), cwd, req.Branch, req.Force); err != nil {
+		writeGitError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGitBranchRename(w http.ResponseWriter, r *http.Request) {
+	var req branchCwdReq
+	cwd, ok := s.decodeBranchCwd(w, r, &req.Cwd, &req)
+	if !ok {
+		return
+	}
+	if err := gitctl.RenameBranch(r.Context(), cwd, req.Branch, req.NewName); err != nil {
+		writeGitError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGitWorktreePrune(w http.ResponseWriter, r *http.Request) {
+	var req branchCwdReq
+	cwd, ok := s.decodeBranchCwd(w, r, &req.Cwd, &req)
+	if !ok {
+		return
+	}
+	if err := gitctl.PruneWorktrees(r.Context(), cwd); err != nil {
+		writeGitError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }

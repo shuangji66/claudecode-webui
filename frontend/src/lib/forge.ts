@@ -55,12 +55,78 @@ export function fetchGitWorktrees(cwd: string): Promise<WorktreeListResponse> {
 
 export function createGitWorktree(
   cwd: string,
-  opts: { branch?: string; from?: string; fetch?: boolean },
+  opts: { branch?: string; from?: string; fetch?: boolean; existingBranch?: string },
 ): Promise<{ path: string; branch: string; base_commit: string }> {
   return apiFetch("/api/git/worktrees/create", {
     method: "POST",
-    body: JSON.stringify({ cwd, branch: opts.branch ?? "", from: opts.from ?? "", fetch: opts.fetch ?? false }),
+    body: JSON.stringify({
+      cwd,
+      branch: opts.branch ?? "",
+      from: opts.from ?? "",
+      fetch: opts.fetch ?? false,
+      existing_branch: opts.existingBranch ?? "",
+    }),
   });
+}
+
+export interface LocalBranchEntry {
+  name: string;
+  head?: string;
+  upstream?: string;
+  checked_out_at?: string;
+  merged: boolean;
+  current: boolean;
+}
+
+export interface RemoteBranchEntry {
+  ref: string;
+  name: string;
+  remote: boolean;
+}
+
+export interface BranchManageResponse {
+  local: LocalBranchEntry[];
+  remote: RemoteBranchEntry[];
+  current: string;
+}
+
+export function fetchGitBranchesManage(cwd: string): Promise<BranchManageResponse> {
+  return apiFetch<BranchManageResponse>(`/api/git/branches/manage?cwd=${encodeURIComponent(cwd)}`);
+}
+
+export function createGitBranch(
+  cwd: string,
+  opts: { branch: string; from?: string; checkout?: boolean },
+): Promise<{ ok: boolean }> {
+  return apiFetch("/api/git/branches/create", {
+    method: "POST",
+    body: JSON.stringify({ cwd, branch: opts.branch, from: opts.from ?? "", checkout: opts.checkout ?? false }),
+  });
+}
+
+export function checkoutRemoteGitBranch(cwd: string, ref: string): Promise<{ ok: boolean; branch: string }> {
+  return apiFetch("/api/git/branches/checkout-remote", {
+    method: "POST",
+    body: JSON.stringify({ cwd, ref }),
+  });
+}
+
+export function deleteGitBranch(cwd: string, branch: string, force = false): Promise<{ ok: boolean }> {
+  return apiFetch("/api/git/branches/delete", {
+    method: "POST",
+    body: JSON.stringify({ cwd, branch, force }),
+  });
+}
+
+export function renameGitBranch(cwd: string, branch: string, newName: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/git/branches/rename", {
+    method: "POST",
+    body: JSON.stringify({ cwd, branch, new_name: newName }),
+  });
+}
+
+export function pruneGitWorktrees(cwd: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/git/worktrees/prune", { method: "POST", body: JSON.stringify({ cwd }) });
 }
 
 export function removeGitWorktree(
@@ -252,5 +318,31 @@ export function restoreConversationWorktree(
   return apiFetch("/api/session/worktree", {
     method: "POST",
     body: JSON.stringify({ id, mode }),
+  });
+}
+
+export function checkoutGitBranch(cwd: string, branch: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/git/checkout", {
+    method: "POST",
+    body: JSON.stringify({ cwd, branch }),
+  });
+}
+
+export function fetchGitRemoteRefs(cwd: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/git/fetch", { method: "POST", body: JSON.stringify({ cwd }) });
+}
+
+export function deleteGitRemoteBranch(
+  cwd: string,
+  opts: { ref?: string; pruneAll?: boolean; remote?: string } = {},
+): Promise<{ ok: boolean; deleted_remote?: boolean; pruned?: boolean }> {
+  return apiFetch("/api/git/remote-branch/delete", {
+    method: "POST",
+    body: JSON.stringify({
+      cwd,
+      ref: opts.ref ?? "",
+      prune_all: opts.pruneAll ?? false,
+      remote: opts.remote ?? "",
+    }),
   });
 }

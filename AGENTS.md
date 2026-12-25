@@ -76,7 +76,12 @@
     不要拿这个先例去放宽 `/api/fs/raw` 或新增别的免围栏接口；清单见坑库 fnos-acl。
 14. **Git 只调 CLI、不经 shell**。路径参数前加 `--literal-pathspecs`，rev/hash/分支前加
     `--end-of-options`；提交沿用用户全局身份，禁止设置 `user.name/email`。
-    侧栏 Git **只拉不推**（推送是对外动作，需要时用户自己开终端）。
+    侧栏 Git 支持**拉取（`pull --ff-only`）、推送（`push`）与同步（先拉后推）**，以及**远程分支管理**
+    （删除远端分支优先走托管 `gh api -X DELETE` / `glab api --method DELETE`；远端分支已不存在时只清理本地
+    跟踪引用，绝不误报失败）。HTTPS 推送/拉取的凭据**不在后端读取或传递 token**：用 `git -c
+    credential.https://<host>.helper= -c credential.https://<host>.helper="!<托管CLI> auth git-credential"`
+    让 git 直接向托管 `gh`/`glab` 要凭据（不写用户 `~/.gitconfig`）。**绝不提供裸 `--force` 推送**，
+    强推只准 `--force-with-lease` 且前端二次确认；推送到远端是对外动作，界面必须明确触发、失败给出阶段原因。
     **PR/MR（变更请求）与工作树例外见 `internal/forge` 与 `gitctl/worktree.go`**：
     PR 的写操作只放行「标记 ready」与「确认合并」（不带 push），合并必须带用户确认的
     `head_sha` 并由服务端合并前复核（`--match-head-commit` / `--sha`）；
@@ -339,7 +344,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       碰了工作区外文件（工具卡片 / 交付卡 / 改动卡里点开）？那一档走 `/api/fs/host-*` +
       `openRequest` 的 `host: true`（`FileTabPanel` 的 `host` 标志），**不要再交回飞牛宿主**——
       飞牛文件管理器只认存储卷、打不开系统盘上的路径（见坑库 fnos-acl / styles 规则 33）。
-- [ ] 右侧栏标签切走、收起整条侧栏时是否都只隐藏不卸载（终端 PTY 不能被杀）？Git 是否仍只 pull？
+- [ ] 右侧栏标签切走、收起整条侧栏时是否都只隐藏不卸载（终端 PTY 不能被杀）？Git 推送/同步是否仍只在 gh/glab 开关开启时显示且无裸 `--force`？
 - [ ] 碰了历史页 / 提交图？泳道布局是**前缀稳定**的纯函数（`lib/gitGraph.ts`）：
       行高是常量、悬空父提交占着泳道、颜色归属两条规则、`--topo-order` 不能换成日期序；
       `branch` 参数是完整 refname 且过 `for-each-ref` 白名单；「查看分支」不等于 checkout

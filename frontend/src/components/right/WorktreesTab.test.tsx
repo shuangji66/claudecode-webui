@@ -2,14 +2,27 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WorktreesTab } from "./WorktreesTab";
 import * as forge from "../../lib/forge";
+import { askConfirm, askPrompt } from "../common/SystemDialogs";
 
-vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn().mockResolvedValue(true) }));
+vi.mock("../common/SystemDialogs", () => ({
+  askConfirm: vi.fn().mockResolvedValue(true),
+  askPrompt: vi.fn(),
+}));
 
 vi.mock("../../lib/forge", async (orig) => ({
   ...(await orig<typeof import("../../lib/forge")>()),
   fetchGitWorktrees: vi.fn(),
+  fetchGitBranchesManage: vi.fn(),
   createGitWorktree: vi.fn(),
   removeGitWorktree: vi.fn(),
+  createGitBranch: vi.fn(),
+  checkoutRemoteGitBranch: vi.fn(),
+  checkoutGitBranch: vi.fn(),
+  deleteGitBranch: vi.fn(),
+  renameGitBranch: vi.fn(),
+  pruneGitWorktrees: vi.fn(),
+  fetchGitRemoteRefs: vi.fn(),
+  deleteGitRemoteBranch: vi.fn(),
 }));
 
 const baseList: forge.WorktreeListResponse = {
@@ -23,18 +36,33 @@ const baseList: forge.WorktreeListResponse = {
   ],
 };
 
+const branchList: forge.BranchManageResponse = {
+  current: "main",
+  local: [
+    { name: "main", current: true, merged: true, checked_out_at: "/repo" },
+    { name: "feat-a", current: false, merged: false, checked_out_at: "/repo/.claude/worktrees/feat-a" },
+    { name: "pr11", current: false, merged: false },
+  ],
+  remote: [
+    { ref: "refs/remotes/origin/pr11", name: "origin/pr11", remote: true },
+    { ref: "refs/remotes/origin/feature/x", name: "origin/feature/x", remote: true },
+  ],
+};
+
 describe("WorktreesTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(forge.fetchGitWorktrees).mockResolvedValue(baseList);
+    vi.mocked(forge.fetchGitBranchesManage).mockResolvedValue(branchList);
+    vi.mocked(askConfirm).mockResolvedValue(true);
   });
 
   it("列出主目录与工作树，点「查看」切换查看路径", async () => {
     const onView = vi.fn();
     render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={onView} />);
-    await screen.findByText("feat-a");
+    await screen.findAllByText("feat-a");
     expect(screen.getByText("主目录")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "查看" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "查看" })[0]);
     expect(onView).toHaveBeenCalledWith("/repo/.claude/worktrees/feat-a");
   });
 
@@ -46,7 +74,7 @@ describe("WorktreesTab", () => {
     });
     const onView = vi.fn();
     render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={onView} />);
-    await screen.findByText("feat-a");
+    await screen.findAllByText("feat-a");
     fireEvent.change(screen.getByPlaceholderText("新分支名（留空自动生成）"), { target: { value: "new-b" } });
     fireEvent.click(screen.getByRole("button", { name: "创建并查看" }));
     await waitFor(() =>
@@ -56,5 +84,106 @@ describe("WorktreesTab", () => {
       ),
     );
     expect(onView).toHaveBeenCalledWith("/repo/.claude/worktrees/new-b");
+  });
+
+  it("远程分支 origin/pr11 可一键检出为本地分支并回到主目录", async () => {
+    vi.mocked(forge.checkoutRemoteGitBranch).mockResolvedValue({ ok: true, branch: "pr11" });
+    const onView = vi.fn();
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo/.claude/worktrees/feat-a" active onViewWorktree={onView} />);
+    fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
+    const row = (await screen.findByText("origin/pr11")).closest("div.rounded-md")!;
+    const btn = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "检出")!;
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(forge.checkoutRemoteGitBranch).toHaveBeenCalledWith("/repo", "refs/remotes/origin/pr11"),
+    );
+    expect(onView).toHaveBeenCalledWith("/repo");
+  });
+
+  it("远程分支可直接建独立工作树（origin/feature/x → feature/x）", async () => {
+    vi.mocked(forge.createGitWorktree).mockResolvedValue({
+      path: "/repo/.claude/worktrees/feature-x",
+      branch: "feature/x",
+      base_commit: "abc",
+    });
+    const onView = vi.fn();
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={onView} />);
+    fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
+    const row = (await screen.findByText("origin/feature/x")).closest("div.rounded-md")!;
+    const btn = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "工作树")!;
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(forge.createGitWorktree).toHaveBeenCalledWith(
+        "/repo",
+        expect.objectContaining({ branch: "feature/x", from: "refs/remotes/origin/feature/x" }),
+      ),
+    );
+    expect(onView).toHaveBeenCalledWith("/repo/.claude/worktrees/feature-x");
+  });
+
+  it("本地分支可切换到主目录、改名与删除", async () => {
+    vi.mocked(forge.checkoutGitBranch).mockResolvedValue({ ok: true });
+    vi.mocked(forge.renameGitBranch).mockResolvedValue({ ok: true });
+    vi.mocked(forge.deleteGitBranch).mockResolvedValue({ ok: true });
+    vi.mocked(askPrompt).mockResolvedValue("pr11-renamed");
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
+    await screen.findByText("pr11");
+
+    fireEvent.click(screen.getByRole("button", { name: "切换" }));
+    await waitFor(() => expect(forge.checkoutGitBranch).toHaveBeenCalledWith("/repo", "pr11"));
+
+    fireEvent.click(screen.getByRole("button", { name: "管理分支 pr11" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重命名分支" }));
+    await waitFor(() => expect(forge.renameGitBranch).toHaveBeenCalledWith("/repo", "pr11", "pr11-renamed"));
+
+    fireEvent.click(screen.getByRole("button", { name: "管理分支 pr11" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除分支（-d 校验）" }));
+    await waitFor(() => expect(forge.deleteGitBranch).toHaveBeenCalledWith("/repo", "pr11", false));
+  });
+
+  it("已有分支模式只列出未被工作树占用的分支", async () => {
+    vi.mocked(forge.createGitWorktree).mockResolvedValue({
+      path: "/repo/.claude/worktrees/pr11",
+      branch: "pr11",
+      base_commit: "abc",
+    });
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
+    await screen.findByText("pr11");
+    fireEvent.click(screen.getByRole("button", { name: "已有分支" }));
+    fireEvent.click(screen.getByRole("button", { name: "创建并查看" }));
+    await waitFor(() =>
+      expect(forge.createGitWorktree).toHaveBeenCalledWith(
+        "/repo",
+        expect.objectContaining({ existingBranch: "pr11" }),
+      ),
+    );
+  });
+});
+
+describe("WorktreesTab 远程分支删除与清理", () => {
+  it("删除远程分支走 remote-branch/delete 接口", async () => {
+    vi.mocked(forge.fetchGitWorktrees).mockResolvedValue(baseList);
+    vi.mocked(forge.fetchGitBranchesManage).mockResolvedValue(branchList);
+    vi.mocked(forge.deleteGitRemoteBranch).mockResolvedValue({ ok: true, deleted_remote: true });
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
+    const row = (await screen.findByText("origin/pr11")).closest("div.rounded-md")!;
+    const btn = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!;
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(forge.deleteGitRemoteBranch).toHaveBeenCalledWith("/repo", { ref: "refs/remotes/origin/pr11" }),
+    );
+  });
+
+  it("清理失效按钮走 fetch --prune（pruneAll）", async () => {
+    vi.mocked(forge.fetchGitWorktrees).mockResolvedValue(baseList);
+    vi.mocked(forge.fetchGitBranchesManage).mockResolvedValue(branchList);
+    vi.mocked(forge.deleteGitRemoteBranch).mockResolvedValue({ ok: true, pruned: true });
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
+    fireEvent.click(screen.getByRole("button", { name: "清理失效" }));
+    await waitFor(() =>
+      expect(forge.deleteGitRemoteBranch).toHaveBeenCalledWith("/repo", { pruneAll: true, remote: "origin" }),
+    );
   });
 });

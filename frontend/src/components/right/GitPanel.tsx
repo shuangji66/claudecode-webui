@@ -23,6 +23,7 @@ import { edgePath, graphWidth, laneX, layoutGraph, LANE_COLORS, type GraphLayout
 import { placePreview, type PreviewPlacement } from "../../lib/previewPlacement";
 import { useGitRepo } from "../../store/useGitRepo";
 import { useSidebarStore } from "../../store/useSidebarStore";
+import { useAppStore } from "../../store/useAppStore";
 import { acquireGitWatch } from "../../store/gitWatch";
 import { Select } from "../common/Select";
 import { PORTAL_ATTR } from "../common/Menu";
@@ -38,6 +39,7 @@ import {
   IconGitBranch,
   IconGitCommit,
   IconGitPull,
+  IconGitPush,
   IconMinus,
   IconPlus,
   IconRetry,
@@ -141,6 +143,7 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
     selectRepo,
     refreshGit,
     fetchAndRefresh,
+    loadBranches,
     loadLog,
     loadMoreLog,
     setLogBranch,
@@ -152,10 +155,15 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
     commit,
     checkout,
     pull,
+    push,
+    sync,
     clearActionError,
   } = useGitRepo(cwd, active, viewWorktree || "");
   const repoLabel = useMemo(() => repoLabels(repos), [repos]);
   const readFile = useSidebarStore((s) => s.readFile);
+  const githubEnabled = useAppStore((s) => Boolean(s.settings?.github_enabled));
+  const gitlabEnabled = useAppStore((s) => Boolean(s.settings?.gitlab_enabled));
+  const forgeEnabled = githubEnabled || gitlabEnabled;
 
   const [mode, setMode] = useState<Mode>("changes");
   /** 「分支」范围差异面板：覆盖在列表之上，点返回关闭。 */
@@ -387,6 +395,56 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
     void run(() => pull());
   };
 
+  /** 推送当前分支：无上游时确认推到 origin/<分支> 并 -u；非快进被拒时提供 --force-with-lease 确认重试（绝不裸 --force）。 */
+  const pushRemote = async (forceWithLease = false) => {
+    if (!git?.branch || git.detached || busy) return;
+    setBusy(true);
+    const branch = git.branch!;
+    let setUpstream = false;
+    if (!git.upstream && !forceWithLease) {
+      const ok = await askConfirm({
+        title: t("首次推送并建立上游", "Publish branch to origin"),
+        message: t(
+          `当前分支「${branch}」还没有上游分支。推送到 origin/${branch} 并建立跟踪？`,
+          `Branch "${branch}" has no upstream. Push to origin/${branch} and set tracking?`,
+        ),
+        confirmText: t("推送", "Push"),
+      });
+      if (!ok) {
+        setBusy(false);
+        return;
+      }
+      setUpstream = true;
+    }
+    const errMsg = await push(
+      setUpstream
+        ? { setUpstream: true, branch }
+        : forceWithLease
+          ? { branch, forceWithLease: true }
+          : {},
+    );
+    setBusy(false);
+    if (errMsg && !forceWithLease && /non-fast-forward|fetch first|rejected/i.test(errMsg)) {
+      const okForce = await askConfirm({
+        title: t("推送被拒绝（远端有新提交）", "Push rejected (remote has new commits)"),
+        message: t(
+          "远端分支包含本地没有的提交。推荐先点「拉取」合并最新代码；也可用 --force-with-lease 安全强推（仅当远端仍是你本地记录的版本时才覆盖，不覆盖他人刚推送的新提交）。",
+          "The remote has commits you don't have locally. Pull first (recommended), or force-with-lease (only overwrites if remote still matches your last known state).",
+        ),
+        danger: true,
+        confirmText: t("安全强推 (--force-with-lease)", "Force with lease"),
+        cancelText: t("取消", "Cancel"),
+      });
+      if (okForce) await pushRemote(true);
+    }
+  };
+
+  /** DSH 式同步（先 pull --ff-only 再 push）。 */
+  const syncRemote = () => {
+    if (!git?.branch || git.detached || busy) return;
+    void run(() => sync());
+  };
+
   /**
    * 右上角刷新：先 fetch 再重读状态（`fetchAndRefresh`）。
    *
@@ -587,6 +645,25 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
         >
           <IconGitPull size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
+        {forgeEnabled && (
+          <button
+            type="button"
+            onClick={() => void pushRemote(false)}
+            disabled={busy || !git?.branch || git?.detached}
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
+            aria-label={t("推送到远端", "Push to remote")}
+            aria-busy={busy || undefined}
+            title={
+              git?.detached
+                ? t("分离 HEAD 不能推送", "Cannot push in detached HEAD")
+                : git?.upstream
+                  ? t(`推送 ${git.branch} → ${git.upstream}`, `Push ${git.branch} → ${git.upstream}`)
+                  : t("推送分支到 origin 并建立跟踪", "Push branch to origin and set upstream")
+            }
+          >
+            <IconGitPush size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void refreshAll()}
@@ -635,6 +712,11 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
             onViewWorktree={(p) => {
               onViewWorktree(p);
               setMode("changes");
+            }}
+            onBranchChanged={() => {
+              void refreshGit(true);
+              void loadBranches();
+              void loadLog();
             }}
           />
         </div>
@@ -861,9 +943,21 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
               为 0 的一侧照样显示（`↓0` 是有信息量的：它说明 fetch 过了、确实没落后）；
               这一条与「增删行数为 0 的一侧不显示」不冲突，那是同一侧的两种状态。
             */}
+            {forgeEnabled && !git?.detached && git?.branch && (
+              <button
+                type="button"
+                onClick={syncRemote}
+                disabled={busy}
+                aria-label={t("同步（先拉取后推送）", "Sync (pull then push)")}
+                title={t("同步：先 pull --ff-only 拉取，再 push 推送本地提交", "Sync: pull --ff-only then push local commits")}
+                className="ml-auto shrink-0 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40 pointer-coarse:py-1 pointer-coarse:text-[12px]"
+              >
+                {(git.upstream ? `${git.behind ?? 0}↓ ${git.ahead ?? 0}↑` : t("同步", "Sync"))}
+              </button>
+            )}
             {git?.upstream && !git?.detached && (
               <span
-                className="ml-auto shrink-0 font-mono text-[10px] text-faint pointer-coarse:text-[11.5px]"
+                className="shrink-0 font-mono text-[10px] text-faint pointer-coarse:text-[11.5px]"
                 title={t(`相对 ${git.upstream}`, `Relative to ${git.upstream}`)}
               >
                 <span className={git.ahead ? "text-ink-2" : undefined}>↑{git.ahead ?? 0}</span>{" "}

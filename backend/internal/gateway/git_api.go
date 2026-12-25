@@ -372,7 +372,12 @@ func (s *Server) handleGitFetch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := gitctl.Fetch(r.Context(), cwd); err != nil {
+	n, nerr := s.netOptsForRemote(r, cwd, gitctl.UpstreamRemote(r.Context(), cwd))
+	if nerr != nil {
+		writeGitError(w, nerr)
+		return
+	}
+	if err := gitctl.FetchWithNet(r.Context(), cwd, n); err != nil {
 		writeGitError(w, err)
 		return
 	}
@@ -388,7 +393,12 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := gitctl.Pull(r.Context(), cwd); err != nil {
+	n, nerr := s.netOptsForRemote(r, cwd, gitctl.UpstreamRemote(r.Context(), cwd))
+	if nerr != nil {
+		writeGitError(w, nerr)
+		return
+	}
+	if err := gitctl.PullWithEnv(r.Context(), cwd, n); err != nil {
 		writeGitError(w, err)
 		return
 	}

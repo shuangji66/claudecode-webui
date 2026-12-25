@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { GitPanel, commitBody } from "./GitPanel";
 import { ApiError } from "../../lib/runtime";
 import { useSidebarStore } from "../../store/useSidebarStore";
+import { useAppStore } from "../../store/useAppStore";
 import { notifyGitChanged } from "../../store/gitWatch";
 
 const { apiFetch } = vi.hoisted(() => {
@@ -901,5 +902,30 @@ describe("GitPanel 与上游的差距", () => {
 
     // 迟到的旧值必须被丢掉：它没有新的上游引用，写回界面就是「刷新了还是 0」。
     expect(screen.getByTitle("相对 origin/master")).toHaveTextContent("↓5");
+  });
+});
+
+describe("GitPanel push/sync", () => {
+  it("未启用 gh/glab 时不显示推送与同步按钮；启用 GitHub 后显示并调用对应接口", async () => {
+    useAppStore.setState((s) => ({ settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: false } }));
+    const { unmount } = render(<GitPanel cwd={CWD} active />);
+    await screen.findByRole("button", { name: "拉取" });
+    expect(screen.queryByRole("button", { name: "推送到远端" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "同步（先拉取后推送）" })).toBeNull();
+    unmount();
+
+    useAppStore.setState((s) => ({ settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: true, gitlab_enabled: false } }));
+    render(<GitPanel cwd={CWD} active />);
+    const pushBtn = await screen.findByRole("button", { name: "推送到远端" });
+    await waitFor(() => expect((pushBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(pushBtn);
+    await waitFor(() =>
+      expect(apiFetch.mock.calls.some(([p]) => String(p) === "/api/git/push")).toBe(true),
+    );
+    const syncBtn = screen.getByRole("button", { name: "同步（先拉取后推送）" });
+    fireEvent.click(syncBtn);
+    await waitFor(() =>
+      expect(apiFetch.mock.calls.some(([p]) => String(p) === "/api/git/sync")).toBe(true),
+    );
   });
 });

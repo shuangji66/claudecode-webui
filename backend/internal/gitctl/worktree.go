@@ -161,12 +161,14 @@ func ListWorktreeBases(ctx context.Context, cwd string) ([]WorktreeBase, string,
 
 // CreateWorktreeOptions 是创建工作树的参数。
 type CreateWorktreeOptions struct {
-	// Name 是分支名；为空时用生成的 ccweb-<8 hex> 名。
+	// Name 是分支名；为空时用生成的 ccweb-<16 hex> 名（ExistingBranch 非空时忽略 Name）。
 	Name string
 	// From 是完整 ref（refs/heads/... 或 refs/remotes/...）；空串 = 当前 HEAD。
 	From string
 	// Fetch 为真时，From 必须是 refs/remotes/<remote>/<branch>，先只 fetch 该分支。
 	Fetch bool
+	// ExistingBranch 非空表示「为已存在的本地分支建工作树」，不新建分支、忽略 From。
+	ExistingBranch string
 }
 
 // CreateWorktreeResult 返回创建工作树的结果。
@@ -204,21 +206,39 @@ func AddWorktree(ctx context.Context, cwd string, opts CreateWorktreeOptions) (C
 		return CreateWorktreeResult{}, err
 	}
 	branch := strings.TrimSpace(opts.Name)
-	if branch == "" {
-		branch = "ccweb-" + randomHex4() + "-" + randomHex4()
-	}
-	if err := ValidateBranchName(ctx, root, branch); err != nil {
-		return CreateWorktreeResult{}, err
-	}
-	exists, _ := WorktreeBranchExists(ctx, root, branch)
-	if exists {
-		return CreateWorktreeResult{}, &CommandError{Args: []string{"worktree", "add"}, Message: "git: 分支已存在: " + branch, Code: 128}
+	existingBranch := strings.TrimSpace(opts.ExistingBranch)
+	if existingBranch != "" {
+		// 为已有本地分支建工作树（不新建分支）。
+		branch = existingBranch
+		if err := ValidateBranchName(ctx, root, branch); err != nil {
+			return CreateWorktreeResult{}, err
+		}
+		exists, _ := WorktreeBranchExists(ctx, root, branch)
+		if !exists {
+			return CreateWorktreeResult{}, errors.New("git: 本地分支不存在: " + branch)
+		}
+		for _, w := range wtsMustList(ctx, root) {
+			if w.Branch == branch {
+				return CreateWorktreeResult{}, errors.New("git: 分支「" + branch + "」已在工作树中检出: " + w.Path)
+			}
+		}
+	} else {
+		if branch == "" {
+			branch = "ccweb-" + randomHex4() + "-" + randomHex4()
+		}
+		if err := ValidateBranchName(ctx, root, branch); err != nil {
+			return CreateWorktreeResult{}, err
+		}
+		exists, _ := WorktreeBranchExists(ctx, root, branch)
+		if exists {
+			return CreateWorktreeResult{}, &CommandError{Args: []string{"worktree", "add"}, Message: "git: 分支已存在: " + branch + "（可在「本地分支」里为它创建工作树）", Code: 128}
+		}
 	}
 
 	startPoint := "HEAD"
 	remote := ""
 	remoteBranch := ""
-	if strings.TrimSpace(opts.From) != "" {
+	if existingBranch == "" && strings.TrimSpace(opts.From) != "" {
 		ref := strings.TrimSpace(opts.From)
 		if strings.HasPrefix(ref, "refs/remotes/") {
 			rest := strings.TrimPrefix(ref, "refs/remotes/")
@@ -269,25 +289,40 @@ func AddWorktree(ctx context.Context, cwd string, opts CreateWorktreeOptions) (C
 	// 写 info/exclude（在跑 worktree add 之前写，避免 add 之后触发状态噪声）。
 	_ = ensureWorktreeExcluded(commonDir)
 
-	// --no-checkout 关闭自定义 clean/process filter？worktree add 不支持 -c 前缀？支持，run 在子命令前已带 -c。
-	if _, err := run(ctx, root,
-		"-c", "core.hooksPath=/dev/null",
-		"worktree", "add", "--no-checkout", "-b", branch, wtDir); err != nil {
+	// --no-checkout 建好后在禁 LFS filter 下 reset 出文件，避免触发 smudge 下载。
+	// 参数序统一为 <wtDir> <commit-ish|branch>（worktree add 的 <path> 在前）；wtDir 是
+	// 绝对路径（以 / 开头）而 branch 已校验首字符非 `-`，再加 --end-of-options 挡住 sha 侧的选项注入。
+	addArgs := []string{"-c", "core.hooksPath=/dev/null", "worktree", "add", "--no-checkout"}
+	if existingBranch != "" {
+		addArgs = append(addArgs, wtDir, "--end-of-options", branch)
+	} else {
+		if remote != "" {
+			// --track 的起点必须是分支 ref 本身（传 sha 会报 "starting point is not a branch"）。
+			addArgs = append(addArgs, "--track", "-b", branch, wtDir, "--end-of-options", startPoint)
+		} else {
+			addArgs = append(addArgs, "-b", branch, wtDir, "--end-of-options", sha)
+		}
+	}
+	if _, err := run(ctx, root, addArgs...); err != nil {
 		return CreateWorktreeResult{}, err
 	}
-	// checkout 在禁用 filter 的情况下写出文件（不触发 LFS smudge 下载）。
-	if _, err := runInWorktree(ctx, root, wtDir, "-c", "filter.lfs.required=false", "checkout", "-f", sha); err != nil {
+	if _, err := runInWorktree(ctx, root, wtDir, "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null", "reset", "--hard", "HEAD"); err != nil {
 		// 失败时回收刚建的登记与目录，避免留下半截工作树。
 		_, _ = run(ctx, root, "worktree", "remove", "--force", wtDir)
-		return CreateWorktreeResult{}, err
-	}
-	// checkout -f <sha> 会把 HEAD 切到分离状态；用 `git checkout -B` 直接指向新分支，
-	// 避免 symbolic-ref 单独改 HEAD 后 index/工作树状态不一致。
-	if _, err := run(ctx, wtDir, "checkout", "-B", branch); err != nil {
-		_, _ = run(ctx, root, "worktree", "remove", "--force", wtDir)
+		if existingBranch == "" {
+			_, _ = run(ctx, root, "branch", "-D", "--end-of-options", branch)
+		}
 		return CreateWorktreeResult{}, err
 	}
 	return CreateWorktreeResult{Path: wtDir, Branch: branch, BaseCommit: sha}, nil
+}
+
+func wtsMustList(ctx context.Context, root string) []Worktree {
+	wts, err := ListWorktreesAt(ctx, root)
+	if err != nil {
+		return nil
+	}
+	return wts
 }
 
 // runInWorktree 在指定目录跑 git（repoRoot 校验仍以 mainRoot 为准防止越界）。

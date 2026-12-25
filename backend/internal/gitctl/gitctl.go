@@ -654,16 +654,42 @@ func runAt(ctx context.Context, cwd string, args ...string) (string, error) {
 	if strings.TrimSpace(cwd) == "" {
 		return "", errors.New("git: 缺少工作目录")
 	}
-	base := []string{"-C", cwd, "--no-pager", "-c", "color.ui=false", "-c", "core.quotePath=false",
-		// 仓库自己配置的 fsmonitor 是一条可执行命令；服务端执行 git 时不跑它。
-		"-c", "core.fsmonitor=false"}
-	full := append(base, args...)
-
 	cctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "git", full...)
-	cmd.Env = gitEnv()
+	return runWithEnv(cctx, cwd, nil, args...)
+}
+
+// runWithEnv 同 runAt 的基础参数，但额外追加子进程环境变量（如 GH_CONFIG_DIR，供 git 调起的
+// gh/glab credential helper 子进程读取），超时由调用方 ctx 控制（网络操作走 90s 的 runNet）。
+// 错误文本会把注入环境变量的长值打码，防止配置类内容意外落进报错。
+func runWithEnv(ctx context.Context, cwd string, extraEnv []string, args ...string) (string, error) {
+	if strings.TrimSpace(cwd) == "" {
+		return "", errors.New("git: 缺少工作目录")
+	}
+	base := []string{"-C", cwd, "--no-pager", "-c", "color.ui=false", "-c", "core.quotePath=false",
+		"-c", "core.fsmonitor=false"}
+	full := append(base, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Env = append(gitEnv(), extraEnv...)
 	cmd.WaitDelay = 2 * time.Second
+	out, err := finishGitCmd(cmd, args)
+	if err != nil {
+		var ce *CommandError
+		if errors.As(err, &ce) {
+			msg := ce.Message
+			for _, kv := range extraEnv {
+				eq := strings.IndexByte(kv, '=')
+				if eq > 0 && len(kv[eq+1:]) >= 8 {
+					msg = strings.ReplaceAll(msg, kv[eq+1:], "***")
+				}
+			}
+			return "", &CommandError{Args: args, Message: msg, Code: ce.Code}
+		}
+	}
+	return out, err
+}
+
+func finishGitCmd(cmd *exec.Cmd, args []string) (string, error) {
 	var stdout, stderr limitedBuffer
 	stdout.max = maxOutputBytes
 	stderr.max = 32 << 10
@@ -972,21 +998,32 @@ func validHash(hash string) bool {
 // 只允许由用户主动触发的动作调用（面板右上角的刷新按钮）。**不要把它接进
 // gitctl.WatchSet 的轮询**：那会让 NAS 每 3 秒对远端发一次请求。
 func Fetch(ctx context.Context, cwd string) error {
+	return FetchWithNet(ctx, cwd, NetOpts{})
+}
+
+// FetchWithNet 同 Fetch（走网络超时与托管 gh/glab credential helper）；extraArgs 可追加 remote/refspec。
+func FetchWithNet(ctx context.Context, cwd string, n NetOpts, extraArgs ...string) error {
 	root, err := repoRoot(ctx, cwd)
 	if err != nil {
 		return err
 	}
-	_, err = run(ctx, root, "fetch", "--no-tags")
+	args := append([]string{"fetch", "--no-tags"}, extraArgs...)
+	_, err = runNet(ctx, root, n, args...)
 	return err
 }
 
 // Pull 拉取上游（仅 fast-forward）。分叉时明确失败，不在无头面板里制造 merge commit。
 func Pull(ctx context.Context, cwd string) error {
+	return PullWithEnv(ctx, cwd, NetOpts{})
+}
+
+// PullWithEnv 同 Pull（--ff-only），可通过 n 附带托管 gh/glab 凭据 helper 配置。
+func PullWithEnv(ctx context.Context, cwd string, n NetOpts) error {
 	root, err := repoRoot(ctx, cwd)
 	if err != nil {
 		return err
 	}
-	_, err = run(ctx, root, "pull", "--ff-only")
+	_, err = runNet(ctx, root, n, "pull", "--ff-only")
 	return err
 }
 
