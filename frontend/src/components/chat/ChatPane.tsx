@@ -257,7 +257,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    * 与 `openFileInSidebar` 同一条顺序：先登记请求、再开侧栏——`RightSidebarDock`
    * 要 open 才挂载，挂载之后才消费那条请求，倒过来就什么都不发生。
    *
-   * **设置 → 通用 →「链接打开方式」关掉时走另一条**：返回 `false`，让正文里的
+   * **右侧栏设置 →「链接打开方式」关掉时走另一条**：返回 `false`，让正文里的
    * `<a>` 按它自己的 `target=_blank` 走浏览器新标签页（改造之前的行为）。
    *
    * 返回 `false` 时正文里的 `<a>` 会按原样走浏览器（相对路径、`mailto:`、

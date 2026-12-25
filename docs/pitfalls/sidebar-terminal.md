@@ -99,7 +99,7 @@
     拦的是 http(s)，`mailto:` / 相对路径 / 修饰键点击（Ctrl/⌘/Shift）与右键仍然交给
     浏览器。**浏览器标签是单例**（每栏一份，与文件 / Git 同一套 `scopedId`）：再点一条
     链接是换页而不是再开一个 iframe。换工作区时**不收掉**它（网页与 cwd 无关）。
-    **有一个本机偏好**（`lib/linkOpen`，设置 → 通用 →「链接打开方式」，默认「侧栏标签」，
+    **有一个本机偏好**（`lib/linkOpen`，右侧栏开始页 → 设置 →「链接打开方式」，默认「侧栏标签」，
     另一档「浏览器标签页」）：选后者时 `ChatPane.openLinkInBrowser` 返回 `false`，正文的
     `<a>` 按自己的 `target=_blank` 走浏览器新标签页（= 这条功能之前的行为）。
     **`InlineLink` 必须「先问有没有人接、接了才 `preventDefault`」**（`if (open(href))
@@ -179,7 +179,7 @@
   `GET/DELETE /api/terminals/{id}`、`POST /api/terminals/{id}/conversation`，全部挂
   `s.authed`，每条操作都校验终端 `cwd` 仍在授权目录内。旧入口 `GET /ws/terminal?cwd=`
   保留「连接即会话生命周期」的兼容行为。
-- **持久终端的 Agent 工具（II 期）**：`terminal_enabled`（设置 → CLI → 持久终端，默认关闭）开启后由 `EnsureTerminalMCP` 注册用户级 MCP 服务 `ccweb-terminal`（`ccweb mcp-terminal`），暴露 `terminal_open / terminal_send / terminal_read / terminal_list / terminal_close` 五个工具。子命令不持有 PTY：它通过本机 unix socket 调 `/api/internal/terminals/*` 内部 RPC（只接受 unix 通道，挂 `s.authed`）；真正的终端仍是 `internal/terminal.Manager`。
+- **持久终端的 Agent 工具（II 期）**：`terminal_enabled`（右侧栏开始页 → 设置 → 持久终端，默认关闭）开启后由 `EnsureTerminalMCP` 注册用户级 MCP 服务 `ccweb-terminal`（`ccweb mcp-terminal`），暴露 `terminal_open / terminal_send / terminal_read / terminal_list / terminal_close` 五个工具。子命令不持有 PTY：它通过本机 unix socket 调 `/api/internal/terminals/*` 内部 RPC（只接受 unix 通道，挂 `s.authed`）；真正的终端仍是 `internal/terminal.Manager`。
   - **混合审批策略（决策 2）**：`Manager.SetToolRules` 的回调现在接收本会话的 `permissionMode`。只有 `workspaceEdit` / `readOnly` + 全局沙箱开启 + `bwrap` 可用时（`gateway.TerminalToolsPreAllowed`）才把 `terminal_*` 加进 `--allowedTools` 预放行；其他档 / 沙箱不可用时**不预放行**，由 CLI 走 `can_use_tool` 逐次审批（`readOnly` 折算的 `dontAsk` 会直接拒绝，是 fail-closed；`bypassPermissions` 本来就跳过所有审批）。不要在 `SessionToolRules` 里无条件放行终端工具。
   - **Agent 终端沙箱（决策 1A）**：`terminal_open` 按**当前存活会话启动时的权限档位**解析沙箱（`gateway.terminalSandbox`；没有存活会话才回退对话记录 / 默认档，与预放行时看到的是同一档；热切档位不会换掉预放行时的沙箱决定）。`workspaceEdit` → bwrap `workspace-write`（只读根 + 绑定对话工作目录、`/tmp`、`/dev/shm` 可写），`readOnly` → bwrap `read-only`（只读根、不挂可写目录）；两种都 `--die-with-parent --unshare-all --share-net --dev /dev --bind /dev/pts /dev/pts --proc /proc`。这两种档位要求真正套上沙箱：沙箱开关被关掉或 bwrap 不可用时**返回 409 拒绝创建**（fail-closed），绝不悄悄退回无沙箱启动。Agent 终端环境由 `terminal.AgentEnv` 构造：剔除 `CCWEB_*` / `ANTHROPIC_*` / `CLAUDE_CODE_*` / `TRIM_API_TOKEN` 等变量，固定 `PAGER`/`GIT_PAGER=cat`、`HISTFILE=/dev/null` 与 UTF-8 locale。
   - **bwrap 包装终端的空闲回收**：`sessionHasOtherProcesses` 不能把常驻的 bwrap 包装链和基础 shell 当成「有进程在忙」（否则沙箱里的空闲终端永远回收不掉）；只有它们之外的进程才阻止回收。

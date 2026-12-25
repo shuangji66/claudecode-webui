@@ -1731,6 +1731,26 @@ describe("右侧栏引用文本后按视口/全屏状态收起", () => {
   });
 });
 
+describe("RightSidebar 开始页设置", () => {
+  it("开始页底部有「设置」，点开进入右侧栏设置，返回按钮回到开始页", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "右侧栏设置" }));
+    expect(screen.getByRole("heading", { name: "右侧栏设置" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "链接打开方式" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回开始页" }));
+    expect(screen.queryByRole("heading", { name: "右侧栏设置" })).toBeNull();
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+  });
+
+  it("设置层打开时点开始页卡片会收起设置层", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "右侧栏设置" }));
+    fireEvent.click(screen.getByRole("button", { name: /工作区文件/ }));
+    expect(screen.queryByRole("heading", { name: "右侧栏设置" })).toBeNull();
+    expect(screen.getByText("FILES")).toBeInTheDocument();
+  });
+});
+
 describe("RightSidebar 时间线入口", () => {
   beforeEach(() => {
     localStorage.clear();

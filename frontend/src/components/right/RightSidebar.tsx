@@ -14,6 +14,7 @@ import {
   IconGlobe,
   IconPanel,
   IconPlus,
+  IconSettings,
   IconSubagent,
   IconSplit,
   IconTerminal,
@@ -29,6 +30,7 @@ import { ReviewPanel } from "./ReviewPanel";
 import { EditDiffPanel } from "./EditDiffPanel";
 import { TimelinePanel } from "../timeline/TimelinePanel";
 import { BrowserPanel } from "./BrowserPanel";
+import { RightSidebarSettings } from "./RightSidebarSettings";
 import { FileIcon } from "../common/FileIcon";
 import { useAppStore } from "../../store/useAppStore";
 import { Menu, toggleAnchor, type MenuItem } from "../common/Menu";
@@ -370,6 +372,13 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const showToast = useAppStore((s) => s.showToast);
   const timelineEnabled = useAppStore((s) => Boolean(s.settings?.timeline_active));
   const settingsLoaded = useAppStore((s) => s.settings !== null);
+  /**
+   * 开始页里正在看「右侧栏设置」的是哪一栏（`null` = 没打开）。
+   *
+   * 设置是开始页的第二层：顶部返回按钮回到开始页，标签条仍是 "开始"，
+   * 不新增标签 / 也不占一份会话存档——它只是开始页的一个视图。
+   */
+  const [settingsPane, setSettingsPane] = useState<PaneId | null>(null);
   // 开始页「终端会话」：关闭标签只隐藏（进程仍在服务端），用紧凑的下拉入口重新进入 / 显式结束。
   const [terminalRoster, setTerminalRoster] = useState<TerminalInfo[]>([]);
   const [terminalMenuAnchor, setTerminalMenuAnchor] = useState<HTMLElement | null>(null);
@@ -493,8 +502,24 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   /** 改某一栏的激活标签（`""` = 回开始页）。 */
   const setActiveFor = (pane: PaneId, id: string) => {
     patchSurface((surface) => ({ ...surface, [pane === "a" ? "activeA" : "activeB"]: id }));
+    setSettingsPane((cur) => (cur === pane ? null : cur));
     setFocused(pane);
   };
+
+  // 某栏一旦有了激活标签（从开始页开了标签、切到了别的标签），那一栏的设置层就收掉。
+  // 覆盖所有入口（openTab / 终端 / 文件 / 子代理 / 请求），不依赖每个入口各自记得清。
+  useEffect(() => {
+    if (!settingsPane) return;
+    if (activeKindOf(settingsPane) !== "") setSettingsPane(null);
+  }, [settingsPane, activeA, activeB, tabs, splitActive]);
+
+  // 换对话 / 换工作区、或者并回一栏（B 栏没了）时收起：设置层只属于点开它的那一栏那一份面。
+  useEffect(() => {
+    setSettingsPane(null);
+  }, [scope]);
+  useEffect(() => {
+    if (!splitActive) setSettingsPane((cur) => (cur === "b" ? null : cur));
+  }, [splitActive]);
 
   /** 标签标题：跟随界面语言（存档里那份是上次渲染时的语言，别照抄）。 */
   const tabLabel = (kind: TabKind, url?: string): string =>
@@ -2073,6 +2098,19 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             );
           })}
         </div>
+        {/* 开始页底部的「设置」：点开在当前栏里进入右侧栏设置（开始页的第二层，
+            不是新标签、也不占会话存档）。 */}
+        <div className="mt-4 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setSettingsPane(pane)}
+            aria-label={t("右侧栏设置", "Right sidebar settings")}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-muted transition hover:bg-panel hover:text-ink pointer-coarse:px-3 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
+          >
+            <IconSettings size={14} className="shrink-0 pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
+            {t("设置", "Settings")}
+          </button>
+        </div>
       </div>
     );
   };
@@ -2288,6 +2326,28 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             })}
             {renderStartPage("a")}
             {splitActive && renderStartPage("b")}
+            {/* 右侧栏设置盖在开始页上面（`z-20` > 开始页的 `z-10`）：返回键只回开始页，
+                卡片与终端入口都还留在下面；分栏时只盖住点开它的那一栏。 */}
+            {settingsPane && activeOf(settingsPane) === "" && (
+              <div
+                className={`absolute inset-y-0 z-20 bg-canvas ${
+                  splitActive
+                    ? settingsPane === "a"
+                      ? "left-0"
+                      : "right-0"
+                    : "inset-x-0"
+                }`}
+                style={
+                  splitActive
+                    ? settingsPane === "a"
+                      ? { width: "var(--split)" }
+                      : { left: "var(--split)" }
+                    : undefined
+                }
+              >
+                <RightSidebarSettings onBack={() => setSettingsPane(null)} />
+              </div>
+            )}
           </div>
         )}
       </aside>

@@ -56,6 +56,9 @@ function withCurrent(options: number[], current: number): number[] {
 /**
  * 「设置 → CLI」：与 claude 会话进程直接相关的几项。
  *
+ * **时间线与持久终端不在这里**：它们已迁到「右侧栏开始页 → 设置」
+ * （`components/right/RightSidebarSettings`），与右侧栏直接相关的入口放在一起。
+ *
  * 子代理那两项映射成 claude 子进程环境变量，在**进程启动时**读取
  * （`settings.Env()` → `process.CleanEnv` 后追加），没有控制请求、也没有命令行参数，
  * 所以改完只对新建会话生效——已跑着的会话保持启动时的那份。
@@ -303,54 +306,6 @@ export function CliSettings() {
               { value: "chat", label: t("聊天模式", "Chat") },
             ]}
             menuWidth={168}
-          />
-        </SettingRow>
-
-        {/* 时间线：与默认会话模式同属「新会话拥有哪些工具 / 能力」。
-            它既注册一个内置 MCP 服务，又取代 Todo / Tasks 工具，改的是服务端
-            会话能力而不是本机展示偏好，所以放在 CLI 页而不是通用页。
-            MCP 注册与工具规则都是进程启动参数，只对新建会话生效。
-            定时报告随它一起启用，不再单独设开关。 */}
-        <SettingRow
-          title={t("时间线", "Timeline")}
-          desc={t(
-            "开启后模型可用 timeline_* 工具维护持久任务树，输入框上方与右侧栏显示进度；会取代 Todo / Tasks 工具，并按 15 分钟 / 1 小时 / 4 小时在后台生成进展报告（会额外消耗 token）。",
-            "Lets the agent maintain a persistent task tree with timeline_* tools and shows progress above the composer and in the sidebar; replaces Todo / Tasks tools and generates progress reports in the background at 15 min / 1 hour / 4 hours (uses extra tokens).",
-          )}
-        >
-          <Select
-            variant="pill"
-            ariaLabel={t("时间线", "Timeline")}
-            value={settings?.timeline_enabled ? "on" : "off"}
-            options={[
-              { value: "off", label: t("关闭", "Off") },
-              { value: "on", label: t("开启", "On") },
-            ]}
-            menuWidth={140}
-            onChange={(next) => void save({ timeline_enabled: next === "on" })}
-          />
-        </SettingRow>
-
-        {/* 持久终端：实验性能力。开启后注册 ccweb-terminal MCP 服务，模型可用
-            terminal_* 工具在右侧栏的可见终端里跑长命令 / 交互式程序。沙箱内免审批，
-            沙箱外走逐次审批；与时间线一样属于新会话能力，只对新建会话生效。 */}
-        <SettingRow
-          title={t("持久终端", "Persistent terminal")}
-          desc={t(
-            "开启后模型可用 terminal_* 工具在右侧栏的可见终端里运行长命令或交互式程序，你可以旁观、接管输入或交还给 Agent；沙箱内免审批，沙箱外逐次审批。仅对新建会话生效。",
-            "Lets the agent use terminal_* tools in visible sidebar terminals for long-running or interactive work; you can watch, take over, or hand back. Pre-approved only inside the sandbox, otherwise approved per call. Applies to new sessions.",
-          )}
-        >
-          <Select
-            variant="pill"
-            ariaLabel={t("持久终端", "Persistent terminal")}
-            value={settings?.terminal_enabled ? "on" : "off"}
-            options={[
-              { value: "off", label: t("关闭", "Off") },
-              { value: "on", label: t("开启", "On") },
-            ]}
-            menuWidth={140}
-            onChange={(next) => void save({ terminal_enabled: next === "on" })}
           />
         </SettingRow>
 

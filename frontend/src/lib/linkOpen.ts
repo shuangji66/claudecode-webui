@@ -17,7 +17,7 @@ export type LinkOpenTarget = "tab" | "browser";
 /**
  * 两档的顺序就是下拉菜单里的顺序（默认档在前）。
  *
- * 用切片而不是枚举：`GeneralSettings` 要按它渲染下拉项，多一档时只改这里。
+ * 用切片而不是枚举：`RightSidebarSettings` 要按它渲染下拉项，多一档时只改这里。
  */
 export const LINK_TARGETS = ["tab", "browser"] as const satisfies readonly LinkOpenTarget[];
 
