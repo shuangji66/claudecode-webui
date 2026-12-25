@@ -86,7 +86,8 @@
     PR 的写操作只放行「标记 ready / 转回草稿」「关闭 / 重开」「确认合并（不带 push）」「开启 / 取消
     自动合并」「更新分支」（均不带 push；除标记 ready / 转回草稿外全部前端二次确认）；合并、开启自动合并与更新分支必须带用户
     确认的 `head_sha` 并由服务端复核（合并前服务端再拉快照比对 + `--match-head-commit` / `--sha` /
-    `expected_head_sha`）；
+    `expected_head_sha`）；评审/评论外发只放行「提交评审与评论」（`/api/forge/pr/review`，全部带用户确认的
+    `head_sha`、写入前拉实时快照复核、**绝不自动重试**、超时按结果未知提示用户先核对网页）；
     托管工作树统一建在 `<主仓>/.claude/worktrees/<branch>`，写主仓 `info/exclude` 排除；
     移除必须拒绝主目录与非托管目录，非强制模式由 git 拒绝脏工作树，且仍有存活会话在该目录
     运行时不移除。`github_enabled` / `gitlab_enabled` 在对应托管 CLI 未安装时禁止开启

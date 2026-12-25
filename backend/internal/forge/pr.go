@@ -3,6 +3,7 @@ package forge
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"errors"
 	"fmt"
 	"strings"
@@ -589,48 +590,124 @@ func (s *Service) Merge(ctx context.Context, ref PRRef, method, headSHA string, 
 	}
 }
 
-// ReviewComments 读取变更请求的非系统评论摘要（供「引用到对话」挑选）。
+// ReviewComments 读取变更请求的评论与评审条目（合并普通评论、行内评论与评审结论，按时间正序）。
 func (s *Service) ReviewComments(ctx context.Context, ref PRRef) ([]PRComment, error) {
-	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	switch ref.Forge {
 	case "github":
-		out, se, err := s.runPR(cctx, ref, "api",
-			fmt.Sprintf("repos/%s/%s/issues/%d/comments?per_page=50", ref.Owner, ref.Repo, ref.Number))
-		if err != nil {
-			return nil, errors.New(cliErrMsg(err, se))
-		}
-		var items []struct {
-			Body    string `json:"body"`
-			HTMLURL string `json:"html_url"`
-			User    *struct {
-				Login string `json:"login"`
-			} `json:"user"`
-		}
-		if err := json.Unmarshal([]byte(out), &items); err != nil {
-			return nil, err
-		}
-		var outList []PRComment
-		for _, it := range items {
-			author := ""
-			if it.User != nil {
-				author = it.User.Login
+		var all []PRComment
+		// 1. 普通会话评论
+		if out, se, err := s.runPR(cctx, ref, "api",
+			fmt.Sprintf("repos/%s/%s/issues/%d/comments?per_page=50", ref.Owner, ref.Repo, ref.Number)); err == nil {
+			var items []struct {
+				Body      string `json:"body"`
+				HTMLURL   string `json:"html_url"`
+				CreatedAt string `json:"created_at"`
+				User      *struct {
+					Login string `json:"login"`
+				} `json:"user"`
 			}
-			outList = append(outList, PRComment{Author: author, Body: it.Body, URL: it.HTMLURL})
+			if json.Unmarshal([]byte(out), &items) == nil {
+				for _, it := range items {
+					author := ""
+					if it.User != nil {
+						author = it.User.Login
+					}
+					all = append(all, PRComment{Author: author, Body: it.Body, URL: it.HTMLURL, Kind: "issue", CreatedAt: it.CreatedAt})
+				}
+			} else {
+				_ = se
+			}
 		}
-		return outList, nil
+		// 2. 行内评审评论（附文件与行号）
+		if out, _, err := s.runPR(cctx, ref, "api",
+			fmt.Sprintf("repos/%s/%s/pulls/%d/comments?per_page=100", ref.Owner, ref.Repo, ref.Number)); err == nil {
+			var items []struct {
+				Body      string `json:"body"`
+				HTMLURL   string `json:"html_url"`
+				Path      string `json:"path"`
+				Line      int    `json:"line"`
+				OrigLine  int    `json:"original_line"`
+				CreatedAt string `json:"created_at"`
+				User      *struct {
+					Login string `json:"login"`
+				} `json:"user"`
+			}
+			if json.Unmarshal([]byte(out), &items) == nil {
+				for _, it := range items {
+					author := ""
+					if it.User != nil {
+						author = it.User.Login
+					}
+					line := it.Line
+					if line == 0 {
+						line = it.OrigLine
+					}
+					all = append(all, PRComment{
+						Author: author, Body: it.Body, URL: it.HTMLURL, Kind: "inline",
+						Path: it.Path, Line: line, CreatedAt: it.CreatedAt,
+					})
+				}
+			}
+		}
+		// 3. 评审结论（带正文的 review 或 APPROVED / CHANGES_REQUESTED 决策）
+		if out, _, err := s.runPR(cctx, ref, "api",
+			fmt.Sprintf("repos/%s/%s/pulls/%d/reviews?per_page=50", ref.Owner, ref.Repo, ref.Number)); err == nil {
+			var items []struct {
+				Body      string `json:"body"`
+				State     string `json:"state"`
+				HTMLURL   string `json:"html_url"`
+				CreatedAt string `json:"submitted_at"`
+				User      *struct {
+					Login string `json:"login"`
+				} `json:"user"`
+			}
+			if json.Unmarshal([]byte(out), &items) == nil {
+				for _, it := range items {
+					st := strings.ToUpper(it.State)
+					if st == "PENDING" || st == "DISMISSED" {
+						continue
+					}
+					body := strings.TrimSpace(it.Body)
+					if body == "" && st != "APPROVED" && st != "CHANGES_REQUESTED" {
+						continue
+					}
+					author := ""
+					if it.User != nil {
+						author = it.User.Login
+					}
+					if body == "" {
+						if st == "APPROVED" {
+							body = "Approved these changes"
+						} else {
+							body = "Requested changes"
+						}
+					}
+					all = append(all, PRComment{
+						Author: author, Body: body, URL: it.HTMLURL, Kind: "review",
+						ReviewState: st, CreatedAt: it.CreatedAt,
+					})
+				}
+			}
+		}
+		sort.SliceStable(all, func(i, j int) bool { return all[i].CreatedAt < all[j].CreatedAt })
+		if all == nil {
+			all = []PRComment{}
+		}
+		return all, nil
 	case "gitlab":
 		out, se, err := s.runPR(cctx, ref, "api",
 			"--method", "GET",
-			fmt.Sprintf("projects/%s%%2F%s/merge_requests/%d/notes?per_page=50&sort=desc",
-				urlQueryEscape(ref.Owner), urlQueryEscape(ref.Repo), ref.Number))
+			fmt.Sprintf("projects/%s/merge_requests/%d/notes?per_page=50&sort=asc", urlQueryEscape(ref.repoSlug()), ref.Number))
 		if err != nil {
 			return nil, errors.New(cliErrMsg(err, se))
 		}
 		var items []struct {
-			Body   string `json:"body"`
-			System bool   `json:"system"`
-			Author *struct {
+			Body      string `json:"body"`
+			System    bool   `json:"system"`
+			CreatedAt string `json:"created_at"`
+			Author    *struct {
 				Username string `json:"username"`
 			} `json:"author"`
 		}
@@ -646,7 +723,7 @@ func (s *Service) ReviewComments(ctx context.Context, ref PRRef) ([]PRComment, e
 			if it.Author != nil {
 				author = it.Author.Username
 			}
-			outList = append(outList, PRComment{Author: author, Body: it.Body})
+			outList = append(outList, PRComment{Author: author, Body: it.Body, Kind: "issue", CreatedAt: it.CreatedAt})
 		}
 		return outList, nil
 	}

@@ -452,6 +452,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/forge/pr/update-branch", s.authed(s.handleForgeUpdateBranch))
 	s.mux.HandleFunc("GET /api/forge/pr/commits", s.authed(s.handleForgeCommits))
 	s.mux.HandleFunc("GET /api/forge/pr/commit-diff", s.authed(s.handleForgeCommitDiff))
+	s.mux.HandleFunc("POST /api/forge/pr/review", s.authed(s.handleForgeSubmitReview))
+	s.mux.HandleFunc("POST /api/forge/briefs", s.authed(s.handleForgeBriefs))
+	s.mux.HandleFunc("GET /api/forge/session-bindings", s.authed(s.handleForgeSessionBindings))
 	s.mux.HandleFunc("GET /api/history", s.authed(s.handleListHistory))
 	s.mux.HandleFunc("GET /api/history/transcript", s.authed(s.handleHistoryTranscript))
 	// 转录里被外置的图片字节（内容寻址，可长期缓存）。见 history/images.go。

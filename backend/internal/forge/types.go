@@ -132,9 +132,14 @@ type PRSnapshot struct {
 
 // PRComment 是 PR 时间线上的评论或评审正文摘要（用于「引用到对话」）。
 type PRComment struct {
-	Author string `json:"author"`
-	Body   string `json:"body"`
-	URL    string `json:"url,omitempty"`
+	Author      string `json:"author"`
+	Body        string `json:"body"`
+	URL         string `json:"url,omitempty"`
+	Kind        string `json:"kind,omitempty"`         // issue（普通评论）/ inline（行内评论）/ review（评审结论）
+	ReviewState string `json:"review_state,omitempty"` // APPROVED / CHANGES_REQUESTED / COMMENTED
+	Path        string `json:"path,omitempty"`         // 行内评论所在文件
+	Line        int    `json:"line,omitempty"`         // 行内评论行号
+	CreatedAt   string `json:"created_at,omitempty"`   // 用于按时间排序合并三类条目
 }
 
 // ParseRepoRemote 把 `git remote get-url` 输出解析为 RepoRemote。

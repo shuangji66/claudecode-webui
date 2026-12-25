@@ -230,6 +230,54 @@ export interface PRCommentItem {
   author: string;
   body: string;
   url?: string;
+  kind?: "issue" | "inline" | "review" | string;
+  review_state?: string;
+  path?: string;
+  line?: number;
+  created_at?: string;
+}
+
+export interface InlineCommentDraft {
+  path: string;
+  side?: "RIGHT" | "LEFT";
+  line: number;
+  start_line?: number;
+  body: string;
+}
+
+export function forgePRSubmitReview(
+  pr: PRRef,
+  opts: { headSha: string; event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; body?: string; comments?: InlineCommentDraft[] },
+): Promise<{ ok: boolean; url?: string }> {
+  return apiFetch("/api/forge/pr/review", {
+    method: "POST",
+    body: JSON.stringify({
+      url: pr.url,
+      head_sha: opts.headSha,
+      event: opts.event,
+      body: opts.body ?? "",
+      comments: opts.comments ?? [],
+    }),
+  });
+}
+
+export interface PRSummaryBrief {
+  url: string;
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  checks_state: string;
+  review_decision?: string;
+  error?: string;
+}
+
+export function fetchForgeBriefs(urls: string[]): Promise<{ briefs: PRSummaryBrief[] }> {
+  return apiFetch("/api/forge/briefs", { method: "POST", body: JSON.stringify({ urls }) });
+}
+
+export function fetchSessionPRBindings(): Promise<{ sessions: Record<string, string[]> }> {
+  return apiFetch("/api/forge/session-bindings");
 }
 
 export function fetchForgeAuth(refresh = false): Promise<ForgeAuthOverview> {

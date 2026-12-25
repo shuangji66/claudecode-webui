@@ -888,3 +888,30 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// ExecDirEnvStdin 与 ExecDirEnv 相同，额外把 input 写到子进程标准输入
+// （用于 gh api --input - 传 JSON 请求体，避免长正文/特殊字符进入 argv）。
+func (m *Manager) ExecDirEnvStdin(ctx context.Context, dir string, extraEnv []string, input string, args ...string) (string, string, error) {
+	bin := m.InstalledPath()
+	if bin == "" {
+		return "", "", ErrNotReady
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	} else {
+		cmd.Dir = filepath.Dir(m.ConfigHome())
+	}
+	cmd.Env = append(m.Env(), extraEnv...)
+	cmd.Stdin = strings.NewReader(input)
+	var stdout, stderr limitedBuf
+	stdout.max = 16 << 20
+	stderr.max = 64 << 10
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if stdout.truncated {
+		return "", "", errors.New("clitool: 输出超过 16MB，已中止")
+	}
+	return stdout.String(), strings.TrimSpace(stderr.String()), err
+}

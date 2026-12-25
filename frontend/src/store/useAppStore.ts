@@ -119,6 +119,7 @@ import { dropKey, moveKey, purgeSessionBuckets, type SessionBuckets } from "../l
 import { adoptDraftRightTabsScope, dropRightTabsScope, rekeyRightTabsScope } from "../lib/rightTabs";
 import { dropTimelineEntry, rekeyTimelineEntry, useTimelineStore } from "./useTimelineStore";
 import { invalidatePullsListForSession } from "../lib/forgePulls";
+import { scheduleRefreshPRBadges } from "../lib/prBadges";
 import {
   __resetLiveState,
   forgetLocalWork,
@@ -5679,6 +5680,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       case "forge.bindings.changed": {
         const conv = sid || ev.sid || "";
         if (conv) invalidatePullsListForSession(conv);
+        scheduleRefreshPRBadges();
         return;
       }
       case "terminal.open": {

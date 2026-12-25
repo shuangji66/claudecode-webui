@@ -14,7 +14,9 @@ import {
   forgePRMerge,
   forgePRReady,
   forgePRState,
+  forgePRSubmitReview,
   forgePRUpdateBranch,
+  type InlineCommentDraft,
   type PRCommentItem,
   type PRCommitItem,
   type PRRef,
@@ -60,6 +62,21 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
   const [selectedSha, setSelectedSha] = useState("");
   const [commitDiff, setCommitDiff] = useState("");
   const [commitDiffLoading, setCommitDiffLoading] = useState(false);
+
+  // III 期：行内评审草稿（先攒一批，再一次提交为一次 Review）与普通评论输入
+  const [drafts, setDrafts] = useState<InlineCommentDraft[]>([]);
+  const [editingLine, setEditingLine] = useState<{
+    path: string;
+    side: "RIGHT" | "LEFT";
+    line: number;
+    startLine?: number;
+    text: string;
+  } | null>(null);
+  const [lineDraftText, setLineDraftText] = useState("");
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewEvent, setReviewEvent] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("COMMENT");
+  const [reviewBody, setReviewBody] = useState("");
+  const [commentInput, setCommentInput] = useState("");
 
   const showToast = (msg: string) => useAppStore.getState().showToast(msg);
 
@@ -199,8 +216,90 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
     );
   };
 
+  const submitInlineDraftToQueue = () => {
+    if (!editingLine || !lineDraftText.trim()) return;
+    const item: InlineCommentDraft = {
+      path: editingLine.path,
+      side: editingLine.side,
+      line: editingLine.line,
+      body: lineDraftText.trim(),
+    };
+    if (editingLine.startLine && editingLine.startLine < editingLine.line) {
+      item.start_line = editingLine.startLine;
+    }
+    setDrafts((prev) => [...prev, item]);
+    setEditingLine(null);
+    setLineDraftText("");
+    setReviewOpen(true);
+  };
+
+  const doSubmitReview = async (opts: {
+    event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+    body: string;
+    comments?: InlineCommentDraft[];
+  }) => {
+    const noun = prRef.forge === "gitlab" ? "MR" : "PR";
+    const countText = opts.comments?.length ? `包含 ${opts.comments.length} 条行内评论，` : "";
+    const labelMap = { COMMENT: "评论（COMMENT）", APPROVE: "批准（APPROVE）", REQUEST_CHANGES: "要求修改（REQUEST_CHANGES）" };
+    const ok = await askConfirm({
+      title: t(`向 ${noun} 提交评审？`, `Submit review on ${noun}?`),
+      message: t(
+        `结论：${labelMap[opts.event]}\n${countText}基于确认的提交 ${detail?.head_sha.slice(0, 8)}。\n\n这会立即在代码托管平台上对外可见；若远端已有新提交会被服务端拒绝，提交失败不会自动重试。`,
+        `Verdict: ${opts.event}. Publishes to the remote hosting platform.`,
+      ),
+      danger: opts.event === "REQUEST_CHANGES",
+      confirmText: t("确认提交", "Submit"),
+    });
+    if (!ok) return;
+    setActionBusy(true);
+    setError("");
+    try {
+      await forgePRSubmitReview(prRef, {
+        headSha: detail?.head_sha ?? "",
+        event: opts.event,
+        body: opts.body,
+        comments: opts.comments,
+      });
+      showToast(t("评审/评论已提交", "Review submitted"));
+      setDrafts([]);
+      setReviewOpen(false);
+      setReviewBody("");
+      setCommentInput("");
+      await loadTabData("comments", true);
+      await reload(true);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCommentLine = useCallback(
+    (info: { path: string; side: "RIGHT" | "LEFT"; line: number; endLine: number; text: string }) => {
+      setEditingLine({
+        path: info.path,
+        side: info.side,
+        line: info.line,
+        startLine: info.endLine < info.line ? info.endLine : undefined,
+        text: info.text,
+      });
+      setLineDraftText("");
+    },
+    [],
+  );
+
+  const handleQuoteCode = useCallback(
+    (text: string) => {
+      requestQuote(text);
+      onQuoted?.();
+      showToast(t("已引用到输入框", "Quoted to composer"));
+    },
+    [requestQuote, onQuoted, t],
+  );
+
   const quoteComment = (c: PRCommentItem) => {
-    const header = `${prRef.forge === "gitlab" ? "MR" : "PR"} #${prRef.number}（${prRef.owner}/${prRef.repo}）`;
+    const loc = c.kind === "inline" && c.path ? `（文件 ${c.path}${c.line ? `:${c.line}` : ""}）` : "";
+    const header = `${prRef.forge === "gitlab" ? "MR" : "PR"} #${prRef.number}（${prRef.owner}/${prRef.repo}）${loc}`;
     const quote = [`> 来自变更请求评论 ${header}${c.url ? ` ${c.url}` : ""} · @${c.author}`, ...c.body.split("\n").map((l) => `> ${l}`)].join("\n");
     requestQuote(quote);
     onQuoted?.();
@@ -555,14 +654,106 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
       )}
 
       {detailTab === "diff" && (
-        <div className="dsh-scroll min-h-0 flex-1 overflow-auto">
-          {diffLoading && !diffText && <p className="p-4 text-[11.5px] text-faint">{t("读取代码差异…", "Loading diff…")}</p>}
-          {!diffLoading && !diffText && <p className="p-4 text-center text-[12px] text-muted">{t("没有差异", "No diff")}</p>}
-          {diffText && (
-            <>
-              {diffLoading && <p className="px-3 py-1 text-[10.5px] text-faint">{t("正在更新差异…", "Refreshing diff…")}</p>}
-              <PRDiffView diff={diffText} wrap={wrap} />
-            </>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="dsh-scroll min-h-0 flex-1 overflow-auto">
+            {diffLoading && !diffText && <p className="p-4 text-[11.5px] text-faint">{t("读取代码差异…", "Loading diff…")}</p>}
+            {!diffLoading && !diffText && <p className="p-4 text-center text-[12px] text-muted">{t("没有差异", "No diff")}</p>}
+            {diffText && (
+              <>
+                {diffLoading && <p className="px-3 py-1 text-[10.5px] text-faint">{t("正在更新差异…", "Refreshing diff…")}</p>}
+                <PRDiffView diff={diffText} wrap={wrap} onCommentLine={handleCommentLine} onQuoteSelection={handleQuoteCode} />
+              </>
+            )}
+          </div>
+          {(editingLine || drafts.length > 0 || reviewOpen) && (
+            <div className="max-h-[52%] shrink-0 overflow-y-auto border-t border-line-strong bg-panel p-2.5 shadow-lg">
+              {editingLine && (
+                <div className="mb-2 rounded-md border border-brand/40 bg-canvas p-2">
+                  <p className="font-mono text-[10.5px] text-muted">
+                    {editingLine.path}:{editingLine.startLine ? `${editingLine.startLine}-` : ""}{editingLine.line} ({editingLine.side})
+                  </p>
+                  <pre className="my-1 max-h-16 overflow-auto rounded bg-panel-strong px-1.5 py-1 font-mono text-[10.5px] text-ink-2">
+                    {editingLine.text}
+                  </pre>
+                  <textarea
+                    value={lineDraftText}
+                    onChange={(e) => setLineDraftText(e.target.value)}
+                    placeholder={t("写这条行内评论…", "Write inline comment…")}
+                    rows={2}
+                    className="w-full rounded border border-line bg-canvas px-2 py-1 text-[11.5px] text-ink outline-none focus:border-brand"
+                  />
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <Button size="sm" variant="primary" onClick={submitInlineDraftToQueue} disabled={!lineDraftText.trim()}>
+                      {t("加入草稿", "Add to review")}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditingLine(null)}>
+                      {t("取消", "Cancel")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {drafts.length > 0 && (
+                <div className="space-y-1">
+                  {drafts.map((d, i) => (
+                    <div key={i} className="flex items-start gap-2 rounded bg-canvas px-2 py-1 text-[11px]">
+                      <span className="shrink-0 font-mono text-faint">{d.path}:{d.line}</span>
+                      <span className="min-w-0 flex-1 truncate text-ink-2" title={d.body}>{d.body}</span>
+                      <button
+                        type="button"
+                        onClick={() => setDrafts((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="shrink-0 text-muted hover:text-danger"
+                        aria-label={t(`删除草稿 ${i + 1}`, `Remove draft ${i + 1}`)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  <div className="pt-1">
+                    <Button size="sm" variant="secondary" onClick={() => setReviewOpen((v) => !v)}>
+                      {reviewOpen ? t("收起评审表单", "Hide review form") : t(`提交评审（含 ${drafts.length} 条行内评论）`, `Submit review (${drafts.length})`)}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {reviewOpen && (
+                <div className="mt-2 space-y-2 border-t border-line pt-2">
+                  <div className="flex items-center gap-2 text-[11.5px]">
+                    <span className="text-muted">{t("评审结论", "Verdict")}</span>
+                    <Select
+                      variant="pill"
+                      ariaLabel={t("评审结论", "Review verdict")}
+                      value={reviewEvent}
+                      options={[
+                        { value: "COMMENT", label: t("评论（仅留言）", "Comment") },
+                        ...(isGithub
+                          ? [
+                              { value: "APPROVE", label: t("批准（Approve）", "Approve") },
+                              { value: "REQUEST_CHANGES", label: t("要求修改（Request changes）", "Request changes") },
+                            ]
+                          : [{ value: "APPROVE", label: t("批准（Approve）", "Approve") }]),
+                      ]}
+                      onChange={(v) => setReviewEvent(v as "COMMENT" | "APPROVE" | "REQUEST_CHANGES")}
+                      menuWidth={190}
+                    />
+                  </div>
+                  <textarea
+                    value={reviewBody}
+                    onChange={(e) => setReviewBody(e.target.value)}
+                    placeholder={t("评审总结（可留空，只提交上面的行内评论）…", "Review summary (optional)…")}
+                    rows={2}
+                    className="w-full rounded-md border border-line bg-canvas px-2 py-1 text-[11.5px] text-ink outline-none focus:border-brand"
+                  />
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={actionBusy}
+                    onClick={() => void doSubmitReview({ event: reviewEvent, body: reviewBody, comments: drafts })}
+                  >
+                    {t("提交到代码托管平台", "Submit review")}
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -575,9 +766,27 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
           )}
           {comments.map((c, i) => (
             <div key={i} className="rounded-lg border border-line p-2.5">
-              <div className="mb-1 flex items-center justify-between">
+              <div className="mb-1 flex flex-wrap items-center gap-1.5">
                 <span className="text-[11.5px] font-medium text-ink">@{c.author || "unknown"}</span>
-                <Button size="sm" variant="ghost" onClick={() => quoteComment(c)}>
+                {c.kind === "review" && c.review_state && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] ${
+                      c.review_state === "APPROVED"
+                        ? "bg-emerald-500/10 text-ok"
+                        : c.review_state === "CHANGES_REQUESTED"
+                          ? "bg-rose-500/10 text-danger"
+                          : "bg-panel-strong text-muted"
+                    }`}
+                  >
+                    {c.review_state === "APPROVED" ? t("批准", "Approved") : c.review_state === "CHANGES_REQUESTED" ? t("要求修改", "Changes requested") : c.review_state}
+                  </span>
+                )}
+                {c.kind === "inline" && c.path && (
+                  <span className="rounded bg-panel-strong px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                    {c.path}{c.line ? `:${c.line}` : ""}
+                  </span>
+                )}
+                <Button size="sm" variant="ghost" className="ml-auto" onClick={() => quoteComment(c)}>
                   {t("引用", "Quote")}
                 </Button>
               </div>
@@ -586,6 +795,26 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
               </p>
             </div>
           ))}
+          <div className="rounded-lg border border-line p-2.5">
+            <p className="mb-1.5 text-[11px] font-medium text-muted">{t("发表普通评论", "Post a comment")}</p>
+            <textarea
+              value={commentInput}
+              onChange={(e) => setCommentInput(e.target.value)}
+              placeholder={t(`向 ${prRef.forge === "gitlab" ? "MR" : "PR"} 添加普通评论…`, "Write a comment…")}
+              rows={3}
+              className="w-full rounded-md border border-line bg-canvas px-2 py-1 text-[11.5px] text-ink outline-none focus:border-brand"
+            />
+            <div className="mt-1.5">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={actionBusy || !commentInput.trim()}
+                onClick={() => void doSubmitReview({ event: "COMMENT", body: commentInput })}
+              >
+                {t("提交评论…", "Post comment…")}
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 

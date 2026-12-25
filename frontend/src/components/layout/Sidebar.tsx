@@ -47,6 +47,7 @@ import { askConfirm, askPrompt } from "../common/SystemDialogs";
 import { copyText } from "../../lib/clipboard";
 import { Menu, toggleAnchor, type MenuItem } from "../common/Menu";
 import { StateDot } from "../common/StateDot";
+import { setPRBadgeEnabled, usePRBadges, type PRBadge } from "../../lib/prBadges";
 import {
   BrandMark,
   IconArchive,
@@ -177,6 +178,12 @@ interface DragState {
 }
 
 export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSettings, onOpenDeploy, onAddWorkspace, onOpenFeature, activeFeature = null, onOpenChat }: Props) {
+  const githubEnabledForPR = useAppStore((st) => st.settings?.github_enabled === true);
+  const gitlabEnabledForPR = useAppStore((st) => st.settings?.gitlab_enabled === true);
+  useEffect(() => {
+    setPRBadgeEnabled(githubEnabledForPR || gitlabEnabledForPR);
+  }, [githubEnabledForPR, gitlabEnabledForPR]);
+  const prBadges = usePRBadges();
   const t = useT();
   const claude = useAppStore((s) => s.claude);
   const authRequired = useAppStore((s) => Boolean(s.info?.auth_required));
@@ -1015,6 +1022,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
             {titleOf(c)}
           </span>
           {c.pinned && <IconPin size={11} className="shrink-0 text-brand pointer-coarse:h-3 pointer-coarse:w-3" />}
+          {prBadges[c.id] && <PRBadgeChip badge={prBadges[c.id]} />}
           {/* 来源标记（机器人对话 / 自动化任务的对话）：**并排画，不取优先级**——
               一条任务的对话同时绑在群里时两者都成立（见 lib/conversationOrigin）。
               11px、`text-faint`，与置顶同一带：它们是标题的身份注脚，不是状态
@@ -2159,5 +2167,41 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
         }
       />
     </aside>
+  );
+}
+
+function PRBadgeChip({ badge }: { badge: PRBadge }) {
+  const t = useT();
+  const toneClass =
+    badge.tone === "danger"
+      ? "bg-rose-500/15 text-danger"
+      : badge.tone === "warn"
+        ? "bg-amber-500/15 text-warn"
+        : badge.tone === "merged"
+          ? "bg-purple-500/15 text-purple-600 dark:text-purple-400"
+          : badge.tone === "closed"
+            ? "bg-panel-strong text-faint"
+            : badge.tone === "muted"
+              ? "bg-panel-strong text-muted"
+              : "bg-emerald-500/15 text-ok";
+  const stateLabel =
+    badge.state === "MERGED"
+      ? t("已合并", "Merged")
+      : badge.state === "CLOSED"
+        ? t("已关闭", "Closed")
+        : badge.label === "Draft"
+          ? t("草稿", "Draft")
+          : badge.label === "Checks failed / changes requested"
+            ? t("检查失败或要求修改", "Checks failed / changes requested")
+            : badge.label === "Checks running"
+              ? t("检查进行中", "Checks running")
+              : t("开放中", "Open");
+  return (
+    <span
+      title={`PR #${badge.number} ${badge.title} — ${stateLabel}`}
+      className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9.5px] leading-none ${toneClass}`}
+    >
+      {badge.tone === "danger" ? "!" : badge.tone === "warn" ? "…" : "PR"}
+    </span>
   );
 }

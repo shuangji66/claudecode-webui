@@ -33,8 +33,22 @@ function LineCounts({ added, removed }: { added: number; removed: number }) {
   );
 }
 
-function DiffBody({ lines, wrap }: { lines: readonly DiffLine[]; wrap: boolean }) {
+function DiffBody({
+  lines,
+  wrap,
+  path,
+  onCommentLine,
+  onQuoteSelection,
+}: {
+  lines: readonly DiffLine[];
+  wrap: boolean;
+  path: string;
+  onCommentLine?: (info: { path: string; side: "RIGHT" | "LEFT"; line: number; endLine: number; text: string }) => void;
+  onQuoteSelection?: (text: string) => void;
+}) {
   const t = useT();
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const [range, setRange] = useState<{ start: number; end: number } | null>(null);
   const shown = lines.slice(0, MAX_FILE_LINES);
   const codeWrap = wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre";
   if (shown.length === 0) {
@@ -69,8 +83,50 @@ function DiffBody({ lines, wrap }: { lines: readonly DiffLine[]; wrap: boolean }
           }
           const add = line.kind === "add";
           const del = line.kind === "del";
+          const side: "RIGHT" | "LEFT" = del ? "LEFT" : "RIGHT";
+          const lineNo = (del ? line.oldNo : line.newNo) ?? 0;
+          const inRange = Boolean(range && lineNo >= range.start && lineNo <= range.end);
           return (
-            <div key={i} className={`flex ${add ? "bg-emerald-500/[0.09]" : del ? "bg-rose-500/[0.09]" : ""}`}>
+            <div
+              key={i}
+              className={`group/line flex ${inRange ? "bg-brand/[0.12]" : add ? "bg-emerald-500/[0.09]" : del ? "bg-rose-500/[0.09]" : ""}`}
+              onClick={(e) => {
+                if (lineNo <= 0 || (!onCommentLine && !onQuoteSelection)) return;
+                if (e.shiftKey && anchor !== null) {
+                  setRange({ start: Math.min(anchor, lineNo), end: Math.max(anchor, lineNo) });
+                } else {
+                  setAnchor(lineNo);
+                  setRange({ start: lineNo, end: lineNo });
+                }
+              }}
+            >
+              {onCommentLine && lineNo > 0 && (
+                <button
+                  type="button"
+                  aria-label={`Comment on ${path}:${lineNo} ${line.text.slice(0, 24)}`}
+                  title={t("在此行写行内评论（Shift+点击可选多行）", "Add an inline review comment here")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const sel = range && range.end > range.start ? range : { start: lineNo, end: lineNo };
+                    const text = shown
+                      .filter((l) => l.kind !== "hunk" && l.kind !== "meta")
+                      .map((l) => ({ l, no: l.kind === "del" ? l.oldNo ?? 0 : l.newNo ?? 0 }))
+                      .filter(({ no }) => no >= sel.start && no <= sel.end)
+                      .map(({ l }) => l.text)
+                      .join("\n");
+                    onCommentLine({
+                      path,
+                      side,
+                      line: sel.end,
+                      endLine: sel.start,
+                      text: text || line.text,
+                    });
+                  }}
+                  className="w-5 shrink-0 select-none self-stretch text-center font-sans text-[12px] leading-none text-brand opacity-0 transition group-hover/line:opacity-100 hover:bg-brand/15 focus-visible:opacity-100"
+                >
+                  +
+                </button>
+              )}
               <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[9.5px] text-faint">
                 {line.oldNo ?? ""}
               </span>
@@ -85,6 +141,30 @@ function DiffBody({ lines, wrap }: { lines: readonly DiffLine[]; wrap: boolean }
               <span className={`${codeWrap} pr-3 text-ink-2 ${wrap ? "min-w-0 flex-1" : ""}`}>
                 {line.text || " "}
               </span>
+              {onQuoteSelection && lineNo > 0 && (
+                <button
+                  type="button"
+                  title={t("引用选中的代码行到对话", "Quote selected lines to chat")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const sel = range && range.end > range.start ? range : { start: lineNo, end: lineNo };
+                    const text = shown
+                      .filter((l) => l.kind !== "hunk" && l.kind !== "meta")
+                      .map((l) => ({ l, no: l.kind === "del" ? l.oldNo ?? 0 : l.newNo ?? 0 }))
+                      .filter(({ no }) => no >= sel.start && no <= sel.end)
+                      .map(({ l }) => l.text)
+                      .join("\n");
+                    onQuoteSelection(
+                      `代码引用（${path}:${sel.start}-${sel.end}）：\n\`\`\`\n${text || line.text}\n\`\`\``,
+                    );
+                    setRange(null);
+                    setAnchor(null);
+                  }}
+                  className={`shrink-0 px-1.5 font-sans text-[10px] text-brand hover:underline ${inRange ? "" : "opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"}`}
+                >
+                  {t("引用", "Quote")}
+                </button>
+              )}
             </div>
           );
         })}
@@ -98,7 +178,17 @@ function DiffBody({ lines, wrap }: { lines: readonly DiffLine[]; wrap: boolean }
   );
 }
 
-export function PRDiffView({ diff, wrap }: { diff: string; wrap: boolean }) {
+export function PRDiffView({
+  diff,
+  wrap,
+  onCommentLine,
+  onQuoteSelection,
+}: {
+  diff: string;
+  wrap: boolean;
+  onCommentLine?: (info: { path: string; side: "RIGHT" | "LEFT"; line: number; endLine: number; text: string }) => void;
+  onQuoteSelection?: (text: string) => void;
+}) {
   const t = useT();
   const files = useMemo(() => parseDiffFiles(diff), [diff]);
   const [expanded, setExpanded] = useState<Set<number>>(() => defaultExpanded(files));
@@ -183,7 +273,15 @@ export function PRDiffView({ diff, wrap }: { diff: string; wrap: boolean }) {
                 )}
                 <LineCounts added={f.added} removed={f.removed} />
               </button>
-              {open && <DiffBody lines={f.lines} wrap={wrap} />}
+              {open && (
+                <DiffBody
+                  lines={f.lines}
+                  wrap={wrap}
+                  path={f.path}
+                  onCommentLine={onCommentLine}
+                  onQuoteSelection={onQuoteSelection}
+                />
+              )}
             </section>
           );
         })}

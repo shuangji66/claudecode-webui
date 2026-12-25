@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -826,4 +827,120 @@ func (s *Server) handleForgeCommitDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"diff": diff})
+}
+
+/* ---------------------------------------------------------------- III 期：行内评论 / 评审提交 / 徽标摘要 */
+
+type reviewSubmitReq struct {
+	URL      string                       `json:"url"`
+	HeadSHA  string                       `json:"head_sha"`
+	Event    string                       `json:"event"`
+	Body     string                       `json:"body"`
+	Comments []forge.InlineCommentDraft   `json:"comments"`
+}
+
+func (s *Server) handleForgeSubmitReview(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.forgeService(w)
+	if !ok {
+		return
+	}
+	var body reviewSubmitReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&body); err != nil {
+		writeErr(w, "参数解析失败", http.StatusBadRequest)
+		return
+	}
+	ref, err := forge.ParsePRURL(body.URL)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge, Host: ref.Host}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
+	resultRef, err := svc.SubmitReview(r.Context(), ref, forge.ReviewSubmitInput{
+		HeadSHA: body.HeadSHA, Event: body.Event, Body: body.Body, Comments: body.Comments,
+	})
+	if err != nil {
+		if errors.Is(err, forge.ErrStaleHead) {
+			writeErr(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "url": resultRef.URL})
+}
+
+func (s *Server) handleForgeBriefs(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.forgeService(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		URLs []string `json:"urls"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&req); err != nil {
+		writeErr(w, "参数解析失败", http.StatusBadRequest)
+		return
+	}
+	if len(req.URLs) > 60 {
+		req.URLs = req.URLs[:60]
+	}
+	refs := make([]forge.PRRef, 0, len(req.URLs))
+	seen := map[string]bool{}
+	for _, u := range req.URLs {
+		ref, err := forge.ParsePRURL(u)
+		if err != nil || seen[ref.URL] {
+			continue
+		}
+		seen[ref.URL] = true
+		if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge, Host: ref.Host}) {
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	briefs := make([]forge.SummaryBrief, len(refs))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 3)
+	for i, ref := range refs {
+		wg.Add(1)
+		go func(i int, ref forge.PRRef) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			snap, err := svc.SnapshotCached(r.Context(), ref, false)
+			b := forge.SummaryBrief{URL: ref.URL, Number: ref.Number}
+			if err != nil {
+				b.Error = err.Error()
+			} else {
+				b.Title = snap.Title
+				b.State = snap.State
+				b.Draft = snap.Draft
+				b.ChecksState = snap.ChecksState
+				b.ReviewDecision = snap.ReviewDecision
+			}
+			briefs[i] = b
+		}(i, ref)
+	}
+	wg.Wait()
+	writeJSON(w, map[string]any{"briefs": briefs})
+}
+
+// handleForgeSessionBindings 返回各会话绑定的 PR/MR URL 清单（只读本地绑定文件，供侧栏行徽标批量取摘要）。
+func (s *Server) handleForgeSessionBindings(w http.ResponseWriter, r *http.Request) {
+	f := s.readForgeBindingsFile()
+	out := map[string][]string{}
+	for sid, sb := range f.Sessions {
+		var urls []string
+		for _, b := range sb.Bindings {
+			if !isForgeDismissed(f, sid, "", b.URL) {
+				urls = append(urls, b.URL)
+			}
+		}
+		if len(urls) > 0 {
+			out[sid] = urls
+		}
+	}
+	writeJSON(w, map[string]any{"sessions": out})
 }

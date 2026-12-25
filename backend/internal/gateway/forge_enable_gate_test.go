@@ -70,7 +70,7 @@ func TestForgeWriteActionsRequireEnabledSwitch(t *testing.T) {
 	srv.d.Forge = forge.NewService(srv.d.GH, srv.d.Glab)
 	for _, path := range []string{
 		"/api/forge/pr/ready", "/api/forge/pr/merge",
-		"/api/forge/pr/state", "/api/forge/pr/auto-merge", "/api/forge/pr/update-branch",
+		"/api/forge/pr/state", "/api/forge/pr/auto-merge", "/api/forge/pr/update-branch", "/api/forge/pr/review",
 	} {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path,
