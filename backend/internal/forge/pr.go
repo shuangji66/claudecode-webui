@@ -106,6 +106,76 @@ func (s *Service) FindByBranch(ctx context.Context, repo RepoRemote, branch stri
 	}
 }
 
+// ListOpenByRepo 查询指定远端仓库当前所有开放（含草稿）的 PR / MR（按最近更新，最多 limit 个，默认 10）。
+// 用于右侧栏 PR/MR 面板的仓库级自动发现：别人 fork 提来的 PR 源分支不在本地，按本地分支名查永远查不到。
+func (s *Service) ListOpenByRepo(ctx context.Context, repo RepoRemote, limit int) ([]PRRef, error) {
+	if limit <= 0 || limit > 30 {
+		limit = 10
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	switch repo.Forge {
+	case "github":
+		m := s.GH
+		if m == nil || m.InstalledPath() == "" {
+			return nil, fmt.Errorf("%w：GitHub CLI（gh）", ErrNotInstalled)
+		}
+		out, stderr, err := m.ExecDirEnv(ctx, "", s.EnvForHost(m, repo.Host),
+			"pr", "list", "--repo", repo.Owner+"/"+repo.Name, "--state", "open",
+			"--limit", fmt.Sprint(limit), "--json", "number,url")
+		if err != nil {
+			return nil, errors.New(cliErrMsg(err, stderr))
+		}
+		var items []struct {
+			Number int    `json:"number"`
+			URL    string `json:"url"`
+		}
+		if err := json.Unmarshal([]byte(out), &items); err != nil {
+			return nil, err
+		}
+		refs := make([]PRRef, 0, len(items))
+		for _, it := range items {
+			refs = append(refs, PRRef{
+				Forge: "github", Host: repo.Host, Owner: repo.Owner, Repo: repo.Name,
+				Number: it.Number, URL: it.URL,
+			})
+		}
+		return refs, nil
+	case "gitlab":
+		m := s.Glab
+		if m == nil || m.InstalledPath() == "" {
+			return nil, fmt.Errorf("%w：GitLab CLI（glab）", ErrNotInstalled)
+		}
+		out, stderr, err := m.ExecDirEnv(ctx, "", s.EnvForHost(m, repo.Host),
+			"mr", "list", "--repo", repo.Owner+"/"+repo.Name,
+			"--per-page", fmt.Sprint(limit), "--output", "json")
+		if err != nil {
+			return nil, errors.New(cliErrMsg(err, stderr))
+		}
+		var items []struct {
+			IID    int    `json:"iid"`
+			WebURL string `json:"web_url"`
+		}
+		if err := json.Unmarshal([]byte(out), &items); err != nil {
+			return nil, err
+		}
+		refs := make([]PRRef, 0, len(items))
+		for _, it := range items {
+			u := it.WebURL
+			if u == "" {
+				u = fmt.Sprintf("https://%s/%s/%s/-/merge_requests/%d", repo.Host, repo.Owner, repo.Name, it.IID)
+			}
+			refs = append(refs, PRRef{
+				Forge: "gitlab", Host: repo.Host, Owner: repo.Owner, Repo: repo.Name,
+				Number: it.IID, URL: u,
+			})
+		}
+		return refs, nil
+	default:
+		return nil, nil
+	}
+}
+
 // Snapshot 读取一个 PR / MR 的详细状态快照。
 func (s *Service) Snapshot(ctx context.Context, ref PRRef) (*PRSnapshot, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
