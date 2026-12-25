@@ -186,4 +186,16 @@ describe("WorktreesTab 远程分支删除与清理", () => {
       expect(forge.deleteGitRemoteBranch).toHaveBeenCalledWith("/repo", { pruneAll: true, remote: "origin" }),
     );
   });
+
+  it("取消确认时不删除远程分支、不清理失效引用", async () => {
+    vi.mocked(askConfirm).mockResolvedValue(false);
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
+    const row = (await screen.findByText("origin/topic-a")).closest("div.rounded-md")!;
+    const btn = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!;
+    fireEvent.click(btn);
+    fireEvent.click(screen.getByRole("button", { name: "清理失效" }));
+    await waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(2));
+    expect(forge.deleteGitRemoteBranch).not.toHaveBeenCalled();
+  });
 });

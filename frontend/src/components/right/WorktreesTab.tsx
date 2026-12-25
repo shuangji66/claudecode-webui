@@ -136,14 +136,8 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
     const ok = await askConfirm({
       title: t("移除工作树？", "Remove worktree?"),
       message: forceFirst
-        ? t(
-            `目录 ${path} 存在未提交改动。强制移除将丢弃这些未提交改动（分支保留）。`,
-            `${path} has uncommitted changes. Forcing removal discards them (branch is kept).`,
-          )
-        : t(
-            `将移除工作树目录 ${path}。仅当工作树干净（无未提交改动）时成功；分支保留，可稍后在下方「本地分支」删除。`,
-            `Removes worktree directory ${path}. Succeeds only when clean; branch is kept and can be deleted below.`,
-          ),
+        ? t(`将强制移除「${path}」并丢弃其中未提交改动（分支保留）。`, `Force remove "${path}" and discard its uncommitted changes (branch kept).`)
+        : t(`将移除目录「${path}」（分支保留）。`, `Remove directory "${path}" (branch kept).`),
       danger: true,
       confirmText: t("移除", "Remove"),
     });
@@ -169,13 +163,20 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
     setBusy(false);
   };
 
+  const pruneWorktrees = async () => {
+    const ok = await askConfirm({
+      title: t("清理失效工作树登记？", "Prune stale worktree entries?"),
+      message: t("移除目录已被手动删除的工作树登记信息，不影响现存目录与分支。", "Clean up registrations for missing worktree directories. Existing folders and branches are untouched."),
+      confirmText: t("清理", "Prune"),
+    });
+    if (!ok) return;
+    await runAction(() => pruneGitWorktrees(cwd).then(() => undefined), t("已清理失效登记", "Pruned stale entries"));
+  };
+
   const checkoutLocal = async (b: LocalBranchEntry) => {
     const ok = await askConfirm({
-      title: t("切换主工作区分支", "Switch main worktree branch"),
-      message: t(
-        `在主工作区检出「${b.name}」？未提交的改动会尝试跟随切换；若与目标分支冲突 Git 会拒绝。`,
-        `Check out "${b.name}" in the main worktree? Uncommitted changes follow if Git allows it.`,
-      ),
+      title: t("切换分支？", "Switch branch?"),
+      message: t(`将在主工作区切换到「${b.name}」。`, `Switch main worktree to "${b.name}".`),
       confirmText: t("切换", "Switch"),
     });
     if (!ok) return;
@@ -188,10 +189,10 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
   const checkoutRemote = async (r: RemoteBranchEntry) => {
     const shortName = shortRemoteBranch(r.name);
     const ok = await askConfirm({
-      title: t("检出远程分支", "Check out remote branch"),
+      title: t("检出远程分支？", "Check out remote branch?"),
       message: t(
-        `在主工作区检出 ${r.name} 为本地分支「${shortName}」（已存在本地同名分支则直接切换）？`,
-        `Check out ${r.name} as local branch "${shortName}" in the main worktree?`,
+        `在主工作区检出「${r.name}」为本地分支「${shortName}」。`,
+        `Check out "${r.name}" as local branch "${shortName}" in main worktree.`,
       ),
       confirmText: t("检出", "Check out"),
     });
@@ -216,10 +217,10 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
 
   const deleteBranch = async (b: LocalBranchEntry, force: boolean) => {
     const ok = await askConfirm({
-      title: force ? t("强制删除分支？", "Force delete branch?") : t("删除分支？", "Delete branch?"),
+      title: force ? t(`强制删除「${b.name}」？`, `Force delete "${b.name}"?`) : t(`删除分支「${b.name}」？`, `Delete branch "${b.name}"?`),
       message: force
-        ? t(`强制删除「${b.name}」会丢弃尚未合并到其它分支的提交引用，且不可撤销。确定？`, `Force-deleting "${b.name}" drops unmerged commits. Continue?`)
-        : t(`删除本地分支「${b.name}」？Git 仅在其已合并时允许（-d）。`, `Delete local branch "${b.name}"? Git allows this only when merged (-d).`),
+        ? t("将以 -D 删除，未合并的提交引用会丢失且不可撤销。", "Deletes with -D; unmerged commit refs are lost and cannot be recovered.")
+        : t("仅当分支已合并时可删除（-d）。", "Git only allows deleting merged branches (-d)."),
       danger: true,
       confirmText: t("删除", "Delete"),
     });
@@ -231,7 +232,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
 
   const renameBranch = async (b: LocalBranchEntry) => {
     const name = await askPrompt({
-      title: t("重命名分支", "Rename branch"),
+      title: t(`重命名分支「${b.name}」`, `Rename branch "${b.name}"`),
       initial: b.name,
       confirmText: t("重命名", "Rename"),
     });
@@ -245,10 +246,10 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
   const removeRemote = async (r: RemoteBranchEntry) => {
     const shortName = shortRemoteBranch(r.name);
     const ok = await askConfirm({
-      title: t(`删除远程分支 ${r.name}？`, `Delete remote branch ${r.name}?`),
+      title: t(`删除远程分支「${r.name}」？`, `Delete remote branch "${r.name}"?`),
       message: t(
-        `若远端仍有「${shortName}」，将调用托管 gh/glab 删除远端分支（本地同名分支保留）；若远端已经删除（如 PR 合并后），只会清掉本地残留的跟踪引用。`,
-        `If "${shortName}" exists on the remote, delete it via gh/glab (local branch is kept). If it is already gone on the remote, only the local tracking ref is cleaned up.`,
+        `远端存在时删除远端分支（保留本地分支）；远端已删除时仅清理本地跟踪引用。`,
+        `Deletes the remote branch if present (local branch kept), otherwise cleans up the local tracking ref.`,
       ),
       danger: true,
       confirmText: t("删除", "Delete"),
@@ -265,6 +266,13 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
   };
 
   const pruneRemoteRefs = async () => {
+    const ok = await askConfirm({
+      title: t("清理失效远程引用？", "Prune stale remote refs?"),
+      message: t("执行 git fetch --prune，删除远端已不存在的本地跟踪引用（如 origin/topic-a），不影响本地分支。", "Run git fetch --prune to remove local tracking refs whose remote branches are gone. Local branches are kept."),
+      danger: true,
+      confirmText: t("清理", "Prune"),
+    });
+    if (!ok) return;
     await runAction(async () => {
       await deleteGitRemoteBranch(cwd, { pruneAll: true, remote: "origin" });
     }, t("已同步并清理远端已删除分支的本地引用（git fetch --prune）", "Pruned stale remote-tracking refs (git fetch --prune)"));
@@ -332,7 +340,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
           {hasMissingDir && (
             <button
               type="button"
-              onClick={() => void runAction(() => pruneGitWorktrees(cwd).then(() => undefined), t("已清理失效登记", "Pruned stale entries"))}
+              onClick={() => void pruneWorktrees()}
               className="rounded-md px-1.5 py-1 text-[10.5px] text-warn hover:bg-black/5"
               title={t("清理目录已被手动删除的工作树登记", "Prune stale worktree registrations")}
             >

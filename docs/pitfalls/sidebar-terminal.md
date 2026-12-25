@@ -582,6 +582,10 @@
   **严禁裸 `--force`**：非快进推送被远端拒绝时前端才弹二次确认，只重试 `--force-with-lease`
   （`stale info` 会保护远端别人刚推的提交）。同步按钮（`POST /api/git/sync`，DSH 同款）先 `pull --ff-only`
   再 `push`，失败如实报「拉取阶段/推送阶段」。
+  **远程仓库写操作与分支删除/清理全部二次确认**（2026 起，取代原「拉取不确认、仅首次推送确认」）：
+  推送（含已有上游）、同步、拉取点击后都弹 `askConfirm`，确认后才调接口（取消不发请求）；
+  文案保持精简（标题带目标分支/远端，正文一两句说清动作与后果）。分支删除（本地/远程）、
+  移除工作树、`fetch --prune` 清理失效远程引用、清理失效工作树登记同样先确认；重命名分支走 `askPrompt`。
   **远程分支删除走托管 CLI**（`/api/git/remote-branch/delete`，`forge/branches.go`）：GitHub 用
   `gh api --method DELETE repos/<o>/<r>/git/refs/heads/<branch>`，GitLab 用
   `glab api --hostname <host> --method DELETE projects/<url.PathEscape(o/r)>/repository/branches/<branch>`。
@@ -589,9 +593,8 @@
   否则本地残留的 `origin/topic-a` 会在列表与历史里永远删不掉。非 gh/glab 或未开平台开关时回退
   `git push --delete`（先 `ls-remote --heads` 查远端还在不在，--delete 必须放 `--end-of-options` **前面**，
   放后面会被 git 当成 refspec 报 `src refspec --delete does not match any`）。`prune_all` 走 `git fetch --prune`。
-  拉取**没有二次确认**：它就是那颗拉取图标（`IconGitPull`：向下箭头落进托盘）的本意，
-  成功安静刷新（状态 / 分支 / 历史一起刷），失败由面板顶部的错误条给原因。别把确认框
-  加回来。那颗图标**别换回 `IconSync` 那种循环箭头**——它右边就是刷新（圆弧箭头），
+  拉取那颗图标仍用 `IconGitPull`（向下箭头落进托盘）：
+  **别换回 `IconSync` 那种循环箭头**——它右边就是刷新（圆弧箭头），
   两颗并排时 14px 下分不出谁是谁。
 - **`behind` 不 fetch 就永远是 0**：底栏那颗 `↑N ↓M` 读的是 `git status --porcelain=v2
   --branch` 的 `branch.ab`，而它比的是 HEAD 与**本地保存的** `refs/remotes/<remote>/<branch>`

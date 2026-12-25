@@ -5,6 +5,7 @@ import { ApiError } from "../../lib/runtime";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { useAppStore } from "../../store/useAppStore";
 import { notifyGitChanged } from "../../store/gitWatch";
+import { SystemDialogs } from "../common/SystemDialogs";
 
 const { apiFetch } = vi.hoisted(() => {
   // 状态里放一个未暂存文件、一个已暂存文件与一个未跟踪文件，diff 一律回同一段补丁。
@@ -369,7 +370,7 @@ describe("GitPanel 空仓库的历史", () => {
 // 拿它当提交按钮的文案依据时，点一下右上角那颗同步图标，提交按钮就自己变成
 // 「提交中…」——用户根本没提交任何东西。文案只认 `committing`。
 describe("GitPanel 拉取不影响提交按钮的文案", () => {
-  it("拉取进行中，提交按钮仍然写着「提交」", async () => {
+  it("拉取确认后才发起，且进行中提交按钮仍然写着「提交」", async () => {
     let releasePull: (() => void) | null = null;
     apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
       const url = new URL(path, "http://localhost");
@@ -385,9 +386,11 @@ describe("GitPanel 拉取不影响提交按钮的文案", () => {
       }
       return {};
     });
-    render(<GitPanel cwd={CWD} active />);
+    render(<><GitPanel cwd={CWD} active /><SystemDialogs /></>);
     const commitButton = await screen.findByRole("button", { name: "提交" });
     fireEvent.click(screen.getByLabelText("拉取"));
+    expect(releasePull).toBeNull();
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "拉取" }));
 
     await waitFor(() => expect(releasePull).not.toBeNull());
     expect(commitButton).toHaveTextContent("提交");
@@ -906,7 +909,7 @@ describe("GitPanel 与上游的差距", () => {
 });
 
 describe("GitPanel push/sync", () => {
-  it("未启用 gh/glab 时不显示推送与同步按钮；启用 GitHub 后显示并调用对应接口", async () => {
+  it("未启用 gh/glab 时不显示推送与同步按钮；启用 GitHub 后二次确认才调用对应接口", async () => {
     useAppStore.setState((s) => ({ settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: false } }));
     const { unmount } = render(<GitPanel cwd={CWD} active />);
     await screen.findByRole("button", { name: "拉取" });
@@ -915,15 +918,29 @@ describe("GitPanel push/sync", () => {
     unmount();
 
     useAppStore.setState((s) => ({ settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: true, gitlab_enabled: false } }));
-    render(<GitPanel cwd={CWD} active />);
+    render(<><GitPanel cwd={CWD} active /><SystemDialogs /></>);
     const pushBtn = await screen.findByRole("button", { name: "推送到远端" });
     await waitFor(() => expect((pushBtn as HTMLButtonElement).disabled).toBe(false));
+
+    // 取消确认不发请求
     fireEvent.click(pushBtn);
+    const cancelDlg = await screen.findByRole("dialog");
+    fireEvent.click(within(cancelDlg).getByRole("button", { name: "取消" }));
+    expect(apiFetch.mock.calls.some(([p]) => String(p) === "/api/git/push")).toBe(false);
+
+    // 有上游时普通推送也需确认，不带 set_upstream
+    await waitFor(() => expect((pushBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(pushBtn);
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "推送" }));
     await waitFor(() =>
       expect(apiFetch.mock.calls.some(([p]) => String(p) === "/api/git/push")).toBe(true),
     );
-    const syncBtn = screen.getByRole("button", { name: "同步（先拉取后推送）" });
-    fireEvent.click(syncBtn);
+
+    // 同步也需确认
+    expect(apiFetch.mock.calls.some(([p]) => String(p) === "/api/git/sync")).toBe(false);
+    await waitFor(() => expect((screen.getByRole("button", { name: "同步（先拉取后推送）" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "同步（先拉取后推送）" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "同步" }));
     await waitFor(() =>
       expect(apiFetch.mock.calls.some(([p]) => String(p) === "/api/git/sync")).toBe(true),
     );

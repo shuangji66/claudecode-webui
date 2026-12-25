@@ -395,26 +395,33 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
     if (ok) void run(() => checkout(branch));
   };
 
-  // 只拉不推：推送是对外动作，交给用户自己在终端里做（见 AGENTS 的 Git 约定）。
-  // 拉取不再二次确认：它就是右上角那颗拉取图标（向下箭头落进托盘）的本意，失败时
-  // 面板顶部的错误条会给原因（ff 冲突、网络、没配上游），成功则安静刷新，不弹任何提示。
-  const pullRemote = () => {
+  // 远程仓库操作（拉取 / 推送 / 同步）一律二次确认，文案精简、只说动作与目标。
+  const pullRemote = async () => {
     if (!git?.upstream || git.detached || busy) return;
-    void run(() => pull());
+    const ok = await askConfirm({
+      title: t("拉取远端更新？", "Pull from remote?"),
+      message: t(
+        `从「${git.upstream}」拉取并快进合并到当前分支。`,
+        `Pull from "${git.upstream}" and fast-forward into the current branch.`,
+      ),
+      confirmText: t("拉取", "Pull"),
+    });
+    if (ok) void run(() => pull());
   };
 
-  /** 推送当前分支：无上游时确认推到 origin/<分支> 并 -u；非快进被拒时提供 --force-with-lease 确认重试（绝不裸 --force）。 */
+  /** 推送当前分支：每次都确认目标；非快进被拒时提供 --force-with-lease 确认重试（绝不裸 --force）。 */
   const pushRemote = async (forceWithLease = false) => {
     if (!git?.branch || git.detached || busy) return;
-    setBusy(true);
     const branch = git.branch!;
-    let setUpstream = false;
-    if (!git.upstream && !forceWithLease) {
+    const target = git.upstream ?? `origin/${branch}`;
+    const setUpstream = !git.upstream && !forceWithLease;
+    setBusy(true);
+    if (!forceWithLease) {
       const ok = await askConfirm({
-        title: t("首次推送并建立上游", "Publish branch to origin"),
+        title: t(`推送到 ${target}？`, `Push to ${target}?`),
         message: t(
-          `当前分支「${branch}」还没有上游分支。推送到 origin/${branch} 并建立跟踪？`,
-          `Branch "${branch}" has no upstream. Push to origin/${branch} and set tracking?`,
+          `将「${branch}」的本地提交推送到远端${setUpstream ? "，并建立上游跟踪" : ""}。`,
+          `Push local commits of "${branch}" to the remote${setUpstream ? " and set upstream" : ""}.`,
         ),
         confirmText: t("推送", "Push"),
       });
@@ -422,7 +429,6 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
         setBusy(false);
         return;
       }
-      setUpstream = true;
     }
     const errMsg = await push(
       setUpstream
@@ -434,23 +440,27 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
     setBusy(false);
     if (errMsg && !forceWithLease && /non-fast-forward|fetch first|rejected/i.test(errMsg)) {
       const okForce = await askConfirm({
-        title: t("推送被拒绝（远端有新提交）", "Push rejected (remote has new commits)"),
+        title: t("强推覆盖远端？", "Force push to remote?"),
         message: t(
-          "远端分支包含本地没有的提交。推荐先点「拉取」合并最新代码；也可用 --force-with-lease 安全强推（仅当远端仍是你本地记录的版本时才覆盖，不覆盖他人刚推送的新提交）。",
-          "The remote has commits you don't have locally. Pull first (recommended), or force-with-lease (only overwrites if remote still matches your last known state).",
+          "远端有新提交导致推送被拒。可用 --force-with-lease 强推（不覆盖他人刚推的提交）。",
+          "Push rejected. Retry with --force-with-lease (won't overwrite commits pushed after your last fetch).",
         ),
         danger: true,
-        confirmText: t("安全强推 (--force-with-lease)", "Force with lease"),
-        cancelText: t("取消", "Cancel"),
+        confirmText: t("安全强推", "Force with lease"),
       });
       if (okForce) await pushRemote(true);
     }
   };
 
-  /** DSH 式同步（先 pull --ff-only 再 push）。 */
-  const syncRemote = () => {
+  /** 同步（先 pull --ff-only 再 push），执行前二次确认。 */
+  const syncRemote = async () => {
     if (!git?.branch || git.detached || busy) return;
-    void run(() => sync());
+    const ok = await askConfirm({
+      title: t("同步远端仓库？", "Sync with remote?"),
+      message: t("先拉取远端更新（仅快进），再推送本地提交。", "Pull remote updates (fast-forward only), then push local commits."),
+      confirmText: t("同步", "Sync"),
+    });
+    if (ok) void run(() => sync());
   };
 
   /**
@@ -646,7 +656,7 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
         </button>
         <button
           type="button"
-          onClick={pullRemote}
+          onClick={() => void pullRemote()}
           disabled={busy || !git?.upstream || git?.detached || groups.conflicts.length > 0}
           className="ml-auto rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
           aria-label={t("拉取", "Pull")}
@@ -956,13 +966,13 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
             {forgeEnabled && !git?.detached && git?.branch && (
               <button
                 type="button"
-                onClick={syncRemote}
+                onClick={() => void syncRemote()}
                 disabled={busy}
                 aria-label={t("同步（先拉取后推送）", "Sync (pull then push)")}
                 title={t("同步：先 pull --ff-only 拉取，再 push 推送本地提交", "Sync: pull --ff-only then push local commits")}
                 className="ml-auto shrink-0 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40 pointer-coarse:py-1 pointer-coarse:text-[12px]"
               >
-                {(git.upstream ? `${git.behind ?? 0}↓ ${git.ahead ?? 0}↑` : t("同步", "Sync"))}
+                {t("同步", "Sync")}
               </button>
             )}
             {git?.upstream && !git?.detached && (
