@@ -83,6 +83,7 @@ import {
   IconStop,
   IconTrash,
   IconWrench,
+  IconGitPull,
 } from "../common/Icons";
 
 interface Props {
@@ -373,6 +374,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     { key: "mcp", label: "MCP", icon: (size) => <IconGlobe size={size} />, onClick: () => onOpenFeature("mcp") },
     { key: "bots", label: "BOT", icon: (size) => <IconBot size={size} />, onClick: () => onOpenFeature("bots") },
     { key: "skills", label: t("技能中心", "Skills"), icon: (size) => <IconWrench size={size} />, onClick: () => onOpenFeature("skills") },
+    { key: "review", label: t("代码评审", "Code Review"), icon: (size) => <IconGitPull size={size} />, onClick: () => onOpenFeature("review") },
     { key: "schedules", label: t("自动化任务", "Automations"), icon: (size) => <IconClock size={size} />, onClick: () => onOpenFeature("schedules") },
     { key: "usage", label: t("用量", "Usage"), icon: (size) => <IconGauge size={size} />, onClick: () => onOpenFeature("usage") },
     { key: "history", label: t("历史记录", "History"), icon: (size) => <IconHistory size={size} />, onClick: () => onOpenFeature("history") },

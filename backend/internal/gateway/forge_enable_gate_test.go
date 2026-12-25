@@ -68,7 +68,10 @@ func TestForgeEnableGateBlocksUninstalledCLIs(t *testing.T) {
 func TestForgeWriteActionsRequireEnabledSwitch(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 	srv.d.Forge = forge.NewService(srv.d.GH, srv.d.Glab)
-	for _, path := range []string{"/api/forge/pr/ready", "/api/forge/pr/merge"} {
+	for _, path := range []string{
+		"/api/forge/pr/ready", "/api/forge/pr/merge",
+		"/api/forge/pr/state", "/api/forge/pr/auto-merge", "/api/forge/pr/update-branch",
+	} {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path,
 			bytes.NewReader([]byte(`{"url":"https://github.com/o/r/pull/1","head_sha":"abc"}`))))

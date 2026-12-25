@@ -357,3 +357,61 @@ export function deleteGitRemoteBranch(
 export function fetchPRSnapshot(pr: PRRef, refresh = false): Promise<PRSnapshot> {
   return apiFetch<PRSnapshot>(`/api/forge/pr?url=${encodeURIComponent(pr.url)}${refresh ? "&refresh=1" : ""}`);
 }
+
+export interface ViewerPR {
+  ref: PRRef;
+  title: string;
+  state: string;
+  draft: boolean;
+  author?: string;
+  updated_at?: string;
+}
+
+export type ViewerFilter = "review-requested" | "authored" | "involved";
+
+export function fetchViewerPRList(
+  forgeKind: "github" | "gitlab",
+  filter: ViewerFilter,
+): Promise<{ pulls: ViewerPR[] }> {
+  const q = new URLSearchParams({ forge: forgeKind, filter });
+  return apiFetch(`/api/forge/viewer-list?${q.toString()}`);
+}
+
+export function forgePRState(pr: PRRef, action: "draft" | "close" | "reopen"): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/pr/state", {
+    method: "POST",
+    body: JSON.stringify({ url: pr.url, action }),
+  });
+}
+
+export function forgePRAutoMerge(
+  pr: PRRef,
+  opts: { enable: boolean; method?: string; headSha?: string },
+): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/pr/auto-merge", {
+    method: "POST",
+    body: JSON.stringify({ url: pr.url, enable: opts.enable, method: opts.method ?? "squash", head_sha: opts.headSha ?? "" }),
+  });
+}
+
+export function forgePRUpdateBranch(pr: PRRef, headSha: string): Promise<{ ok: boolean }> {
+  return apiFetch("/api/forge/pr/update-branch", {
+    method: "POST",
+    body: JSON.stringify({ url: pr.url, head_sha: headSha }),
+  });
+}
+
+export interface PRCommitItem {
+  oid: string;
+  message_headline: string;
+  author_name?: string;
+  authored_date?: string;
+}
+
+export function fetchPRCommits(pr: PRRef): Promise<{ commits: PRCommitItem[] }> {
+  return apiFetch(`/api/forge/pr/commits?url=${encodeURIComponent(pr.url)}`);
+}
+
+export function fetchPRCommitDiff(pr: PRRef, sha: string): Promise<{ diff: string }> {
+  return apiFetch(`/api/forge/pr/commit-diff?url=${encodeURIComponent(pr.url)}&sha=${encodeURIComponent(sha)}`);
+}

@@ -27,7 +27,7 @@ export interface PullsBucket {
   commentsLoading: boolean;
 }
 
-export type PRDetailTab = "overview" | "diff" | "comments";
+export type PRDetailTab = "overview" | "diff" | "comments" | "commits";
 
 export function pullsScopeKey(cwd: string, sessionId?: string | null): string {
   const sid = (sessionId ?? "").trim();
@@ -207,6 +207,18 @@ export async function loadPRDetailTab(key: string, snap: PRSnapshot, tab: PRDeta
 
 export function setPullsListLocal(key: string, next: PRSnapshot[]) {
   patchBucket(key, { pulls: next });
+}
+
+export function getCachedPRDiff(url: string, headSha: string): string | null {
+  if (!headSha) return null;
+  const hit = diffCache[url];
+  return hit && hit.head === headSha ? hit.diff : null;
+}
+
+export function getCachedPRComments(url: string): PRCommentItem[] | null {
+  const hit = cmtCache[url];
+  if (!hit || Date.now() - hit.at >= CMT_TTL) return null;
+  return hit.comments;
 }
 
 export function clearPRDetailCache() {

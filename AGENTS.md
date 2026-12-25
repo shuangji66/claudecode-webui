@@ -83,8 +83,10 @@
     让 git 直接向托管 `gh`/`glab` 要凭据（不写用户 `~/.gitconfig`）。**绝不提供裸 `--force` 推送**，
     强推只准 `--force-with-lease` 且前端二次确认；推送到远端是对外动作，界面必须明确触发、失败给出阶段原因。
     **PR/MR（变更请求）与工作树例外见 `internal/forge` 与 `gitctl/worktree.go`**：
-    PR 的写操作只放行「标记 ready」与「确认合并」（不带 push），合并必须带用户确认的
-    `head_sha` 并由服务端合并前复核（`--match-head-commit` / `--sha`）；
+    PR 的写操作只放行「标记 ready / 转回草稿」「关闭 / 重开」「确认合并（不带 push）」「开启 / 取消
+    自动合并」「更新分支」（均不带 push；除标记 ready / 转回草稿外全部前端二次确认）；合并、开启自动合并与更新分支必须带用户
+    确认的 `head_sha` 并由服务端复核（合并前服务端再拉快照比对 + `--match-head-commit` / `--sha` /
+    `expected_head_sha`）；
     托管工作树统一建在 `<主仓>/.claude/worktrees/<branch>`，写主仓 `info/exclude` 排除；
     移除必须拒绝主目录与非托管目录，非强制模式由 git 拒绝脏工作树，且仍有存活会话在该目录
     运行时不移除。`github_enabled` / `gitlab_enabled` 在对应托管 CLI 未安装时禁止开启

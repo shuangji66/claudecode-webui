@@ -264,20 +264,31 @@ func (s *Server) handleForgePulls(w http.ResponseWriter, r *http.Request) {
 				branch = st.Branch
 			}
 		}
+		var discovered []forge.PRRef
 		if branch != "" {
 			found, derr := svc.FindByBranch(r.Context(), repo, branch)
 			if derr != nil {
 				discoveryErr = derr.Error()
 			} else {
-				for _, ref := range found {
-					if isForgeDismissed(f, sid, cwd, ref.URL) {
-						continue
-					}
-					if !seen[ref.Key()] {
-						seen[ref.Key()] = true
-						refs = append(refs, ref)
-					}
-				}
+				discovered = append(discovered, found...)
+			}
+		}
+		// 再合并仓库当前全部开放 PR/MR（别人 fork 提来的 PR 源分支不在本地，按当前分支名查不到）。
+		// 与绑定相同的顺序：当前分支的在前，仓库其余开放 PR 在后；手动移除过的不再自动出现。
+		if openPRs, oerr := svc.ListOpenByRepo(r.Context(), repo, 10); oerr != nil {
+			if discoveryErr == "" {
+				discoveryErr = oerr.Error()
+			}
+		} else {
+			discovered = append(discovered, openPRs...)
+		}
+		for _, ref := range discovered {
+			if isForgeDismissed(f, sid, cwd, ref.URL) {
+				continue
+			}
+			if !seen[ref.Key()] {
+				seen[ref.Key()] = true
+				refs = append(refs, ref)
 			}
 		}
 	}
@@ -558,6 +569,8 @@ type prActionReq struct {
 	Method       string `json:"method"`
 	Auto         bool   `json:"auto"`
 	DeleteBranch bool   `json:"delete_branch"`
+	Action       string `json:"action"`
+	Enable       bool   `json:"enable"`
 }
 
 func (s *Server) decodePRAction(w http.ResponseWriter, r *http.Request) (forge.PRRef, prActionReq, bool) {
@@ -679,3 +692,138 @@ func parseCSVURLs(raw string) []string {
 	return out
 }
 
+
+/* ---------------------------------------------------------------- II 期：代码评审列表与更多状态操作 */
+
+func (s *Server) handleForgeViewerList(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.forgeService(w)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	kind := q.Get("forge")
+	if kind != "github" && kind != "gitlab" {
+		writeErr(w, "forge 参数必须是 github 或 gitlab", http.StatusBadRequest)
+		return
+	}
+	host := strings.TrimSpace(q.Get("host"))
+	if host == "" {
+		host = map[string]string{"github": "github.com", "gitlab": "gitlab.com"}[kind]
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: kind, Host: host}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
+	filter := forge.ViewerFilter(q.Get("filter"))
+	switch filter {
+	case forge.FilterReviewRequested, forge.FilterAuthored, forge.FilterInvolved:
+	default:
+		writeErr(w, "filter 必须是 review-requested / authored / involved", http.StatusBadRequest)
+		return
+	}
+	items, err := svc.ListForViewer(r.Context(), kind, host, filter)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]any{"pulls": items})
+}
+
+func (s *Server) handleForgeChangeState(w http.ResponseWriter, r *http.Request) {
+	ref, req, ok := s.decodePRAction(w, r)
+	if !ok {
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
+	if err := s.d.Forge.ChangeState(r.Context(), ref, req.Action); err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleForgeAutoMerge(w http.ResponseWriter, r *http.Request) {
+	ref, req, ok := s.decodePRAction(w, r)
+	if !ok {
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
+	if err := s.d.Forge.SetAutoMerge(r.Context(), ref, req.Enable, req.Method, req.HeadSHA); err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleForgeUpdateBranch(w http.ResponseWriter, r *http.Request) {
+	ref, req, ok := s.decodePRAction(w, r)
+	if !ok {
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
+	snap, err := s.d.Forge.Snapshot(r.Context(), ref)
+	if err != nil {
+		writeErr(w, "更新分支前读取 PR 状态失败: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if strings.TrimSpace(req.HeadSHA) == "" || strings.TrimSpace(snap.HeadSHA) != strings.TrimSpace(req.HeadSHA) {
+		writeErr(w, "PR 已有新提交（或缺少确认的 head SHA），请刷新后再更新分支", http.StatusConflict)
+		return
+	}
+	if err := s.d.Forge.UpdateBranch(r.Context(), ref, req.HeadSHA, req.Method); err != nil {
+		writeErr(w, "更新分支失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleForgeCommits(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.forgeService(w)
+	if !ok {
+		return
+	}
+	ref, ok := forgeRefFromQuery(w, r)
+	if !ok {
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
+	items, err := svc.Commits(r.Context(), ref)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]any{"commits": items})
+}
+
+func (s *Server) handleForgeCommitDiff(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.forgeService(w)
+	if !ok {
+		return
+	}
+	ref, ok := forgeRefFromQuery(w, r)
+	if !ok {
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
+	diff, err := svc.CommitDiff(r.Context(), ref, strings.TrimSpace(r.URL.Query().Get("sha")))
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]string{"diff": diff})
+}

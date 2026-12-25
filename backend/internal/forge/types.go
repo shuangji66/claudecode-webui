@@ -286,3 +286,21 @@ func (s *Service) EnvForHost(m *clitool.Manager, host string) []string {
 	}
 	return out
 }
+
+// ViewerPR 是「代码评审」列表里的轻量条目（不含逐条 diff/检查明细，避免几十次 gh pr view）。
+type ViewerPR struct {
+	Ref       PRRef  `json:"ref"`
+	Title     string `json:"title"`
+	State     string `json:"state"` // OPEN / CLOSED / MERGED
+	Draft     bool   `json:"draft"`
+	Author    string `json:"author,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// PRCommit 是 PR 的一个提交摘要。
+type PRCommit struct {
+	OID           string `json:"oid"`
+	MessageHeadline string `json:"message_headline"`
+	AuthorName    string `json:"author_name,omitempty"`
+	AuthoredDate  string `json:"authored_date,omitempty"`
+}

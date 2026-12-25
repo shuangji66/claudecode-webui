@@ -18,6 +18,7 @@ const SkillsSettings = lazy(() => import("./SkillsSettings").then((m) => ({ defa
 const SchedulePage = lazy(() => import("./SchedulePage").then((m) => ({ default: m.SchedulePage })));
 const UsagePage = lazy(() => import("./UsagePage").then((m) => ({ default: m.UsagePage })));
 const HistoryPage = lazy(() => import("./HistoryPage").then((m) => ({ default: m.HistoryPage })));
+const CodeReviewPage = lazy(() => import("./CodeReviewPage").then((m) => ({ default: m.CodeReviewPage })));
 
 /**
  * 整页视图的外壳：与对话区共用表头高度（三栏分隔线才对得齐），
@@ -104,6 +105,13 @@ export function FeaturePage({
     return (
       <Suspense fallback={null}>
         <UsagePage onClose={onClose} onOpenSidebar={onOpenSidebar} />
+      </Suspense>
+    );
+  }
+  if (view === "review") {
+    return (
+      <Suspense fallback={null}>
+        <CodeReviewPage onClose={onClose} onOpenSidebar={onOpenSidebar} />
       </Suspense>
     );
   }

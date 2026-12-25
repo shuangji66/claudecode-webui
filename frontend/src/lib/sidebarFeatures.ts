@@ -8,10 +8,10 @@
 // 而不是让老用户的侧栏永远少几项。
 import { useSyncExternalStore } from "react";
 
-export type FeatureKey = "models" | "plugins" | "mcp" | "bots" | "skills" | "schedules" | "usage" | "history";
+export type FeatureKey = "models" | "plugins" | "mcp" | "bots" | "skills" | "schedules" | "usage" | "history" | "review";
 
 /** 功能区与「更多」菜单的顺序。 */
-export const FEATURE_KEYS: readonly FeatureKey[] = ["models", "plugins", "mcp", "bots", "skills", "schedules", "usage", "history"];
+export const FEATURE_KEYS: readonly FeatureKey[] = ["models", "plugins", "mcp", "bots", "skills", "schedules", "usage", "history", "review"];
 
 /**
  * 默认收起进「更多」的入口。
@@ -24,7 +24,7 @@ export const FEATURE_KEYS: readonly FeatureKey[] = ["models", "plugins", "mcp", 
  * 他存的为准——升级时不能把用户显式固定回来的入口又收回去。判据是「键不存在」，
  * 见 loadHiddenFeatures。
  */
-export const DEFAULT_HIDDEN: readonly FeatureKey[] = ["plugins", "skills", "schedules", "usage"];
+export const DEFAULT_HIDDEN: readonly FeatureKey[] = ["plugins", "skills", "schedules", "usage", "review"];
 
 /** 取消固定的偏好键（值是被隐藏的入口 id 数组）。 */
 const HIDDEN_KEY = "ccweb-sidebar-feature-hidden";
