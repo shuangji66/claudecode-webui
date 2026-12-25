@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PullRequestsPanel } from "./PullRequestsPanel";
 import * as forge from "../../lib/forge";
 import { useAppStore } from "../../store/useAppStore";
+import { clearForgePullsCacheForTest } from "../../lib/forgePulls";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn().mockResolvedValue(true) }));
 
@@ -37,6 +38,7 @@ const snap: forge.PRSnapshot = {
 describe("PullRequestsPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearForgePullsCacheForTest();
     useAppStore.setState({
       settings: { ...(useAppStore.getState().settings as object), github_enabled: true, gitlab_enabled: false } as never,
     });
@@ -62,5 +64,36 @@ describe("PullRequestsPanel", () => {
         expect.objectContaining({ headSha: "abcdef1234567890", method: "squash" }),
       ),
     );
+  });
+});
+
+describe("PullRequestsPanel 缓存", () => {
+  it("切走再切回（卸载重挂）不重新请求列表，直接展示缓存；手动刷新才强刷", async () => {
+    vi.mocked(forge.fetchForgePulls).mockResolvedValue({ repo: null, pulls: [snap], discovery_error: "" });
+    vi.mocked(forge.fetchPRDiff).mockResolvedValue({ diff: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old-line\n+new-line\n" });
+
+    const first = render(<PullRequestsPanel cwd="/repo" active />);
+    await screen.findByText("修复登录重试");
+    // 点开 diff 拉一次 diff
+    fireEvent.click(screen.getByText("修复登录重试"));
+    fireEvent.click(screen.getByRole("button", { name: "代码差异" }));
+    await screen.findByText("new-line");
+    first.unmount();
+
+    vi.mocked(forge.fetchForgePulls).mockClear();
+    vi.mocked(forge.fetchPRDiff).mockClear();
+
+    const second = render(<PullRequestsPanel cwd="/repo" active />);
+    // 重挂瞬间已恢复的详情页（#7）和缓存的 diff 内容就已经在屏幕上，无需等待请求
+    expect(screen.getByRole("button", { name: "返回列表" })).toBeTruthy();
+    expect(screen.getByText("new-line")).toBeTruthy();
+    expect(forge.fetchForgePulls).not.toHaveBeenCalled();
+    expect(forge.fetchPRDiff).not.toHaveBeenCalled();
+
+    // 手动点刷新按钮强制拉最新
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新变更请求" }));
+    await waitFor(() => expect(forge.fetchForgePulls).toHaveBeenCalledWith("/repo", true));
+    second.unmount();
   });
 });

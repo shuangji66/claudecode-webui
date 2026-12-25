@@ -20,19 +20,37 @@ type Service struct {
 	Glab  *clitool.Manager
 	Proxy func() string
 
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	mu        sync.Mutex
+	snapCache map[string]snapCacheEntry
+	diffCache map[string]diffCacheEntry
+	cmtCache  map[string]cmtCacheEntry
+	authCache map[string]authStatusCacheEntry
 }
 
-type cacheEntry struct {
-	snapshot *PRSnapshot
-	expireAt time.Time
+type snapCacheEntry struct {
+	snap    *PRSnapshot
+	errStr  string
+	expires time.Time
+}
+
+type diffCacheEntry struct {
+	diff   string
+	errStr string
+}
+
+type cmtCacheEntry struct {
+	comments []PRComment
+	errStr   string
+	expires  time.Time
 }
 
 func NewService(gh, glab *clitool.Manager) *Service {
 	return &Service{
 		GH: gh, Glab: glab,
-		cache: make(map[string]cacheEntry),
+		snapCache: make(map[string]snapCacheEntry),
+		diffCache: make(map[string]diffCacheEntry),
+		cmtCache:  make(map[string]cmtCacheEntry),
+		authCache: make(map[string]authStatusCacheEntry),
 	}
 }
 

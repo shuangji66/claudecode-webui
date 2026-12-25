@@ -929,3 +929,29 @@ describe("GitPanel push/sync", () => {
     );
   });
 });
+
+describe("GitPanel PR/MR 标签显隐", () => {
+  it("GitHub 与 GitLab 开关都关闭时隐藏 PR/MR 标签；开启任一开关后显示；关闭开关时从 PR/MR 退回变更", async () => {
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: false },
+    }));
+    const { unmount } = render(<GitPanel cwd={CWD} active />);
+    await screen.findByRole("button", { name: "工作树" });
+    expect(screen.queryByRole("button", { name: "PR/MR" })).toBeNull();
+    unmount();
+
+    // 开启 GitHub：出现 PR/MR；点进去后把开关关掉，自动退回变更并隐藏标签。
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: true, gitlab_enabled: false },
+    }));
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: "PR/MR" }));
+    expect(screen.getByRole("button", { name: "PR/MR" })).toHaveAttribute("aria-pressed", "true");
+
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: false },
+    }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "PR/MR" })).toBeNull());
+    expect(screen.getByRole("button", { name: /变更/ })).toHaveAttribute("aria-pressed", "true");
+  });
+});

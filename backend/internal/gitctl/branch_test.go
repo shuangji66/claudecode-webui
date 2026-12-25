@@ -8,13 +8,13 @@ import (
 	"testing"
 )
 
-// setupBareRemote 给仓库挂一个带 pr11 / feature/x 远程分支的本地 bare origin。
+// setupBareRemote 给仓库挂一个带 topic-a / feature/x 远程分支的本地 bare origin。
 func setupBareRemote(t *testing.T, root string) string {
 	t.Helper()
 	origin := filepath.Join(t.TempDir(), "origin.git")
 	gitRunT(t, root, "init", "--bare", "-q", origin)
 	gitRunT(t, root, "remote", "add", "origin", origin)
-	gitRunT(t, root, "push", "-q", "origin", "main:refs/heads/pr11", "main:refs/heads/feature/x", "main")
+	gitRunT(t, root, "push", "-q", "origin", "main:refs/heads/topic-a", "main:refs/heads/feature/x", "main")
 	gitRunT(t, root, "fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*")
 	return origin
 }
@@ -24,23 +24,23 @@ func TestCheckoutRemoteBranchCreatesAndSwitchesLocal(t *testing.T) {
 	setupBareRemote(t, root)
 	ctx := context.Background()
 
-	name, err := CheckoutRemoteBranch(ctx, root, "refs/remotes/origin/pr11")
-	if err != nil || name != "pr11" {
+	name, err := CheckoutRemoteBranch(ctx, root, "refs/remotes/origin/topic-a")
+	if err != nil || name != "topic-a" {
 		t.Fatalf("CheckoutRemoteBranch = %q, %v", name, err)
 	}
 	cur, _ := ListBranches(ctx, root)
-	if cur.Current != "pr11" {
-		t.Fatalf("current = %q, want pr11", cur.Current)
+	if cur.Current != "topic-a" {
+		t.Fatalf("current = %q, want topic-a", cur.Current)
 	}
 	// 远程分支起点要带上游。
 	up, err := run(ctx, root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
-	if err != nil || strings.TrimSpace(up) != "origin/pr11" {
+	if err != nil || strings.TrimSpace(up) != "origin/topic-a" {
 		t.Fatalf("upstream = %q err=%v", up, err)
 	}
 	// 再调一次：本地已存在，回到它而不是报错。
 	gitRunT(t, root, "checkout", "-q", "main")
-	name, err = CheckoutRemoteBranch(ctx, root, "refs/remotes/origin/pr11")
-	if err != nil || name != "pr11" {
+	name, err = CheckoutRemoteBranch(ctx, root, "refs/remotes/origin/topic-a")
+	if err != nil || name != "topic-a" {
 		t.Fatalf("existing local checkout = %q, %v", name, err)
 	}
 	// origin/HEAD 符号引用不能检出。
@@ -94,34 +94,34 @@ func TestBranchCreateDeleteRenameAndMergedFlags(t *testing.T) {
 func TestAddWorktreeForExistingBranchAndCheckout(t *testing.T) {
 	root := setupWorktreeRepo(t)
 	ctx := context.Background()
-	if err := CreateBranch(ctx, root, "pr11", "", false); err != nil {
+	if err := CreateBranch(ctx, root, "topic-a", "", false); err != nil {
 		t.Fatal(err)
 	}
 
-	res, err := AddWorktree(ctx, root, CreateWorktreeOptions{ExistingBranch: "pr11"})
+	res, err := AddWorktree(ctx, root, CreateWorktreeOptions{ExistingBranch: "topic-a"})
 	if err != nil {
 		t.Fatalf("existing branch worktree: %v", err)
 	}
-	if res.Branch != "pr11" {
+	if res.Branch != "topic-a" {
 		t.Fatalf("branch = %q", res.Branch)
 	}
 	if _, err := os.Stat(filepath.Join(res.Path, "a.txt")); err != nil {
 		t.Fatalf("工作树应有检出文件 a.txt: %v", err)
 	}
 	// 工作树里的分支不能在主仓 checkout（git 会拒绝）。
-	if err := Checkout(ctx, root, "pr11"); err == nil {
+	if err := Checkout(ctx, root, "topic-a"); err == nil {
 		t.Fatal("已被工作树占用的分支在主仓 checkout 应失败")
 	}
 	// 同一分支不能再建第二个工作树。
-	if _, err := AddWorktree(ctx, root, CreateWorktreeOptions{ExistingBranch: "pr11"}); err == nil {
+	if _, err := AddWorktree(ctx, root, CreateWorktreeOptions{ExistingBranch: "topic-a"}); err == nil {
 		t.Fatal("同一分支重复建工作树应拒绝")
 	}
 	// 分支被工作树占用时删除分支给出明确原因。
-	if err := DeleteBranch(ctx, root, "pr11", true); err == nil || !strings.Contains(err.Error(), "工作树") {
+	if err := DeleteBranch(ctx, root, "topic-a", true); err == nil || !strings.Contains(err.Error(), "工作树") {
 		t.Fatalf("占用中分支删除应提示工作树占用，实际 %v", err)
 	}
 	// 移除工作树并删分支（force remove 时 branch -d 在 -D 未合并场景下：
-	// pr11 与 main 同一提交，已合并，-d 能删）。
+	// topic-a 与 main 同一提交，已合并，-d 能删）。
 	deleted, err := RemoveWorktree(ctx, root, res.Path, true, true)
 	if err != nil || !deleted {
 		t.Fatalf("remove + deleteBranch: deleted=%v err=%v", deleted, err)

@@ -232,8 +232,8 @@ export interface PRCommentItem {
   url?: string;
 }
 
-export function fetchForgeAuth(): Promise<ForgeAuthOverview> {
-  return apiFetch<ForgeAuthOverview>("/api/forge/auth");
+export function fetchForgeAuth(refresh = false): Promise<ForgeAuthOverview> {
+  return apiFetch<ForgeAuthOverview>(refresh ? "/api/forge/auth?refresh=1" : "/api/forge/auth");
 }
 
 export function forgeLoginToken(tool: "gh" | "glab", host: string, token: string): Promise<{ ok: boolean }> {
@@ -261,12 +261,15 @@ export function forgeOpenWebLoginTerminal(
   });
 }
 
-export function fetchForgePulls(cwd: string): Promise<{
+export function fetchForgePulls(
+  cwd: string,
+  refresh = false,
+): Promise<{
   repo: { forge: string; host: string; owner: string; name: string } | null;
   pulls: PRSnapshot[];
   discovery_error: string;
 }> {
-  return apiFetch(`/api/forge/pulls?cwd=${encodeURIComponent(cwd)}`);
+  return apiFetch(`/api/forge/pulls?cwd=${encodeURIComponent(cwd)}${refresh ? "&refresh=1" : ""}`);
 }
 
 export function trackForgePR(cwd: string, url: string): Promise<{ ok: boolean; ref: PRRef }> {
@@ -283,12 +286,12 @@ export function dismissForgePR(cwd: string, url: string): Promise<{ ok: boolean 
   });
 }
 
-export function fetchPRDiff(pr: PRRef): Promise<{ diff: string }> {
-  return apiFetch<{ diff: string }>(`/api/forge/pr/diff?url=${encodeURIComponent(pr.url)}`);
+export function fetchPRDiff(pr: PRRef, refresh = false): Promise<{ diff: string }> {
+  return apiFetch<{ diff: string }>(`/api/forge/pr/diff?url=${encodeURIComponent(pr.url)}${refresh ? "&refresh=1" : ""}`);
 }
 
-export function fetchPRComments(pr: PRRef): Promise<{ comments: PRCommentItem[] }> {
-  return apiFetch<{ comments: PRCommentItem[] }>(`/api/forge/pr/comments?url=${encodeURIComponent(pr.url)}`);
+export function fetchPRComments(pr: PRRef, refresh = false): Promise<{ comments: PRCommentItem[] }> {
+  return apiFetch<{ comments: PRCommentItem[] }>(`/api/forge/pr/comments?url=${encodeURIComponent(pr.url)}${refresh ? "&refresh=1" : ""}`);
 }
 
 export function forgePRReady(pr: PRRef): Promise<{ ok: boolean }> {
@@ -345,4 +348,8 @@ export function deleteGitRemoteBranch(
       remote: opts.remote ?? "",
     }),
   });
+}
+
+export function fetchPRSnapshot(pr: PRRef, refresh = false): Promise<PRSnapshot> {
+  return apiFetch<PRSnapshot>(`/api/forge/pr?url=${encodeURIComponent(pr.url)}${refresh ? "&refresh=1" : ""}`);
 }

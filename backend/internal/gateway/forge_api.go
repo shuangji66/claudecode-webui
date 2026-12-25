@@ -34,6 +34,7 @@ func (s *Server) handleForgeAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"github_enabled": s.d.Settings != nil && s.d.Settings.Get().GitHubEnabled,
 		"gitlab_enabled": s.d.Settings != nil && s.d.Settings.Get().GitLabEnabled,
 	}
+	force := r.URL.Query().Get("refresh") == "1"
 	for _, item := range []struct {
 		key  string
 		tool string
@@ -45,7 +46,7 @@ func (s *Server) handleForgeAuthStatus(w http.ResponseWriter, r *http.Request) {
 			m = s.d.Glab
 		}
 		if m != nil && m.InstalledPath() != "" {
-			hosts, err := svc.AuthStatus(r.Context(), tool)
+			hosts, err := svc.AuthStatusCached(r.Context(), tool, force)
 			if err != nil {
 				status = map[string]any{"installed": true, "version": m.ActiveVersion(), "error": err.Error(), "hosts": []any{}}
 			} else {
@@ -234,6 +235,7 @@ func (s *Server) handleForgePulls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	forcePulls := q.Get("refresh") == "1"
 	manualURLs := append(parseCSVURLs(q.Get("urls")), s.loadForgeBindings(cwd)...)
 	sort.Strings(manualURLs)
 	refs := make([]forge.PRRef, 0)
@@ -294,7 +296,7 @@ func (s *Server) handleForgePulls(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			snap, err := svc.Snapshot(r.Context(), ref)
+			snap, err := svc.SnapshotCached(r.Context(), ref, forcePulls)
 			if err != nil {
 				snap = &forge.PRSnapshot{Ref: ref, State: "UNKNOWN", Error: err.Error(), FetchedAt: time.Now()}
 			}
@@ -471,7 +473,7 @@ func (s *Server) handleForgeSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	snap, err := svc.Snapshot(r.Context(), ref)
+	snap, err := svc.SnapshotCached(r.Context(), ref, r.URL.Query().Get("refresh") == "1")
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadGateway)
 		return
@@ -488,7 +490,7 @@ func (s *Server) handleForgeDiff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	diff, err := svc.Diff(r.Context(), ref)
+	diff, err := svc.DiffCached(r.Context(), ref, r.URL.Query().Get("refresh") == "1")
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadGateway)
 		return
@@ -508,7 +510,7 @@ func (s *Server) handleForgeComments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	comments, err := svc.ReviewComments(r.Context(), ref)
+	comments, err := svc.ReviewCommentsCached(r.Context(), ref, r.URL.Query().Get("refresh") == "1")
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadGateway)
 		return

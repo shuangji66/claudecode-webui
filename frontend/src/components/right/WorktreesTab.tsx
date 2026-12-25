@@ -535,7 +535,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
               type="button"
               onClick={() => void pullRemoteRefs()}
               disabled={busy}
-              title={t("git fetch 更新远程分支列表（如 origin/pr11）", "git fetch to update remote branches (e.g. origin/pr11)")}
+              title={t("git fetch 更新远程分支列表（如 origin/topic-a）", "git fetch to update remote branches (e.g. origin/topic-a)")}
               className="rounded-md px-1.5 py-1 text-[10.5px] text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40"
             >
               {t("拉取远程", "Fetch")}
@@ -545,7 +545,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
                 type="button"
                 onClick={() => void pruneRemoteRefs()}
                 disabled={busy}
-                title={t("执行 git fetch --prune：清理远端已不存在分支的本地跟踪引用（如合并后留下的 origin/pr11）", "git fetch --prune: clean up local refs for branches deleted on the remote")}
+                title={t("执行 git fetch --prune：清理远端已不存在分支的本地跟踪引用（如合并后留下的 origin/topic-a）", "git fetch --prune: clean up local refs for branches deleted on the remote")}
                 className="rounded-md px-1.5 py-1 text-[10.5px] text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40"
               >
                 {t("清理失效", "Prune")}
@@ -570,7 +570,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
               type="text"
               value={newBranchName}
               onChange={(e) => setNewBranchName(e.target.value)}
-              placeholder={t("分支名，如 fix/pr11", "Branch name, e.g. fix/pr11")}
+              placeholder={t("分支名，如 fix/topic-a", "Branch name, e.g. fix/topic-a")}
               className="w-full rounded-md border border-line-strong bg-canvas px-2 py-1.5 text-[11.5px] text-ink outline-none"
             />
             <div className="flex items-center gap-2">
@@ -625,7 +625,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
           type="text"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder={t("筛选分支名（如 pr11）", "Filter branches (e.g. pr11)")}
+          placeholder={t("筛选分支名（如 topic-a）", "Filter branches (e.g. topic-a)")}
           className="w-full rounded-md border border-line bg-canvas px-2 py-1 text-[11px] text-ink outline-none"
         />
 

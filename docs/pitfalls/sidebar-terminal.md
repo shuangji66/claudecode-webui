@@ -586,7 +586,7 @@
   `gh api --method DELETE repos/<o>/<r>/git/refs/heads/<branch>`，GitLab 用
   `glab api --hostname <host> --method DELETE projects/<url.PathEscape(o/r)>/repository/branches/<branch>`。
   **远端分支已不存在（404）时后端回 200 且 `deleted_remote: false`，只删本地 `refs/remotes/...` 跟踪引用**——
-  否则本地残留的 `origin/pr11` 会在列表与历史里永远删不掉。非 gh/glab 或未开平台开关时回退
+  否则本地残留的 `origin/topic-a` 会在列表与历史里永远删不掉。非 gh/glab 或未开平台开关时回退
   `git push --delete`（先 `ls-remote --heads` 查远端还在不在，--delete 必须放 `--end-of-options` **前面**，
   放后面会被 git 当成 refspec 报 `src refspec --delete does not match any`）。`prune_all` 走 `git fetch --prune`。
   拉取**没有二次确认**：它就是那颗拉取图标（`IconGitPull`：向下箭头落进托盘）的本意，
@@ -664,7 +664,8 @@
 
 - **工作树与变更请求（PR / MR）页签**：Git 面板顶部「工作树」与「PR/MR」是面板内的 `Mode`（不是 `RightTabKind`，不进 `rightTabs` 持久化）。四条约束：
   - **工作树建在 `.claude/worktrees/` 并写 `commonDir/info/exclude`**：不写 exclude 时 `status --untracked-files=all` 会把工作树里的文件全报成未跟踪；目录放在主仓内部是为了天然落在原工作区授权围栏内（`RepoScope` 的 `commonDir` 指向主仓 `.git` 也在授权内）。
-  - **工作树页签同时管本地/远程分支（`gitctl/branch.go` + `/api/git/branches/*`）**：远程分支（如 `origin/pr11`）可一键 `checkout --track -b <短名>` 检出到主目录、或直接 `worktree add --track -b` 建到独立工作树；已有本地分支也可单独建工作树（`existing_branch`）。检出远程分支时 `--track` 的起点必须传分支 ref（不能传提前解析好的 sha，否则 git 报 "starting point is not a branch"）。删除本地分支拒绝仍被任一工作树占用的分支并给出中文原因；分支写操作全部挂 `s.authed` + `gitScopeAllowed`（cwd 与仓库根围栏）。
+  - **工作树页签同时管本地/远程分支（`gitctl/branch.go` + `/api/git/branches/*`）**：远程分支（如 `origin/topic-a`）可一键 `checkout --track -b <短名>` 检出到主目录、或直接 `worktree add --track -b` 建到独立工作树；已有本地分支也可单独建工作树（`existing_branch`）。检出远程分支时 `--track` 的起点必须传分支 ref（不能传提前解析好的 sha，否则 git 报 "starting point is not a branch"）。删除本地分支拒绝仍被任一工作树占用的分支并给出中文原因；分支写操作全部挂 `s.authed` + `gitScopeAllowed`（cwd 与仓库根围栏）。
   - **查看某个工作树走 `useGitRepo(cwd, active, pinnedRepo)` 的第三参**：工作树目录在 `.claude/` 下、不在 `FindRepos` 扫描列表里，不 pin 住 `repo` 会被 `pickRepo` 弹回主仓库。
-  - **PR 只读轮询只发生在「PR/MR」页签可见且对应平台开关开启时**：45s 慢速拉快照、绝不 `fetch`、绝不后台自动 merge/push。合并必须二次确认并核对 `head_sha`（服务端合并前再取一次实时快照比对），head 变了回 409。
+  - **PR 只读轮询只发生在「PR/MR」页签可见且对应平台开关开启时**：45s 慢速拉快照、绝不 `fetch`、绝不后台自动 merge/push。合并必须二次确认并核对 `head_sha`（服务端合并前再取一次实时快照比对，**`handleForgeMerge` 复核必须调未缓存的 `Snapshot` 直连远端，不能走 `SnapshotCached`**），head 变了回 409。GitHub 与 GitLab 开关全关时 `PR/MR` 标签隐藏并在 `mode==="prs"` 时自动退回 `changes`。
+  - **CLI 状态与 PR/MR 缓存分层（切页签不重拉、切回来立即显示）**：CLI 登录态后端 `AuthStatusCached` 缓存 15s（登录/登出立即清、CLI 路径或版本变自动换 key，`?refresh=1` 强刷），前端 `lib/forgeAuth.ts` 模块级缓存跨设置页卸载保留；PR 列表与详情后端 `forge/pr_cache.go`（快照 45s、评论 20s、diff 按 `headSha` 作 key 缓存，ready/merge 成功后 `invalidatePR` 失效），前端 `lib/forgePulls.ts` 按 `cwd` 分桶保存列表、打开的详情、diff 与评论——切到「变更 / 历史 / 工作树」再切回 `PR/MR` 立即画缓存、后台静默刷新（15s 内不重发），手动「刷新」才传 `refresh=1` 强刷。
   - **会话动态 cwd 不能只读 `session.Cwd`**：`EnterWorktree`/`ExitWorktree` 在 CLI 进程内改目录，由 `ObserveTurnFrame` 观察 `tool_use_result` 的 `worktreePath`/`restoredCwd`（Exit 优先取 `restoredCwd`！）更新 `Session.UpdateCwd` 并 `Conversations.SetCwd`，恢复 `--resume` 必须按 `rec.Cwd`（claude 按 cwd 归档转录）。归档清理只回收 `IsCleanWorktree` 为真的托管工作树，保留分支。

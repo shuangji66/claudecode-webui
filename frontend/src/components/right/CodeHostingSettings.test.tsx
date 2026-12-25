@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeHostingSettings } from "./CodeHostingSettings";
 import * as forge from "../../lib/forge";
 import { useAppStore } from "../../store/useAppStore";
+import { resetForgeAuthCacheForTest } from "../../lib/forgeAuth";
 
 vi.mock("../../lib/forge", async (orig) => ({
   ...(await orig<typeof import("../../lib/forge")>()),
@@ -15,6 +16,7 @@ vi.mock("../../lib/forge", async (orig) => ({
 describe("CodeHostingSettings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetForgeAuthCacheForTest();
     useAppStore.setState({
       settings: { ...(useAppStore.getState().settings as object), github_enabled: false, gitlab_enabled: false } as never,
       settingsSaving: false,
@@ -61,5 +63,30 @@ describe("CodeHostingSettings", () => {
     const opt = await screen.findByRole("option", { name: "启用" });
     fireEvent.click(opt);
     await waitFor(() => expect(useAppStore.getState().saveSettings).toHaveBeenCalledWith({ github_enabled: true }));
+  });
+});
+
+describe("CodeHostingSettings CLI 状态缓存", () => {
+  beforeEach(() => {
+    resetForgeAuthCacheForTest();
+  });
+
+  it("组件卸载重挂后仍立即回显缓存的已登录状态（TTL 内不重复请求）", async () => {
+    vi.mocked(forge.fetchForgeAuth).mockResolvedValue({
+      github_enabled: false,
+      gitlab_enabled: false,
+      gh: { installed: true, version: "2.108.0", hosts: [{ host: "github.com", logged_in: true, state: "success", user: "shuangji66" }] },
+      glab: { installed: false, hosts: [] },
+    });
+    const first = render(<CodeHostingSettings />);
+    await screen.findByText("@shuangji66");
+    first.unmount();
+    const callsAfterFirst = vi.mocked(forge.fetchForgeAuth).mock.calls.length;
+
+    const second = render(<CodeHostingSettings />);
+    // 重挂瞬间（不等任何网络）已登录账号就已经在 DOM 里
+    expect(screen.getByText("@shuangji66")).toBeTruthy();
+    expect(vi.mocked(forge.fetchForgeAuth).mock.calls.length).toBe(callsAfterFirst);
+    second.unmount();
   });
 });

@@ -4,7 +4,6 @@ import { useSidebarStore } from "../../store/useSidebarStore";
 import { useT } from "../../lib/i18n";
 import { errText } from "../../lib/errors";
 import {
-  fetchForgeAuth,
   forgeLoginToken,
   forgeLogout,
   forgeOpenWebLoginTerminal,
@@ -12,6 +11,7 @@ import {
   type HostAuth,
 } from "../../lib/forge";
 import { SettingRow } from "../layout/settings/Section";
+import { invalidateForgeAuth, refreshForgeAuth, useForgeAuthStatus } from "../../lib/forgeAuth";
 import { openAppSettings } from "../../lib/openSettings";
 import { Button } from "../common/Button";
 import { Select } from "../common/Select";
@@ -344,30 +344,28 @@ export function CodeHostingSettings() {
   const saveSettings = useAppStore((s) => s.saveSettings);
   const showToast = useAppStore((s) => s.showToast);
 
-  const [overview, setOverview] = useState<{
-    gh: ForgeToolStatus;
-    glab: ForgeToolStatus;
-  } | null>(null);
+  const cached = useForgeAuthStatus();
+  const overview = cached ? { gh: cached.gh, glab: cached.glab } : null;
   const [loading, setLoading] = useState(false);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const res = await fetchForgeAuth();
-      setOverview({ gh: res.gh, glab: res.glab });
+      await refreshForgeAuth(force);
     } catch {
-      setOverview(null);
+      // 失败时保留已缓存的 overview 展示，不清成空白。
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void reload();
+    // 首次挂载：有缓存且未过期时 refreshForgeAuth(false) 直接复用，不发起请求。
+    void reload(false);
   }, [reload]);
 
   useEffect(() => {
-    const onFocus = () => void reload();
+    const onFocus = () => void reload(false);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [reload]);
@@ -381,7 +379,7 @@ export function CodeHostingSettings() {
     <div className="mt-4 border-t border-line pt-3">
       <div className="mb-2 flex items-center justify-between px-0.5">
         <h4 className="text-[12px] font-semibold text-ink">{t("代码托管（变更请求）", "Code hosting (change requests)")}</h4>
-        <Button size="sm" variant="ghost" icon={<IconRefresh size={12} className={loading ? "animate-spin" : ""} />} onClick={() => void reload()}>
+        <Button size="sm" variant="ghost" icon={<IconRefresh size={12} className={loading ? "animate-spin" : ""} />} onClick={() => void reload(true)}>
           {t("刷新", "Refresh")}
         </Button>
       </div>
@@ -393,7 +391,10 @@ export function CodeHostingSettings() {
         enabled={settings?.github_enabled === true}
         saving={saving}
         onToggleEnabled={(next) => void save({ github_enabled: next })}
-        onChanged={() => void reload()}
+        onChanged={() => {
+          invalidateForgeAuth();
+          void reload(true);
+        }}
       />
       <ToolAuthSection
         title="GitLab（MR）"
@@ -402,7 +403,10 @@ export function CodeHostingSettings() {
         enabled={settings?.gitlab_enabled === true}
         saving={saving}
         onToggleEnabled={(next) => void save({ gitlab_enabled: next })}
-        onChanged={() => void reload()}
+        onChanged={() => {
+          invalidateForgeAuth();
+          void reload(true);
+        }}
       />
 
       <SettingRow

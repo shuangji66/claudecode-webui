@@ -27,6 +27,64 @@ type HostAuth struct {
 	GitProtocol string `json:"git_protocol,omitempty"` // https / ssh（展示给用户的基本信息，非凭据）
 }
 
+type authStatusCacheEntry struct {
+	version string
+	hosts   []HostAuth
+	errStr  string
+	expires time.Time
+}
+
+// AuthStatusCached 带短时缓存（15s）与版本失效的登录态查询：
+// `/api/forge/auth` 每次都被切页重挂触发，现场 spawn gh/glab auth status 常需数百毫秒，
+// 导致代码托管页每次进入都要白等一轮「CLI 状态没有缓存」。OAuth 网页登录在面板外终端完成，
+// 所以仍保留短 TTL；面板内登录/登出、CLI 版本切换则立即失效或换 key。
+func (s *Service) AuthStatusCached(ctx context.Context, tool string, force bool) ([]HostAuth, error) {
+	m := s.managerFor(tool)
+	if m == nil || m.InstalledPath() == "" {
+		return nil, ErrNotInstalled
+	}
+	key := tool + "|" + m.InstalledPath() + "|" + m.ActiveVersion()
+	now := time.Now()
+	s.mu.Lock()
+	if s.authCache == nil {
+		s.authCache = make(map[string]authStatusCacheEntry)
+	}
+	if !force {
+		if e, ok := s.authCache[key]; ok && now.Before(e.expires) {
+			s.mu.Unlock()
+			return e.hosts, errFromCached(e.errStr)
+		}
+	}
+	s.mu.Unlock()
+
+	hosts, err := s.AuthStatus(ctx, tool)
+	errStr := ""
+	if err != nil {
+		errStr = err.Error()
+	}
+	s.mu.Lock()
+	s.authCache[key] = authStatusCacheEntry{version: m.ActiveVersion(), hosts: hosts, errStr: errStr, expires: now.Add(15 * time.Second)}
+	s.mu.Unlock()
+	return hosts, err
+}
+
+func errFromCached(s string) error {
+	if s == "" {
+		return nil
+	}
+	return errors.New(s)
+}
+
+func (s *Service) invalidateAuthStatus(tool string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.authCache {
+		if strings.HasPrefix(k, tool+"|") {
+			delete(s.authCache, k)
+		}
+	}
+}
+
 // AuthStatus 汇总 gh 或 glab 已登录主机列表。
 func (s *Service) AuthStatus(ctx context.Context, tool string) ([]HostAuth, error) {
 	m := s.managerFor(tool)
@@ -323,6 +381,7 @@ func (s *Service) LoginWithToken(ctx context.Context, tool, host, token string) 
 	if err := m.ExecStdin(cctx, token, args...); err != nil {
 		return err
 	}
+	s.invalidateAuthStatus(tool)
 	return nil
 }
 
@@ -339,6 +398,7 @@ func (s *Service) Logout(ctx context.Context, tool, host string) error {
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	_, _, err := m.Exec(cctx, "auth", "logout", "--hostname", host)
+	s.invalidateAuthStatus(tool)
 	return err
 }
 

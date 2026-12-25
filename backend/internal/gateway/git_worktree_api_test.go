@@ -46,12 +46,12 @@ func TestBranchManageAndExistingWorktreeRoutes(t *testing.T) {
 		return rec, out
 	}
 
-	rec, out := post("/api/git/branches/create", map[string]any{"cwd": repo, "branch": "pr11", "checkout": false})
+	rec, out := post("/api/git/branches/create", map[string]any{"cwd": repo, "branch": "topic-a", "checkout": false})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("branch create code=%d body=%s", rec.Code, rec.Body.String())
 	}
 	// 从已有分支建工作树。
-	rec, out = post("/api/git/worktrees/create", map[string]any{"cwd": repo, "existing_branch": "pr11"})
+	rec, out = post("/api/git/worktrees/create", map[string]any{"cwd": repo, "existing_branch": "topic-a"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("worktree from existing branch code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -59,14 +59,14 @@ func TestBranchManageAndExistingWorktreeRoutes(t *testing.T) {
 	if wtPath == "" {
 		t.Fatalf("missing worktree path in %v", out)
 	}
-	// 分支列表能看到 pr11 挂在工作树下。
+	// 分支列表能看到 topic-a 挂在工作树下。
 	recList := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recList, httptest.NewRequest(http.MethodGet, "/api/git/branches/manage?cwd="+repo, nil))
 	if recList.Code != http.StatusOK {
 		t.Fatalf("branches/manage code=%d", recList.Code)
 	}
 	// 占用中的分支删除报错。
-	recDel, _ := post("/api/git/branches/delete", map[string]any{"cwd": repo, "branch": "pr11"})
+	recDel, _ := post("/api/git/branches/delete", map[string]any{"cwd": repo, "branch": "topic-a"})
 	if recDel.Code == http.StatusOK {
 		t.Fatal("占用中分支删除应失败")
 	}
@@ -75,7 +75,7 @@ func TestBranchManageAndExistingWorktreeRoutes(t *testing.T) {
 	if recRem.Code != http.StatusOK {
 		t.Fatalf("worktree remove code=%d body=%s", recRem.Code, recRem.Body.String())
 	}
-	recDel2, _ := post("/api/git/branches/delete", map[string]any{"cwd": repo, "branch": "pr11", "force": true})
+	recDel2, _ := post("/api/git/branches/delete", map[string]any{"cwd": repo, "branch": "topic-a", "force": true})
 	if recDel2.Code != http.StatusOK {
 		t.Fatalf("branch delete after remove code=%d body=%s", recDel2.Code, recDel2.Body.String())
 	}

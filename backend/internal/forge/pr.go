@@ -437,6 +437,7 @@ func (s *Service) Ready(ctx context.Context, ref PRRef) error {
 		if err != nil {
 			return errors.New(cliErrMsg(err, se))
 		}
+		s.invalidatePR(ref)
 		return nil
 	case "gitlab":
 		// glab mr update --draft=false 把草稿标记为可评审
@@ -448,6 +449,7 @@ func (s *Service) Ready(ctx context.Context, ref PRRef) error {
 				return errors.New(cliErrMsg(err, se+"; "+se2))
 			}
 		}
+		s.invalidatePR(ref)
 		return nil
 	}
 	return errors.New("forge: 不支持的平台")
@@ -488,6 +490,7 @@ func (s *Service) Merge(ctx context.Context, ref PRRef, method, headSHA string, 
 		if err != nil {
 			return errors.New(cliErrMsg(err, se))
 		}
+		s.invalidatePR(ref)
 		return nil
 	case "gitlab":
 		// 合并 rebase 时 GitLab 会改写 head，与 --sha 互斥：先走 rebase 命令（如有必要）或直接拒绝。
@@ -509,6 +512,7 @@ func (s *Service) Merge(ctx context.Context, ref PRRef, method, headSHA string, 
 		if err != nil {
 			return errors.New(cliErrMsg(err, se))
 		}
+		s.invalidatePR(ref)
 		return nil
 	default:
 		return errors.New("forge: 不支持的平台")

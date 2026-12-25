@@ -44,7 +44,7 @@ func TestRemoteBranchDeleteCleansStaleLocalRefAndUsesGhCredentialHelper(t *testi
 	for _, args := range [][]string{
 		{"remote", "add", "origin", originDir},
 		{"push", "-q", "origin", "main:main"},
-		{"push", "-q", "origin", "main:refs/heads/pr11"},
+		{"push", "-q", "origin", "main:refs/heads/topic-a"},
 		{"fetch", "-q", "origin"},
 	} {
 		c := exec.Command("git", args...)
@@ -53,15 +53,15 @@ func TestRemoteBranchDeleteCleansStaleLocalRefAndUsesGhCredentialHelper(t *testi
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	// 在本地 bare origin 里直接删掉 pr11，模拟 GitHub 远端分支已被删，本地 origin/pr11 残留。
-	c = exec.Command("git", "--git-dir", originDir, "update-ref", "-d", "refs/heads/pr11")
+	// 在本地 bare origin 里直接删掉 topic-a，模拟 GitHub 远端分支已被删，本地 origin/topic-a 残留。
+	c = exec.Command("git", "--git-dir", originDir, "update-ref", "-d", "refs/heads/topic-a")
 	_ = c.Run()
 
 	if _, err := srv.d.Workspaces.Add(repo); err != nil {
 		t.Fatal(err)
 	}
 
-	// 配假 gh：删除 pr11 返回 404，以此验证走远端检查分支。
+	// 配假 gh：删除 topic-a 返回 404，以此验证走远端检查分支。
 	ghDir := filepath.Join(t.TempDir(), "gh")
 	srv.d.GH = clitool.New(clitool.ToolGH, ghDir)
 	ghBin := srv.d.GH.BinaryPath()
@@ -85,7 +85,7 @@ exit 1
 	}
 
 	body, _ := json.Marshal(map[string]any{
-		"cwd": repo, "ref": "refs/remotes/origin/pr11",
+		"cwd": repo, "ref": "refs/remotes/origin/topic-a",
 	})
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/git/remote-branch/delete", bytes.NewReader(body)))
@@ -97,10 +97,10 @@ exit 1
 	if resp["deleted_remote"] != false {
 		t.Fatalf("远端已不存在的分支 deleted_remote 应为 false: %v", resp)
 	}
-	// 本地跟踪引用 origin/pr11 必须已被清理。
-	out, _ := exec.Command("git", "-C", repo, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/pr11").Output()
+	// 本地跟踪引用 origin/topic-a 必须已被清理。
+	out, _ := exec.Command("git", "-C", repo, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/topic-a").Output()
 	if strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("本地 origin/pr11 跟踪引用未被清理: %q", string(out))
+		t.Fatalf("本地 origin/topic-a 跟踪引用未被清理: %q", string(out))
 	}
 }
 

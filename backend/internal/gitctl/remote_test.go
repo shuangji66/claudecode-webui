@@ -37,27 +37,27 @@ func TestPushSyncFetchPruneAndTrackingRefDelete(t *testing.T) {
 		t.Fatalf("upstream after -u = %q err=%v", up, err)
 	}
 
-	// 3. 模拟远端 pr11 被删 → 本地 origin/pr11 残留 → FetchPrune 清掉。
-	sha, err := RemoteBranchSha(ctx, root, "origin", "pr11", NetOpts{})
+	// 3. 模拟远端 topic-a 被删 → 本地 origin/topic-a 残留 → FetchPrune 清掉。
+	sha, err := RemoteBranchSha(ctx, root, "origin", "topic-a", NetOpts{})
 	if err != nil || sha == "" {
-		t.Fatalf("pr11 should exist remotely initially: %q %v", sha, err)
+		t.Fatalf("topic-a should exist remotely initially: %q %v", sha, err)
 	}
-	gitRunT(t, root, "--git-dir", origin, "update-ref", "-d", "refs/heads/pr11")
+	gitRunT(t, root, "--git-dir", origin, "update-ref", "-d", "refs/heads/topic-a")
 	// fetch --prune 前本地缓存还在
 	_ = Fetch(ctx, root)
-	if w, _ := run(ctx, root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/pr11"); strings.TrimSpace(w) == "" {
+	if w, _ := run(ctx, root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/topic-a"); strings.TrimSpace(w) == "" {
 		// Fetch 不应 prune；若已空说明 refspec 不同，直接手动确保存在
 		t.Log("tracking ref was absent after fetch (expected if refspec didn't cover it)")
 	}
 	// 手动造一条本地跟踪引用用于测 DeleteRemoteTrackingRef 只删引用不删本地分支
-	if err := CreateBranch(ctx, root, "keep-local-pr11", "main", false); err != nil {
+	if err := CreateBranch(ctx, root, "keep-local-topic-a", "main", false); err != nil {
 		t.Fatal(err)
 	}
-	gitRunT(t, root, "update-ref", "refs/remotes/origin/keep-local-pr11", "main")
-	if err := DeleteRemoteTrackingRef(ctx, root, "refs/remotes/origin/keep-local-pr11"); err != nil {
+	gitRunT(t, root, "update-ref", "refs/remotes/origin/keep-local-topic-a", "main")
+	if err := DeleteRemoteTrackingRef(ctx, root, "refs/remotes/origin/keep-local-topic-a"); err != nil {
 		t.Fatalf("DeleteRemoteTrackingRef: %v", err)
 	}
-	if exists, _ := WorktreeBranchExists(ctx, root, "keep-local-pr11"); !exists {
+	if exists, _ := WorktreeBranchExists(ctx, root, "keep-local-topic-a"); !exists {
 		t.Fatal("删除远程跟踪引用不应删除本地分支")
 	}
 	// 拒绝删 refs/heads 或 origin/HEAD
@@ -66,18 +66,18 @@ func TestPushSyncFetchPruneAndTrackingRefDelete(t *testing.T) {
 	}
 
 	// 4. DeleteRemoteBranchGit 远端删分支
-	if err := DeleteRemoteBranchGit(ctx, root, "origin", "pr11", NetOpts{}); err != nil {
+	if err := DeleteRemoteBranchGit(ctx, root, "origin", "topic-a", NetOpts{}); err != nil {
 		t.Fatalf("DeleteRemoteBranchGit: %v", err)
 	}
-	if sha, err := RemoteBranchSha(ctx, root, "origin", "pr11", NetOpts{}); err != nil || sha != "" {
-		t.Fatalf("remote pr11 should be gone: %q %v", sha, err)
+	if sha, err := RemoteBranchSha(ctx, root, "origin", "topic-a", NetOpts{}); err != nil || sha != "" {
+		t.Fatalf("remote topic-a should be gone: %q %v", sha, err)
 	}
 	// FetchPrune 清理残留
 	if err := FetchPrune(ctx, root, "origin", NetOpts{}); err != nil {
 		t.Fatalf("FetchPrune: %v", err)
 	}
-	if w, _ := run(ctx, root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/pr11"); strings.TrimSpace(w) != "" {
-		t.Fatalf("fetch --prune 后本地 origin/pr11 仍存在: %q", w)
+	if w, _ := run(ctx, root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/topic-a"); strings.TrimSpace(w) != "" {
+		t.Fatalf("fetch --prune 后本地 origin/topic-a 仍存在: %q", w)
 	}
 
 	// 5. 非快进 push 应被拒绝（不裸 force）

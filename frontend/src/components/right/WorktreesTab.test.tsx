@@ -41,10 +41,10 @@ const branchList: forge.BranchManageResponse = {
   local: [
     { name: "main", current: true, merged: true, checked_out_at: "/repo" },
     { name: "feat-a", current: false, merged: false, checked_out_at: "/repo/.claude/worktrees/feat-a" },
-    { name: "pr11", current: false, merged: false },
+    { name: "topic-a", current: false, merged: false },
   ],
   remote: [
-    { ref: "refs/remotes/origin/pr11", name: "origin/pr11", remote: true },
+    { ref: "refs/remotes/origin/topic-a", name: "origin/topic-a", remote: true },
     { ref: "refs/remotes/origin/feature/x", name: "origin/feature/x", remote: true },
   ],
 };
@@ -86,16 +86,16 @@ describe("WorktreesTab", () => {
     expect(onView).toHaveBeenCalledWith("/repo/.claude/worktrees/new-b");
   });
 
-  it("远程分支 origin/pr11 可一键检出为本地分支并回到主目录", async () => {
-    vi.mocked(forge.checkoutRemoteGitBranch).mockResolvedValue({ ok: true, branch: "pr11" });
+  it("远程分支 origin/topic-a 可一键检出为本地分支并回到主目录", async () => {
+    vi.mocked(forge.checkoutRemoteGitBranch).mockResolvedValue({ ok: true, branch: "topic-a" });
     const onView = vi.fn();
     render(<WorktreesTab cwd="/repo" viewCwd="/repo/.claude/worktrees/feat-a" active onViewWorktree={onView} />);
     fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
-    const row = (await screen.findByText("origin/pr11")).closest("div.rounded-md")!;
+    const row = (await screen.findByText("origin/topic-a")).closest("div.rounded-md")!;
     const btn = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "检出")!;
     fireEvent.click(btn);
     await waitFor(() =>
-      expect(forge.checkoutRemoteGitBranch).toHaveBeenCalledWith("/repo", "refs/remotes/origin/pr11"),
+      expect(forge.checkoutRemoteGitBranch).toHaveBeenCalledWith("/repo", "refs/remotes/origin/topic-a"),
     );
     expect(onView).toHaveBeenCalledWith("/repo");
   });
@@ -125,36 +125,36 @@ describe("WorktreesTab", () => {
     vi.mocked(forge.checkoutGitBranch).mockResolvedValue({ ok: true });
     vi.mocked(forge.renameGitBranch).mockResolvedValue({ ok: true });
     vi.mocked(forge.deleteGitBranch).mockResolvedValue({ ok: true });
-    vi.mocked(askPrompt).mockResolvedValue("pr11-renamed");
+    vi.mocked(askPrompt).mockResolvedValue("topic-a-renamed");
     render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
-    await screen.findByText("pr11");
+    await screen.findByText("topic-a");
 
     fireEvent.click(screen.getByRole("button", { name: "切换" }));
-    await waitFor(() => expect(forge.checkoutGitBranch).toHaveBeenCalledWith("/repo", "pr11"));
+    await waitFor(() => expect(forge.checkoutGitBranch).toHaveBeenCalledWith("/repo", "topic-a"));
 
-    fireEvent.click(screen.getByRole("button", { name: "管理分支 pr11" }));
+    fireEvent.click(screen.getByRole("button", { name: "管理分支 topic-a" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "重命名分支" }));
-    await waitFor(() => expect(forge.renameGitBranch).toHaveBeenCalledWith("/repo", "pr11", "pr11-renamed"));
+    await waitFor(() => expect(forge.renameGitBranch).toHaveBeenCalledWith("/repo", "topic-a", "topic-a-renamed"));
 
-    fireEvent.click(screen.getByRole("button", { name: "管理分支 pr11" }));
+    fireEvent.click(screen.getByRole("button", { name: "管理分支 topic-a" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "删除分支（-d 校验）" }));
-    await waitFor(() => expect(forge.deleteGitBranch).toHaveBeenCalledWith("/repo", "pr11", false));
+    await waitFor(() => expect(forge.deleteGitBranch).toHaveBeenCalledWith("/repo", "topic-a", false));
   });
 
   it("已有分支模式只列出未被工作树占用的分支", async () => {
     vi.mocked(forge.createGitWorktree).mockResolvedValue({
-      path: "/repo/.claude/worktrees/pr11",
-      branch: "pr11",
+      path: "/repo/.claude/worktrees/topic-a",
+      branch: "topic-a",
       base_commit: "abc",
     });
     render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
-    await screen.findByText("pr11");
+    await screen.findByText("topic-a");
     fireEvent.click(screen.getByRole("button", { name: "已有分支" }));
     fireEvent.click(screen.getByRole("button", { name: "创建并查看" }));
     await waitFor(() =>
       expect(forge.createGitWorktree).toHaveBeenCalledWith(
         "/repo",
-        expect.objectContaining({ existingBranch: "pr11" }),
+        expect.objectContaining({ existingBranch: "topic-a" }),
       ),
     );
   });
@@ -167,11 +167,11 @@ describe("WorktreesTab 远程分支删除与清理", () => {
     vi.mocked(forge.deleteGitRemoteBranch).mockResolvedValue({ ok: true, deleted_remote: true });
     render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
-    const row = (await screen.findByText("origin/pr11")).closest("div.rounded-md")!;
+    const row = (await screen.findByText("origin/topic-a")).closest("div.rounded-md")!;
     const btn = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!;
     fireEvent.click(btn);
     await waitFor(() =>
-      expect(forge.deleteGitRemoteBranch).toHaveBeenCalledWith("/repo", { ref: "refs/remotes/origin/pr11" }),
+      expect(forge.deleteGitRemoteBranch).toHaveBeenCalledWith("/repo", { ref: "refs/remotes/origin/topic-a" }),
     );
   });
 

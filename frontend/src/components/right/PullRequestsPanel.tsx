@@ -1,13 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
 import { errText } from "../../lib/errors";
 import { parseUnifiedDiff } from "../../lib/workspace";
 import {
   dismissForgePR,
-  fetchForgePulls,
-  fetchPRComments,
-  fetchPRDiff,
   forgePRMerge,
   forgePRReady,
   trackForgePR,
@@ -19,6 +16,15 @@ import { Select } from "../common/Select";
 import { WrapToggle } from "../common/WrapToggle";
 import { askConfirm } from "../common/SystemDialogs";
 import { IconChat, IconChevronLeft, IconExternal, IconGitPull, IconPlus, IconRefresh } from "../common/Icons";
+import {
+  closePRDetail,
+  loadPullsList,
+  openPRDetail,
+  refreshPRDetail,
+  setPRDetailTab,
+  setPullsListLocal,
+  usePullsBucket,
+} from "../../lib/forgePulls";
 
 
 interface Props {
@@ -32,91 +38,67 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
   const settings = useAppStore((s) => s.settings);
   const requestQuote = useAppStore((s) => s.requestQuote);
 
-  const [pulls, setPulls] = useState<PRSnapshot[]>([]);
-  const [loading, setLoading] = useState(false);
+  // 数据来自模块级缓存（按 cwd 分桶）：切到「变更 / 历史 / 工作树」再切回 PR/MR 时立即渲染上次的
+  // 列表、详情、diff 与评论，不再白等一轮 gh pr view。
+  const bucket = usePullsBucket(cwd);
+  const { pulls, discoveryError, loading, detail, detailTab, diffText, diffLoading, comments, commentsLoading } = bucket;
   const [error, setError] = useState("");
-  const [discoveryError, setDiscoveryError] = useState("");
   const [trackInput, setTrackInput] = useState("");
   const [trackOpen, setTrackOpen] = useState(false);
-
-  const [detail, setDetail] = useState<PRSnapshot | null>(null);
-  const [detailTab, setDetailTab] = useState<"overview" | "diff" | "comments">("overview");
-  const [diffText, setDiffText] = useState("");
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [comments, setComments] = useState<PRCommentItem[]>([]);
-  const [commentsLoading, setCommentsLoading] = useState(false);
   const [wrap, setWrap] = useState(true);
   const [actionBusy, setActionBusy] = useState(false);
-  const [mergeMethod, setMergeMethod] = useState("squash");
+  const [manualLoading, setManualLoading] = useState(false);
+  const [mergeMethod, setMergeMethod] = useState(() => detail?.merge_methods?.[0] || "squash");
 
-  const seqRef = useRef(0);
-
+  // refresh(force=false) 由 45s 慢轮询与切回页签触发：有新鲜缓存（15s 内）不发请求，过期则后台静默更新。
+  // 用户手动点右上角「刷新」按钮传 force=true 强制拉远端最新。
   const refresh = useCallback(
-    async (quiet = false) => {
-      if (!settings?.github_enabled && !settings?.gitlab_enabled) {
-        setPulls([]);
-        return;
-      }
-      const seq = ++seqRef.current;
-      if (!quiet) setLoading(true);
+    async (force = false) => {
+      if (!settings?.github_enabled && !settings?.gitlab_enabled) return;
       try {
-        const res = await fetchForgePulls(cwd);
-        if (seq !== seqRef.current) return;
-        setPulls(res.pulls ?? []);
-        setDiscoveryError(res.discovery_error || "");
+        await loadPullsList(cwd, { force, quiet: true });
         setError("");
       } catch (e) {
-        if (seq === seqRef.current) setError(errText(e));
-      } finally {
-        if (seq === seqRef.current) setLoading(false);
+        setError(errText(e));
       }
     },
     [cwd, settings?.github_enabled, settings?.gitlab_enabled],
   );
 
   useEffect(() => {
+    if (detail) setMergeMethod(detail.merge_methods?.[0] || "squash");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.ref.url]);
+
+  useEffect(() => {
     if (!active) return;
-    void refresh();
+    // 首次无任何缓存数据时显示 loading；有缓存时直接展示缓存，后台静默补新。
+    void loadPullsList(cwd, { force: false, quiet: false }).catch((e) => setError(errText(e)));
     // 只在面板可见时按 45s 慢速刷新远端状态（严格不做 fetch、不后台空跑）。
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       void refresh(true);
     }, 45000);
     return () => window.clearInterval(timer);
-  }, [active, refresh]);
+  }, [active, cwd, refresh]);
 
-  const loadDetailExtras = async (snap: PRSnapshot, tab: string) => {
-    if (tab === "diff") {
-      setDiffLoading(true);
-      try {
-        const res = await fetchPRDiff(snap.ref);
-        setDiffText(res.diff || "");
-      } catch (e) {
-        setDiffText("");
-        setError(errText(e));
-      } finally {
-        setDiffLoading(false);
-      }
-    } else if (tab === "comments") {
-      setCommentsLoading(true);
-      try {
-        const res = await fetchPRComments(snap.ref);
-        setComments(res.comments ?? []);
-      } catch (e) {
-        setComments([]);
-        setError(errText(e));
-      } finally {
-        setCommentsLoading(false);
-      }
+  const openDetail = async (snap: PRSnapshot, tab: "overview" | "diff" | "comments" = "overview") => {
+    setError("");
+    setMergeMethod(snap.merge_methods?.[0] || "squash");
+    try {
+      await openPRDetail(cwd, snap, tab);
+    } catch (e) {
+      setError(errText(e));
     }
   };
 
-  const openDetail = async (snap: PRSnapshot, tab: "overview" | "diff" | "comments" = "overview") => {
-    setDetail(snap);
-    setDetailTab(tab);
+  const reloadDetailFromServer = async () => {
     setError("");
-    setMergeMethod(snap.merge_methods?.[0] || "squash");
-    await loadDetailExtras(snap, tab);
+    try {
+      await refreshPRDetail(cwd);
+    } catch (e) {
+      setError(errText(e));
+    }
   };
 
   const addTrack = async () => {
@@ -137,8 +119,8 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
   const removeTrack = async (snap: PRSnapshot) => {
     try {
       await dismissForgePR(cwd, snap.ref.url);
-      setPulls((prev) => prev.filter((p) => p.ref.url !== snap.ref.url));
-      if (detail?.ref.url === snap.ref.url) setDetail(null);
+      setPullsListLocal(cwd, pulls.filter((p) => p.ref.url !== snap.ref.url));
+      if (detail?.ref.url === snap.ref.url) closePRDetail(cwd);
     } catch (e) {
       setError(errText(e));
     }
@@ -152,7 +134,8 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
     try {
       await forgePRReady(detail.ref);
       showToastSafe(t("已标记为可评审", "Marked ready for review"));
-      await openDetail(detail, "overview");
+      setMergeMethod(detail.merge_methods?.[0] || "squash");
+      await reloadDetailFromServer();
       await refresh(true);
     } catch (e) {
       setError(errText(e));
@@ -180,10 +163,7 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
       await forgePRMerge(detail.ref, { headSha: detail.head_sha, method: mergeMethod });
       showToastSafe(t("合并成功", "Merged"));
       await refresh(true);
-      const latest = await fetchForgePulls(cwd);
-      const found = (latest.pulls ?? []).find((p) => p.ref.url === detail.ref.url);
-      if (found) setDetail(found);
-      else setDetail((d) => (d ? { ...d, state: "MERGED", can_merge: false } : d));
+      await reloadDetailFromServer();
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -225,7 +205,7 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2 py-1.5">
           <button
             type="button"
-            onClick={() => setDetail(null)}
+            onClick={() => closePRDetail(cwd)}
             className="rounded-md p-0.5 text-muted hover:bg-black/5 hover:text-ink"
             aria-label={t("返回列表", "Back to list")}
           >
@@ -249,7 +229,7 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
           </button>
           <button
             type="button"
-            onClick={() => void openDetail(detail, detailTab)}
+            onClick={() => void reloadDetailFromServer()}
             className="rounded-md p-1 text-muted hover:bg-black/5 hover:text-ink"
             title={t("刷新", "Refresh")}
             aria-label={t("刷新详情", "Refresh detail")}
@@ -270,8 +250,7 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
               key={id}
               type="button"
               onClick={() => {
-                setDetailTab(id);
-                void loadDetailExtras(detail, id);
+                setPRDetailTab(cwd, id);
               }}
               className={`rounded-md px-2 py-1 text-[11px] ${detailTab === id ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"}`}
             >
@@ -473,12 +452,15 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
         </button>
         <button
           type="button"
-          onClick={() => void refresh()}
-          disabled={loading}
+          onClick={() => {
+            setManualLoading(true);
+            void refresh(true).finally(() => setManualLoading(false));
+          }}
+          disabled={loading || manualLoading}
           aria-label={t("刷新变更请求", "Refresh change requests")}
           className="rounded-md p-1 text-muted hover:bg-black/5 hover:text-ink"
         >
-          <IconRefresh size={13} className={loading ? "opacity-40" : ""} />
+          <IconRefresh size={13} className={loading || manualLoading ? "opacity-40" : ""} />
         </button>
       </div>
 

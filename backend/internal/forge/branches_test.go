@@ -82,3 +82,98 @@ esac
 		t.Fatal("非法分支名应拒绝")
 	}
 }
+
+func TestAuthStatusCachedAvoidsRepeatedSpawnAndInvalidatesOnForce(t *testing.T) {
+	dir := t.TempDir()
+	m := clitool.New(clitool.ToolGH, filepath.Join(dir, "gh"))
+	p := m.BinaryPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	countFile := filepath.Join(dir, "count")
+	script := `#!/bin/sh
+echo x >> "` + countFile + `"
+printf '{"hosts":{"github.com":[{"host":"github.com","login":"octocat","state":"success","active":true}]}}\n'
+`
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(m, nil)
+	ctx := context.Background()
+
+	// 连续三次普通查询：只应 spawn 一次 CLI。
+	for i := 0; i < 3; i++ {
+		hosts, err := svc.AuthStatusCached(ctx, clitool.ToolGH, false)
+		if err != nil || len(hosts) != 1 || hosts[0].User != "octocat" {
+			t.Fatalf("call %d: hosts=%+v err=%v", i, hosts, err)
+		}
+	}
+	b, _ := os.ReadFile(countFile)
+	if n := strings.Count(string(b), "x"); n != 1 {
+		t.Fatalf("expected 1 CLI spawn with cache, got %d", n)
+	}
+
+	// force=true 应重新 spawn。
+	_, _ = svc.AuthStatusCached(ctx, clitool.ToolGH, true)
+	b, _ = os.ReadFile(countFile)
+	if n := strings.Count(string(b), "x"); n != 2 {
+		t.Fatalf("expected 2 spawns after force refresh, got %d", n)
+	}
+
+	// invalidateAuthStatus 后再次查询也会重新 spawn（模拟登录/登出）。
+	svc.invalidateAuthStatus(clitool.ToolGH)
+	_, _ = svc.AuthStatusCached(ctx, clitool.ToolGH, false)
+	b, _ = os.ReadFile(countFile)
+	if n := strings.Count(string(b), "x"); n != 3 {
+		t.Fatalf("expected 3 spawns after invalidation, got %d", n)
+	}
+}
+
+func TestPRSnapshotCachedAndInvalidatedOnMerge(t *testing.T) {
+	dir := t.TempDir()
+	m := clitool.New(clitool.ToolGH, filepath.Join(dir, "gh"))
+	p := m.BinaryPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	countFile := filepath.Join(dir, "pr-count")
+	script := `#!/bin/sh
+echo "$@" >> "` + countFile + `"
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  printf '{"title":"t","body":"","url":"https://github.com/o/r/pull/1","state":"OPEN","isDraft":false,"author":{"login":"a"},"headRefName":"feat","baseRefName":"main","headRefOid":"abc1234","additions":1,"deletions":0}\n'
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "merge" ]; then
+  exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(m, nil)
+	ctx := context.Background()
+	ref := PRRef{Forge: "github", Host: "github.com", Owner: "o", Repo: "r", Number: 1, URL: "https://github.com/o/r/pull/1"}
+
+	// 3 次 SnapshotCached 只 spawn 1 次 pr view
+	for i := 0; i < 3; i++ {
+		snap, err := svc.SnapshotCached(ctx, ref, false)
+		if err != nil || snap.HeadSHA != "abc1234" {
+			t.Fatalf("snapshot call %d: %+v err=%v", i, snap, err)
+		}
+	}
+	b, _ := os.ReadFile(countFile)
+	if n := strings.Count(string(b), "pr view"); n != 1 {
+		t.Fatalf("expected 1 pr view spawn, got %d", n)
+	}
+
+	// Merge 成功后缓存立即失效，下一次 SnapshotCached 重新拉取
+	if err := svc.Merge(ctx, ref, "squash", "abc1234", false, false); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = svc.SnapshotCached(ctx, ref, false)
+	b, _ = os.ReadFile(countFile)
+	if n := strings.Count(string(b), "pr view"); n != 2 {
+		t.Fatalf("expected cache invalidated after merge (2 pr views), got %d", n)
+	}
+}

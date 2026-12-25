@@ -168,6 +168,14 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
   const [mode, setMode] = useState<Mode>("changes");
   /** 「分支」范围差异面板：覆盖在列表之上，点返回关闭。 */
   const [localScopeOpen, setLocalScopeOpen] = useState(false);
+
+  // GitHub / GitLab 开关都关闭时 PR/MR 标签隐藏；若当前正停在 PR/MR 页签，自动退回「变更」。
+  useEffect(() => {
+    if (!forgeEnabled && mode === "prs") {
+      setMode("changes");
+      setDiff(null);
+    }
+  }, [forgeEnabled, mode]);
   /** 主仓库根（进入某个 worktree 查看时保留，便于一键回到主目录）。 */
 
   const [message, setMessage] = useState("");
@@ -603,22 +611,24 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
         >
           {t("工作树", "Trees")}
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            resetListScroll();
-            setDiff(null);
-            setLocalScopeOpen(false);
-            setMode((m) => (m === "prs" ? "changes" : "prs"));
-          }}
-          aria-pressed={mode === "prs"}
-          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-            mode === "prs" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-          }`}
-          title={t("变更请求（GitHub PR / GitLab MR）", "Change requests (PR / MR)")}
-        >
-          {t("PR/MR", "PR/MR")}
-        </button>
+        {forgeEnabled && (
+          <button
+            type="button"
+            onClick={() => {
+              resetListScroll();
+              setDiff(null);
+              setLocalScopeOpen(false);
+              setMode((m) => (m === "prs" ? "changes" : "prs"));
+            }}
+            aria-pressed={mode === "prs"}
+            className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+              mode === "prs" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+            }`}
+            title={t("变更请求（GitHub PR / GitLab MR）", "Change requests (PR / MR)")}
+          >
+            {t("PR/MR", "PR/MR")}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -720,7 +730,7 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
             }}
           />
         </div>
-      ) : mode === "prs" ? (
+      ) : mode === "prs" && forgeEnabled ? (
         <PullRequestsPanel cwd={repoRoot || cwd} active={active} />
       ) : diff || diffLoading || diffError ? (
         <div className="flex min-h-0 flex-1 flex-col">
