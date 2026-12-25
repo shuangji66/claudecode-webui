@@ -213,8 +213,11 @@ LibreOffice 的替换链（`宋体→SimSun→Noto Serif CJK SC→…`）也全�
   引擎会静默用日文变体，而这一步是唯一能挡住它的。
 - **四款都要**（Serif/Sans × Regular/Bold）：缺 Bold 时 LibreOffice 会合成伪粗体
   （笔画发胖、字形变形），比缺字体更像「排版坏了」。
-- **字体安装失败不让引擎安装失败**：引擎本身是好的（英文文档、转格式都能用）。
-  字体状态单独报（`OfficeStatus.fonts`），设置页据此给「补装」的提示。
+- **字体安装与引擎安装拆开**：引擎（260MB）与字体（57MB）是运行时页里两行独立
+  运行时，各有自己的安装 / 取消 / 删除（`POST /api/office/fonts/install|cancel`、
+  `DELETE /api/office/fonts`）。**引擎安装不再顺带装字体**——否则「只想补 57MB
+  字体」会重下 260MB 引擎，「删了字体后重装引擎」又会把字体装回来。字体状态仍
+  单独报（`OfficeStatus.fonts`），缺字体时中文文档整页豆腐块，界面据此提示去装字体。
 - **npm 上的字体包不能用**：`noto-serif-sc` 是 707 个 woff2 切片，LibreOffice
   不认。Debian 的 `fonts-noto-cjk` 才是 OTC 合集。
 

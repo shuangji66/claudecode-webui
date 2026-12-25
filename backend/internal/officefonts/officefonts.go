@@ -238,6 +238,26 @@ func (m *Manager) Status() Status {
 	return st
 }
 
+// Remove 删除已安装的字体目录（正在安装时拒绝）。
+//
+// 字体与引擎是两份独立的运行时目录（<OfficeDir>/fonts 与 <OfficeDir>/office），
+// 删字体不碰引擎：用户可能只是想清掉 80MB，或者字体包换了要重装。
+func (m *Manager) Remove() error {
+	m.mu.Lock()
+	busy := m.busy
+	if !busy {
+		m.lastErr = ""
+	}
+	m.mu.Unlock()
+	if busy {
+		return errors.New("officefonts: 正在安装字体")
+	}
+	if err := os.RemoveAll(filepath.Join(m.dir, "fonts")); err != nil {
+		return fmt.Errorf("officefonts: 删除字体: %w", err)
+	}
+	return nil
+}
+
 // Install 下载并安装字体（同步，约 56MB）。
 //
 // 为什么同步而不是像引擎那样开后台任务：调用方是引擎的安装流程（已经是一个

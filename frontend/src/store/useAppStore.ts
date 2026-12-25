@@ -1336,8 +1336,8 @@ function applyRuntimeNotice(
       outdated
         ? tr(
             get().settings?.locale,
-            "本应用升级后，部分托管运行时需要更新，相关功能暂不可用（设置 → 运行时 / 设置 → MCP 可更新）",
-            "The app was upgraded, so some hosted runtimes need an update and their features are unavailable (update under Settings → Runtimes / Settings → MCP)",
+            "本应用升级后，部分托管运行时需要更新，相关功能暂不可用（设置 → 运行时 可更新）",
+            "The app was upgraded, so some hosted runtimes need an update and their features are unavailable (update under Settings → Runtimes)",
           )
         : tr(
             get().settings?.locale,

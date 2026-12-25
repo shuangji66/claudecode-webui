@@ -128,7 +128,7 @@ const officeInstructions = "内置 Office 能力：office_create（生成）、o
 	"**公式**：office_create 写进 xlsx 的公式不会因为保存就有了值，需要计算后的数字时调 office_recalculate 再读回。" +
 	"**旧格式**：.doc/.xls/.ppt 不能被 python 库读取，先用 office_convert 转成新格式再编辑。" +
 	"渲染失败（整页全透明或空白而内容本该有）时不要假装成功：如实说「内容与结构检查通过，视觉检查未完成」。" +
-	"**工具报「未安装」时不要去 pip install**：先调 office_env 看是引擎缺还是 Python 库缺，把「设置 → MCP → 内置 Office」这个入口告诉用户。"
+	"**工具报「未安装」时不要去 pip install**：先调 office_env 看是引擎缺还是 Python 库缺，把「设置 → 运行时」这个入口告诉用户。"
 
 // 文件扩展名 → 文档族。与 officebin 所用 CLI 的判据一致（扩展名决定文档类别）。
 var officeFamilies = map[string]string{
@@ -362,7 +362,7 @@ func officeToolDefs() []map[string]any {
 			"name": toolOfficeEnv,
 			"description": "查这台机器上 Office 工具链的状态：引擎装没装、Python 解释器在哪、python-docx / openpyxl / python-pptx 装没装。\n" +
 				"**调用任何 Office 工具之前先调它**，尤其是要生成文档时——它同时回答「生成」与「渲染」两条路各自能不能走。\n" +
-				"它缺什么就去「设置 → MCP → 内置 Office」点对应的安装按钮，**不要自己 pip install**：" +
+				"它缺什么就去「设置 → 运行时」点对应的安装按钮（内置 Office 引擎 / 中文字体 / Python 库），**不要自己 pip install**：" +
 				"系统 Python 是 EXTERNALLY-MANAGED（装什么都要 --break-system-packages），现场装一遍实测要 7 分钟且每一步都弹审批。\n" +
 				"也用于回答用户问「这些能力到底能不能用」。",
 			"inputSchema": map[string]any{
@@ -505,7 +505,7 @@ func (r *officeRunner) callTool(name string, rawArgs json.RawMessage) toolConten
 		return r.create(rawArgs)
 	}
 	if !r.mgr.Installed() {
-		return errResult("Office 运行时未安装：在「设置 → MCP → 内置 Office」里点「下载并启用」，" +
+		return errResult("Office 运行时未安装：在「设置 → 运行时」的「内置 Office 引擎」那一行点「安装」，" +
 			"装完新开一个对话即可。它需要 " + officebin.KitVersion + " 的引擎包（约 260MB）。")
 	}
 	switch name {
@@ -924,7 +924,7 @@ func (r *officeRunner) create(rawArgs json.RawMessage) toolContent {
 	}
 
 	if r.runtimes == nil || !r.runtimes.VenvInstalled() {
-		return errResult("Python 库未安装：在「设置 → 运行时」点「安装运行时」。" +
+		return errResult("Python 库未安装：在「设置 → 运行时」的「Python 库」那一行点「安装」。" +
 			"生成文档需要 python-docx / openpyxl / python-pptx，它们装在托管的 venv 里。")
 	}
 
@@ -1068,7 +1068,7 @@ func (r *officeRunner) env(rawArgs json.RawMessage) toolContent {
 		}
 	} else {
 		b.WriteString("引擎：**未安装**——office_render / office_convert / office_recalculate 都不可用。\n")
-		b.WriteString("  让用户去「设置 → MCP → 内置 Office」点「下载并启用」。\n")
+		b.WriteString("  让用户去「设置 → 运行时」的「内置 Office 引擎」那一行点「安装」。\n")
 	}
 
 	// Python 库（生成）：现在归 runtimebin 托管（托管 CPython + venv），
@@ -1083,10 +1083,10 @@ func (r *officeRunner) env(rawArgs json.RawMessage) toolContent {
 			b.WriteString("  **生成文档直接用 `python3 script.py`**（PATH 里第一个就是它），不要自己 pip install。\n")
 		case rs.Python.Installed:
 			b.WriteString("\nPython 库：**还没装齐**——托管解释器在，但缺第三方库。\n")
-			b.WriteString("  让用户去「设置 → MCP → 内置 Office」点「安装运行时」。\n")
+			b.WriteString("  让用户去「设置 → 运行时」的「Python 库」那一行点「安装」。\n")
 		default:
 			b.WriteString("\nPython 库：**未安装**——托管 CPython 还没有。\n")
-			b.WriteString("  让用户去「设置 → MCP → 内置 Office」点「安装运行时」（托管 node + Python，约 300MB）。\n")
+			b.WriteString("  让用户去「设置 → 运行时」装好 Node.js / Python 与 Python 库（约 300MB）。\n")
 			b.WriteString("  **不要自己 pip install**：系统 Python 是 EXTERNALLY-MANAGED，现场装实测 7 分钟且每条命令弹审批。\n")
 		}
 	}

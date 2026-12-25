@@ -3,6 +3,7 @@ package officebin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -265,12 +266,130 @@ func TestStartInstallRejectsUnsupported(t *testing.T) {
 }
 
 // fakeFonts 顶掉真的字体管理器（不需要 90MB 字体）。
-type fakeFonts struct{ dirs []string }
+type fakeFonts struct {
+	dirs      []string
+	installFn func(context.Context) error
+	removeFn  func() error
+}
 
-func (f fakeFonts) FontDirs() []string              { return f.dirs }
-func (f fakeFonts) Install(_ context.Context) error { return nil }
+func (f fakeFonts) FontDirs() []string { return f.dirs }
+func (f fakeFonts) Install(ctx context.Context) error {
+	if f.installFn != nil {
+		return f.installFn(ctx)
+	}
+	return nil
+}
+func (f fakeFonts) Remove() error {
+	if f.removeFn != nil {
+		return f.removeFn()
+	}
+	return nil
+}
 func (f fakeFonts) FontsStatus() (string, bool, bool, string, int64) {
 	return "test", len(f.dirs) > 0, false, "", 0
+}
+
+// 只装字体是独立的后台任务：POST 返回的那份快照里 running 必须已经是 true，
+// 否则前端不会开始轮询（一直停在「未安装」直到刷新）。
+func TestFontInstallRunsAndRemove(t *testing.T) {
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	removed := 0
+	m.SetFonts(fakeFonts{
+		installFn: func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		removeFn: func() error {
+			removed++
+			return nil
+		},
+	})
+	if err := m.StartFontInstall(); err != nil {
+		t.Fatalf("StartFontInstall: %v", err)
+	}
+	<-started
+	if st := m.Status(); st.Fonts == nil || !st.Fonts.Running {
+		t.Fatalf("安装开始后 running 应为 true: %+v", st.Fonts)
+	}
+	// 引擎安装与字体安装互斥：字体没装完时不该再起引擎安装（两者都写字体目录）。
+	if err := m.StartInstall(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("字体安装中 StartInstall 应回 ErrBusy，得到 %v", err)
+	}
+	close(release)
+	waitFontIdle(t, m)
+	if st := m.Status(); st.Fonts.Error != "" {
+		t.Fatalf("成功之后不该留错误: %q", st.Fonts.Error)
+	}
+	if err := m.RemoveFonts(); err != nil {
+		t.Fatalf("RemoveFonts: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("RemoveFonts 应调字体管理器 Remove 一次，得到 %d", removed)
+	}
+}
+
+// 取消只装字体：清掉 Running 与错误，不能留一句「context canceled」吓人。
+func TestCancelFontInstall(t *testing.T) {
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	m.SetFonts(fakeFonts{
+		installFn: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	if err := m.StartFontInstall(); err != nil {
+		t.Fatalf("StartFontInstall: %v", err)
+	}
+	<-started
+	if err := m.CancelFonts(); err != nil {
+		t.Fatalf("CancelFonts: %v", err)
+	}
+	waitFontIdle(t, m)
+	st := m.Status()
+	if st.Fonts == nil || st.Fonts.Running || st.Fonts.Error != "" {
+		t.Fatalf("取消后应空闲且无错误: %+v", st.Fonts)
+	}
+}
+
+// 没接字体管理器时直接拒绝，不要起一个必然失败的 goroutine。
+func TestStartFontInstallWithoutManager(t *testing.T) {
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartFontInstall(); err == nil {
+		t.Fatal("未接字体管理器时应报错")
+	}
+	if err := m.RemoveFonts(); err == nil {
+		t.Fatal("未接字体管理器时删除也应报错")
+	}
+}
+
+func waitFontIdle(t *testing.T, m *Manager) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := m.Status(); st.Fonts == nil || !st.Fonts.Running {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("字体任务没有在预期时间内结束")
 }
 
 // **`capabilities` 不能带 `--font-directory`**：它的参数校验是严格的

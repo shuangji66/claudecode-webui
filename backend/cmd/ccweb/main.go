@@ -261,7 +261,7 @@ func main() {
 	)
 
 	// 内置浏览器的运行时（固定版本 playwright 包 + Chromium/Firefox 内核）：
-	// 下载到数据目录，由「设置 → MCP → 内置浏览器」管理，不随包分发。
+	// 下载到数据目录，由「设置 → 运行时」管理，不随包分发。
 	browserMgr, err := browserbin.Open(cfg.BrowserDir)
 	if err != nil {
 		logger.Printf("启动失败: 初始化浏览器运行时目录: %v", err)
@@ -296,9 +296,10 @@ func main() {
 	officeMgr.SetRuntimes(runtimeAdapter{runtimeMgr})
 	browserMgr.SetRuntimes(runtimeMgr)
 
-	// 内置 Office 要用的中文字体（Noto Serif/Sans CJK SC）：跟着引擎一起装，
-	// 装在 OfficeDir 下的 fonts/ 里，由引擎的 `--font-directory` 传给 LibreOffice。
-	// 不装的话中文文档整页豆腐块（见 internal/officefonts 的包注释）。
+	// 内置 Office 要用的中文字体（Noto Serif/Sans CJK SC）：运行时页里独立的一项，
+	// 不跟引擎安装绑定（各自下载 / 取消 / 删除）。装在 OfficeDir 下的 fonts/ 里，
+	// 由引擎的 `--font-directory` 传给 LibreOffice。不装的话中文文档整页豆腐块
+	// （见 internal/officefonts 的包注释）。
 	fontsMgr, err := officefonts.Open(cfg.OfficeDir)
 	if err != nil {
 		logger.Printf("启动失败: 初始化 Office 字体目录: %v", err)

@@ -1,4 +1,4 @@
-// 「设置 → 运行时」的数据层：托管 Node.js 与 Python 的安装与状态。
+// 「设置 → 运行时」的数据层：托管语言运行时（Node.js / Python / Python 库）的安装与状态。
 //
 // 安装是后台任务（下 node 230MB、下 uv、下 CPython、建 venv 装库），接口立即返回，
 // 进度靠轮询 status——与 claude 版本下载、浏览器运行时同一套形态。

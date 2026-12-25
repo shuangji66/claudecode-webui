@@ -274,7 +274,7 @@ export function EngineUnavailableNote({
         {t("下载查看", "Download to view")}
       </button>
       <p className="mt-2 text-[10.5px] text-faint">
-        {t("引擎在「设置 → MCP → 内置 Office」里下载。", "Install the engine from Settings → MCP → Built-in Office.")}
+        {t("引擎在「设置 → 运行时」的「内置 Office 引擎」里下载。", "Install the engine from Settings → Runtimes → Built-in Office engine.")}
       </p>
       <p className="mt-1 flex items-center gap-1 text-[10.5px] text-faint">
         <IconExternal size={11} />

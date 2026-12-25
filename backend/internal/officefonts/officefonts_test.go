@@ -200,3 +200,34 @@ func TestExtractRealFace(t *testing.T) {
 		}
 	}
 }
+
+// 字体目录独立于引擎目录：Remove 只删 fonts/，engine 目录（office/）不能碰。
+func TestRemoveOnlyDeletesFontsDir(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := os.MkdirAll(m.FontDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.FontDir(), "x.otf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine := filepath.Join(dir, "office", "0.2.5")
+	if err := os.MkdirAll(engine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove(); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fonts")); !os.IsNotExist(err) {
+		t.Fatalf("fonts 目录应被删掉，stat err=%v", err)
+	}
+	if _, err := os.Stat(engine); err != nil {
+		t.Fatalf("引擎目录不应被字体删除波及: %v", err)
+	}
+	if st := m.Status(); st.Installed || st.Error != "" {
+		t.Fatalf("删除后应为未安装且无错误: %+v", st)
+	}
+}

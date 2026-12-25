@@ -123,7 +123,7 @@ func TestCallBrowserToolWithoutRuntime(t *testing.T) {
 	r := &browserRunner{mgr: mgr}
 
 	res := callBrowserTool(r, toolBrowserOpen, json.RawMessage(`{"url":"example.com"}`))
-	if !res.IsError || !strings.Contains(res.Content[0]["text"].(string), "设置 → MCP → 内置浏览器") {
+	if !res.IsError || !strings.Contains(res.Content[0]["text"].(string), "设置 → 运行时 → 内置浏览器") {
 		t.Fatalf("未安装时应给出安装指引: %+v", res)
 	}
 

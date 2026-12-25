@@ -10,7 +10,7 @@
 // 理由：运行时 260MB 且要装才可用。无条件注册的话，没装的用户每次新开会话都会
 // 多一个连不上的服务——MCP 握手失败是有超时的（实测约几百毫秒到几秒），
 // 而模型每次都拿到一份「这些工具不可用」的列表。装好之前它根本不该出现在配置里，
-// 所以这一条是「MCP 卡里点一下 → 下载 → 装完注册」的三段式，而不是别的服务那种
+// 所以这一条是「运行时页里点一下 → 下载 → 装完注册」的三段式，而不是别的服务那种
 // 「启动即注册、没装就报一句去装」。
 package gateway
 
@@ -180,6 +180,49 @@ func (s *Server) handleOfficeRemove(w http.ResponseWriter, r *http.Request) {
 		// 运行时已经删掉了，注册状态同步失败要说出来（否则界面写着已启用、
 		// 实际每次会话都在连一个不存在的服务）。
 		writeErr(w, "运行时已删除，但同步 MCP 配置失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, s.d.Office.Status())
+}
+
+// handleOfficeFontsInstall 单独下载并安装中文字体（后台任务，进度看 status.fonts）。
+//
+// 与引擎安装完全分开：字体 57MB、引擎 260MB；字体缺失（挂载/镜像失败）时只补字体，
+// 不该让人把引擎跟着重下一遍；装引擎也不会把字体顺带装回来。两条路共用
+// officebin.Manager 的互斥（同一时刻只跑一个 Office 后台任务）。
+func (s *Server) handleOfficeFontsInstall(w http.ResponseWriter, r *http.Request) {
+	if s.d.Office == nil {
+		writeErr(w, "内置 Office 未启用", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.d.Office.StartFontInstall(); err != nil {
+		writeOfficeError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Office.Status())
+}
+
+// handleOfficeFontsCancel 取消进行中的字体安装（幂等）。
+func (s *Server) handleOfficeFontsCancel(w http.ResponseWriter, r *http.Request) {
+	if s.d.Office == nil {
+		writeErr(w, "内置 Office 未启用", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.d.Office.CancelFonts(); err != nil {
+		writeOfficeError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Office.Status())
+}
+
+// handleOfficeFontsRemove 删除已安装的中文字体（不碰引擎）。
+func (s *Server) handleOfficeFontsRemove(w http.ResponseWriter, r *http.Request) {
+	if s.d.Office == nil {
+		writeErr(w, "内置 Office 未启用", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.d.Office.RemoveFonts(); err != nil {
+		writeOfficeError(w, err)
 		return
 	}
 	writeJSON(w, s.d.Office.Status())

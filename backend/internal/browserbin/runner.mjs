@@ -53,7 +53,7 @@ function loadPlaywright() {
   } catch (err) {
     throw new Error(
       `找不到 playwright 包（运行时目录 ${HERE}）：${err.message}。` +
-        '请在「设置 → MCP → 内置浏览器」里重新安装运行时。',
+        '请在「设置 → 运行时 → 内置浏览器」里重新安装运行时。',
     );
   }
   return pw;
@@ -202,7 +202,7 @@ async function ensureLaunched(args) {
     if (!/sandbox|SUID|operation not permitted|clone\(|Target page, context or browser has been closed|uid_map|EACCES/i.test(msg)) {
       throw new Error(
         `启动浏览器失败：${msg}。` +
-          '如果提示可执行文件不存在，请在「设置 → MCP → 内置浏览器」重新安装运行时。',
+          '如果提示可执行文件不存在，请在「设置 → 运行时 → 内置浏览器」重新安装运行时。',
       );
     }
     log(`内核在受限沙箱里起不来，降级重试（${msg.split('\n')[0]}）`);

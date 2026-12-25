@@ -525,11 +525,11 @@ func callBrowserTool(r *browserRunner, name string, rawArgs json.RawMessage) too
 			}
 		}
 		return okResult("浏览器运行时未安装（Playwright " + st.Playwright + "；缺 " +
-			strings.Join(missing, "、") + "）。在「设置 → MCP → 内置浏览器」里点安装，装完重开这个会话即可。")
+			strings.Join(missing, "、") + "）。在「设置 → 运行时 → 内置浏览器」里点安装，装完重开这个会话即可。")
 	}
 	if cmd != "status" && cmd != "close" {
 		if !r.mgr.Ready() {
-			return errResult("内置浏览器运行时未安装：请在「设置 → MCP → 内置浏览器」里点安装" +
+			return errResult("内置浏览器运行时未安装：请在「设置 → 运行时 → 内置浏览器」里点安装" +
 				"（固定 Playwright " + browserbin.PlaywrightVersion + " + Chromium 内核 " +
 				browserbin.Kernels[0].Version + "），装完重开这个会话即可")
 		}
@@ -574,7 +574,7 @@ func callBrowserTool(r *browserRunner, name string, rawArgs json.RawMessage) too
 				continue
 			}
 			return errResult("内置浏览器的 " + k.Label + " " + k.Version + " 在这台机器上起不来：" + k.Problem +
-				"。可以在「设置 → MCP → 内置浏览器」重新安装；如果仍然失败，多半是系统库版本不满足")
+				"。可以在「设置 → 运行时 → 内置浏览器」重新安装；如果仍然失败，多半是系统库版本不满足")
 		}
 	}
 

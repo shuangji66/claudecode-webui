@@ -1,7 +1,8 @@
-// 「设置 → MCP → 内置 Office」的数据层。
+// 「设置 → 运行时」里内置 Office 引擎与中文字体两项运行时的数据层。
 //
 // 内置 Office = 本二进制的 `mcp-office` 子命令（渲染 / 转格式 / 重算公式）+
-// 托管下载的 libreoffice-kit 运行时与预编译引擎。
+// 托管下载的 libreoffice-kit 运行时与预编译引擎；中文字体是同一份状态里的
+// `fonts` 字段，但有自己的下载 / 取消 / 删除接口（字体 57MB，补字体不该重下引擎）。
 //
 // 与内置浏览器那一套的**唯一区别**在注册时机：浏览器启动即注册（没装时工具会
 // 报一句去装），Office 装好之后才注册（没装时它根本不出现在 MCP 列表里）——
@@ -17,6 +18,10 @@ interface OfficeState {
   status: OfficeStatus | null;
   error: string | null;
   busy: boolean;
+  /** 字体安装 / 删除请求在途（与引擎的 busy 分开，两颗按钮互不连坐）。 */
+  fontsBusy: boolean;
+  /** 字体接口自身的失败（HTTP 层；安装任务失败在 status.fonts.error 里）。 */
+  fontsError: string | null;
 
   load: () => Promise<void>;
   install: () => Promise<void>;
@@ -24,6 +29,9 @@ interface OfficeState {
   remove: () => Promise<void>;
   /** 清掉升级后留下的旧版本运行时（当前版本保留）。 */
   prune: () => Promise<void>;
+  installFonts: () => Promise<void>;
+  cancelFonts: () => Promise<void>;
+  removeFonts: () => Promise<void>;
   setError: (msg: string | null) => void;
 }
 
@@ -38,6 +46,8 @@ export const useOfficeStore = create<OfficeState>((set) => {
     status: null,
     error: null,
     busy: false,
+    fontsBusy: false,
+    fontsError: null,
 
     load: async () => {
       try {
@@ -90,6 +100,41 @@ export const useOfficeStore = create<OfficeState>((set) => {
         apply(status);
       } catch (e) {
         set({ error: errText(e), busy: false });
+      }
+    },
+
+    // 字体三个动作都只更新 status（字体状态在 status.fonts 里），失败落 fontsError：
+    // 与引擎的 error 分开，补字体失败不能把整块 Office 引擎说成不可用。
+    installFonts: async () => {
+      set({ fontsBusy: true, fontsError: null });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/fonts/install", { method: "POST" });
+        set({ fontsBusy: false });
+        apply(status);
+      } catch (e) {
+        set({ fontsError: errText(e), fontsBusy: false });
+      }
+    },
+
+    cancelFonts: async () => {
+      set({ fontsBusy: true });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/fonts/cancel", { method: "POST" });
+        set({ fontsBusy: false });
+        apply(status);
+      } catch (e) {
+        set({ fontsError: errText(e), fontsBusy: false });
+      }
+    },
+
+    removeFonts: async () => {
+      set({ fontsBusy: true, fontsError: null });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/fonts", { method: "DELETE" });
+        set({ fontsBusy: false });
+        apply(status);
+      } catch (e) {
+        set({ fontsError: errText(e), fontsBusy: false });
       }
     },
 

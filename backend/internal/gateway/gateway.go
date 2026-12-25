@@ -544,6 +544,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/office/install", s.authed(s.handleOfficeInstall))
 	s.mux.HandleFunc("POST /api/office/cancel", s.authed(s.handleOfficeCancel))
 	s.mux.HandleFunc("POST /api/office/prune", s.authed(s.handleOfficePrune))
+	// 中文字体是独立的一项运行时（与引擎同属 officebin 的状态里，但安装流程完全拆开）：
+	// 单独装 / 取消 / 删，不因为补装 57MB 字体就把 260MB 引擎重下一遍。
+	s.mux.HandleFunc("POST /api/office/fonts/install", s.authed(s.handleOfficeFontsInstall))
+	s.mux.HandleFunc("POST /api/office/fonts/cancel", s.authed(s.handleOfficeFontsCancel))
+	s.mux.HandleFunc("DELETE /api/office/fonts", s.authed(s.handleOfficeFontsRemove))
 	s.mux.HandleFunc("DELETE /api/office", s.authed(s.handleOfficeRemove))
 	// 右侧栏 Office 预览：把工作区里的 Word / 演示文档用引擎转成 PDF。
 	// 与 `/api/fs/raw`（图片/PDF 原件）、`/api/fs/blob`（Office 原始字节）并列的

@@ -59,6 +59,10 @@ func (m *Manager) StartInstall() error {
 		m.mu.Unlock()
 		return ErrBusy
 	}
+	if m.fontRunning {
+		m.mu.Unlock()
+		return ErrBusy
+	}
 	if !EngineAvailable() {
 		m.mu.Unlock()
 		return fmt.Errorf("%w（%s/%s 没有预编译引擎包）", ErrUnsupported, runtime.GOOS, runtime.GOARCH)
@@ -133,6 +137,87 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob) {
 	m.resetSizeCache()
 	// 装好了才通知网关去注册 MCP 服务（失败的那条在上面的 return 里已经走掉了）。
 	m.fireReadyHook()
+}
+
+// StartFontInstall 启动一次「只装字体」的后台任务（进度与结果看 Status().Fonts）。
+//
+// 为什么单独一条路而不是复用 StartInstall：引擎 260MB，而字体 57MB；字体下载失败
+// （常见于镜像超时）时用户只需要补装字体，不该把整个引擎重下。与引擎安装互斥：
+// 两者都是同一份 Office 运行时的后台任务，同时跑会抢同一批镜像 / npm 资源并让
+// 状态（Phase / Fonts.Running）互相覆盖。
+func (m *Manager) StartFontInstall() error {
+	m.mu.Lock()
+	if m.fonts == nil {
+		m.mu.Unlock()
+		return errors.New("officebin: 未接字体管理器")
+	}
+	if m.fontRunning || (m.job != nil && m.job.running) {
+		m.mu.Unlock()
+		return ErrBusy
+	}
+	if _, _, running, _, _ := m.fonts.FontsStatus(); running {
+		m.mu.Unlock()
+		return ErrBusy
+	}
+	fonts := m.fonts
+	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
+	m.fontRunning = true
+	m.fontCancel = cancel
+	m.fontErr = ""
+	m.mu.Unlock()
+
+	go func() {
+		err := fonts.Install(ctx)
+		cancel()
+		switch {
+		case err == nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			// 取消/超时不算「装坏了」：清掉错误，界面只看到 stopped/未安装。
+			m.setFontErr(nil)
+		default:
+			m.setFontErr(err)
+		}
+		m.mu.Lock()
+		m.fontRunning = false
+		m.fontCancel = nil
+		m.mu.Unlock()
+	}()
+	return nil
+}
+
+// CancelFonts 取消进行中的只装字体任务（幂等）。
+func (m *Manager) CancelFonts() error {
+	m.mu.Lock()
+	cancel := m.fontCancel
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// RemoveFonts 删除已安装的中文字体（只动字体目录，不碰引擎）。
+func (m *Manager) RemoveFonts() error {
+	m.mu.Lock()
+	if m.fonts == nil {
+		m.mu.Unlock()
+		return errors.New("officebin: 未接字体管理器")
+	}
+	if m.fontRunning || (m.job != nil && m.job.running) {
+		m.mu.Unlock()
+		return ErrBusy
+	}
+	fonts := m.fonts
+	if _, _, running, _, _ := fonts.FontsStatus(); running {
+		m.mu.Unlock()
+		return ErrBusy
+	}
+	m.mu.Unlock()
+
+	if err := fonts.Remove(); err != nil {
+		return err
+	}
+	m.setFontErr(nil)
+	return nil
 }
 
 // install 走一条 npm install 把 kit + 当前平台的引擎装进运行时目录。
@@ -219,33 +304,14 @@ func (m *Manager) install(ctx context.Context, job *installJob) error {
 		return err
 	}
 
-	// **中文字体跟着引擎一起装**。不装的话中文文档整页是豆腐块（LibreOffice
-	// 的替换链只认字族名能解析到的字体，而 NAS 上通常没有中文衬线字体）。
+	// **中文字体不跟着引擎装**：引擎（260MB）与字体（57MB）是运行时页里两行
+	// 独立的运行时，各有自己的安装 / 取消 / 删除（StartFontInstall / RemoveFonts）。
+	// 合在一起会出现「只想补 57MB 字体却重下 260MB 引擎」、以及「删了字体之后
+	// 重装引擎又把字体装回来」——界面写着两项独立，行为就得独立。
 	//
-	// 失败**不**让整次安装失败：引擎本身是好的，能看英文文档、能转格式；
-	// 把「字体没装上」说成「引擎装失败」会让人放弃一个其实已经能用的功能。
-	// 字体自己的状态接口会如实报出来，设置页据此给一颗「补装字体」的按钮。
-	if err := m.installFonts(ctx, job); err != nil {
-		m.setFontErr(err)
-	}
-
-	// Python 库**不在这里装**：它们现在归 internal/runtimebin 管（托管 CPython
-	// + venv，见那边的包注释）。这里只管引擎这一件事，职责单一好排障：
-	// 「引擎起了但渲染失败」与「库没装所以生成不了」是两个完全不同的问题。
+	// Python 库同样不在这里装：归 internal/runtimebin 管（托管 CPython + venv）。
+	// 这里只管引擎这一件事，职责单一好排障。
 	return nil
-}
-
-// installFonts 中转给字体管理器（它自己管下载与校验）。
-func (m *Manager) installFonts(ctx context.Context, job *installJob) error {
-	m.mu.Lock()
-	fonts := m.fonts
-	m.mu.Unlock()
-	if fonts == nil {
-		// 单测装配：没有字体管理器就不装。
-		return nil
-	}
-	m.setPhase(job, PhaseInstalling, "正在下载中文字体（约 57MB）")
-	return fonts.Install(ctx)
 }
 
 // setFontErr 记下字体安装失败的原因（状态接口要能说出来）。

@@ -166,8 +166,16 @@ type Manager struct {
 	// fonts 是托管的中文字体（internal/officefonts）。为 nil 时（单测装配）
 	// 不加 --font-directory，行为与没有这个特性之前一致。
 	fonts FontProvider
-	// fontErr 是上一次字体安装失败的原因（引擎装成功、字体没装上时要能说出来）。
+	// fontErr 是上一次字体安装失败的原因（字体状态单独报，安装成功 / 取消时清掉）。
 	fontErr string
+	// fontRunning / fontCancel 是「安装字体」这个后台任务的在途标记与取消函数。
+	//
+	// 与引擎的 install 是**两个独立任务**（引擎安装不再顺带装字体，见 install.go）：
+	// 两者读写不同目录、各自在运行时页占一行，互不连带（只靠 ErrBusy 避免并发写
+	// 字体目录的冲突）。Running 必须在 goroutine 真正跑到 fonts.Install 之前就
+	// 为 true——否则 POST 返回的那份快照里 running=false，界面就不会开始轮询。
+	fontRunning bool
+	fontCancel  context.CancelFunc
 	// probing 保证同一时刻只跑一次自检。
 	//
 	// 用互斥量而不是 atomic.Bool：Probe 是**同步**调用，抢不到锁的调用方应该
@@ -227,6 +235,8 @@ type FontProvider interface {
 	FontDirs() []string
 	// Install 下载并安装字体（阻塞，由 ctx 控制取消）。
 	Install(ctx context.Context) error
+	// Remove 删除已安装的字体目录（正在安装时拒绝）。
+	Remove() error
 	// FontsStatus 是给状态接口的快照。
 	FontsStatus() (version string, installed, running bool, lastErr string, sizeBytes int64)
 }
@@ -493,6 +503,8 @@ func (m *Manager) Status() Status {
 	if hasJob {
 		snap = *m.job
 	}
+	fontRunning := m.fontRunning
+	fontErr := m.fontErr
 	m.mu.Unlock()
 
 	st := Status{
@@ -522,12 +534,14 @@ func (m *Manager) Status() Status {
 		st.Error = snap.err
 	}
 	if m.fonts != nil {
-		version, installed, running, lastErr, size := m.fonts.FontsStatus()
+		version, installed, running, _, size := m.fonts.FontsStatus()
 		st.Fonts = &FontStatus{
 			Version:   version,
 			Installed: installed,
-			Running:   running,
-			Error:     lastErr,
+			Running:   running || fontRunning,
+			// 以这里记的 fontErr 为准：字体安装任务经 setFontErr 收口，成功 / 取消时
+			// 清掉，不会留着旧错误。
+			Error:     fontErr,
 			SizeBytes: size,
 		}
 	}
