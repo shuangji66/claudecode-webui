@@ -67,6 +67,12 @@ func TestSessionToolRulesForScheduleAndBrowser(t *testing.T) {
 	if !slices.Contains(allow, "mcp__ccweb__todo_write") {
 		t.Fatalf("ccweb 的 todo_write 应预放行: %v", allow)
 	}
+	if !slices.Contains(allow, "mcp__ccweb__runtime_list") {
+		t.Fatalf("只读的 runtime_list 应预放行: %v", allow)
+	}
+	if slices.Contains(allow, "mcp__ccweb__runtime_register") {
+		t.Fatalf("runtime_register 会往 PATH/数据目录写可执行文件，绝不能预放行: %v", allow)
+	}
 }
 
 // 连接器：只放行目录里登记过、且真的在配置里的用户级服务。

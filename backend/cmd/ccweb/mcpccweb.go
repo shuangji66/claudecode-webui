@@ -110,7 +110,7 @@ const todoWriteHint = "\n\n" +
 	"简单问答和单步操作不要使用任务清单。"
 
 func ccwebInstructionsFor(conversationID string) string {
-	s := ccwebInstructions
+	s := ccwebInstructions + runtimeRegisterHint
 	if todoWriteEnabled() {
 		s += todoWriteHint
 	}
@@ -456,6 +456,7 @@ func ccwebToolDefs() []map[string]any {
 	if todoWriteEnabled() {
 		defs = append(defs, todoWriteToolDef())
 	}
+	defs = append(defs, runtimeToolDefs()...)
 	return defs
 }
 
@@ -505,6 +506,12 @@ func todoWriteToolDef() map[string]any {
 func callCcwebTool(name string, rawArgs json.RawMessage) toolContent {
 	if name == toolPresentFiles {
 		return presentFiles(rawArgs)
+	}
+	if name == "runtime_list" {
+		return runtimeListTool()
+	}
+	if name == "runtime_register" {
+		return runtimeRegisterTool(rawArgs)
 	}
 	if name == "group_history" {
 		return groupHistoryQuery(rawArgs)

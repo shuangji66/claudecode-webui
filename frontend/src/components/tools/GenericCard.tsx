@@ -37,7 +37,7 @@ export function GenericBody({ item }: { item: ToolItem }) {
   const t = useT();
   const locale = useLocale();
   const parts = useMemo(
-    () => describeToolInput(item.input, t, locale, { keepDescription: true }),
+    () => describeToolInput(item.input, t, locale, { keepDescription: true, toolName: item.name }),
     [item.input, t, locale],
   );
   // 审查类技能（context: fork）的结果是 JSON findings 数组：摊成代码块等于让手机

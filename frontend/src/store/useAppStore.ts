@@ -135,6 +135,7 @@ import {
   watchedGitCwds,
 } from "./gitWatch";
 import { useScheduleStore } from "./useScheduleStore";
+import { useRuntimeRegistryStore } from "./useRuntimeRegistryStore";
 
 // 过程态（沉默计时 / 本地在干活）住在 store/`liveState`，**不在这里重新导出**：
 // 组件的 import 直接指向那一份，才看得出它跟 store state 无关。
@@ -1409,7 +1410,9 @@ function openSystemChannel(): void {
         // mcp-ccweb 建任务，都要让开着这一页的设备重拉一次（见坑库 schedule-titles）。
         ev.kind === "schedules.changed" ||
         // 模型 terminal_open 打开的 agent 终端：载荷自带对话 id，切到那条对话时补开标签。
-        ev.kind === "terminal.open"
+        ev.kind === "terminal.open" ||
+        // 模型通过 runtime_register 注册、或别的设备删了运行时：重拉运行时注册表。
+        ev.kind === "runtimes.changed"
       ) {
         useAppStore.getState().applyEvent("", ev);
       }
@@ -5345,6 +5348,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 走 store 自身的动作而不是在 SchedulePage 里接：这一页可能根本没打开，
         // 而下次打开时 `load()` 会再拉一次；开着的时候收到就刷新。
         void useScheduleStore.getState().load();
+        return;
+      }
+      case "runtimes.changed": {
+        // 走 store 自身 load 重拉：本页没打开时调用无副作用，打开时更新到最新清单。
+        void useRuntimeRegistryStore.getState().load();
         return;
       }
       case "conversation.title": {

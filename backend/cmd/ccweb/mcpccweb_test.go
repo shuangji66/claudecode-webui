@@ -193,15 +193,15 @@ func TestMCPCcwebToolDefs(t *testing.T) {
 	}
 	result, _ := resp.Result.(map[string]any)
 	tools, _ := result["tools"].([]map[string]any)
-	if len(tools) != 6 {
-		t.Fatalf("工具数 = %d, want 6", len(tools))
+	if len(tools) != 8 {
+		t.Fatalf("工具数 = %d, want 8", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
 		names[name] = true
 	}
-	for _, want := range []string{"schedule_create", "schedule_list", "schedule_edit", "present_files", "session_search", "session_read"} {
+	for _, want := range []string{"schedule_create", "schedule_list", "schedule_edit", "present_files", "session_search", "session_read", "runtime_list", "runtime_register"} {
 		if !names[want] {
 			t.Fatalf("缺少工具 %s", want)
 		}
@@ -317,7 +317,7 @@ func TestMCPCcwebHandshakeCarriesInstructions(t *testing.T) {
 	}
 	result, _ := resp.Result.(map[string]any)
 	s, _ := result["instructions"].(string)
-	if s != ccwebInstructions {
+	if s != ccwebInstructions+runtimeRegisterHint {
 		t.Fatalf("initialize 必须带 instructions: %q", s)
 	}
 	// 普通对话里**不能**出现机器人那段追加提示：那正好是宿主刻意不做的

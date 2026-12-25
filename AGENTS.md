@@ -132,6 +132,7 @@
 | [debug-mode.md](docs/pitfalls/debug-mode.md) | 调试模式 4.25 |
 | [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
 | [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
+| [runtimes.md](docs/pitfalls/runtimes.md) | 运行时注册制门面（内置托管统一接口）与自定义运行时（模型备货 + runtime_register 审批落位） |
 | [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器）4.28 |
 | [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接 / Telegram 长轮询、凭据错误判定、IM 侧审批、入站图片与文件、BOT 页展示） |
 
@@ -364,6 +365,11 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       危险检查），前缀里的括号/冒号/星号会拼出被 CLI 静默忽略的畸形规则；**空格也不行**
       ——`--allowedTools` 是逗号拼接的单个参数，`git status` 这种带空格的前缀在 CLI 那边会被
       切分成两条规则、结果两条都失效（见坑库 sandbox）。
+- [ ] 碰了运行时页或自定义运行时？内置七项走 `runtimereg` + 统一门面，**旧 `/api/browser` 等接口不删**
+      （MCP 页卡片与首屏横幅还在读）；删 Office / Node / Python 后仍跑 `EnsureOfficeMCP()`，删沙箱仍走
+      `applySandbox(false)` 重开存活会话。`runtime_register` **绝不进 `ccwebAllowedTools`**，
+      内部 RPC 只认 unix 通道；自定义区只展示信息 + 「删除」，绝不加安装/重装/更新按钮
+      （见坑库 [runtimes.md](docs/pitfalls/runtimes.md)）。
 - [ ] 是否补了测试（纯函数优先，组件用 Testing Library）？
 - [ ] `make test` 与 `npx tsc --noEmit` 是否都通过？
 - [ ] 排查「偶发白屏 / React #185」时，是否改用 `make diag` 取证版拿可读栈？

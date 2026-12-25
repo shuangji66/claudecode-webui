@@ -29,6 +29,17 @@ import { formatDurationWords } from "./elapsed";
 import { languageForPath } from "./highlight";
 import type { Locale } from "./i18n";
 import type { BashParam } from "./bashParams";
+import {
+  RUNTIME_REGISTER_TOOL,
+  runtimeBinsOf,
+  runtimeForceOf,
+  runtimeSourceRefOf,
+  runtimeSourceTypeLabel,
+  runtimeSourceTypeOf,
+  runtimeStagingDirOf,
+  runtimeVersionOf,
+  runtimeNameOf,
+} from "./runtimeTools";
 
 /** 一枚胶囊：`超时 5 分`、`后台运行`、`跳出沙箱`。 */
 export type InputPill = BashParam;
@@ -167,11 +178,18 @@ export function describeToolInput(
   input: unknown,
   t: (zh: string, en?: string) => string,
   locale: Locale = "zh",
-  opts: { keepDescription?: boolean; labels?: Record<string, string> } = {},
+  opts: { keepDescription?: boolean; labels?: Record<string, string>; toolName?: string } = {},
 ): InputPart[] {
   const rec = record(input);
   // 不是对象（老版本 / 被改坏的载荷）：只能原样给出去，调用方按 JSON 渲染。
   if (!rec) return input === undefined ? [] : [{ kind: "json", key: "input", label: t("参数", "Input"), json: pretty(input) }];
+
+  // `runtime_register` 专属渲染：bins 是 [{name, path}] 嵌套数组，按通用形状会摊成一大块
+  // JSON；用户审批时真正要看的是「叫什么名/版本、干什么用、从哪来、暴露哪几条命令」。
+  // 未收录进这里的其余字段仍走下方通用分支，绝不吞参数。
+  if (opts.toolName === RUNTIME_REGISTER_TOOL) {
+    return describeRuntimeRegisterInput(rec, t, locale, opts.keepDescription);
+  }
 
   const parts: InputPart[] = [];
   const consumed = new Set<string>();
@@ -302,4 +320,74 @@ function pretty(v: unknown): string {
   } catch {
     return String(v);
   }
+}
+
+function describeRuntimeRegisterInput(
+  rec: Record<string, unknown>,
+  t: (zh: string, en?: string) => string,
+  locale: Locale,
+  keepDescription?: boolean,
+): InputPart[] {
+  const parts: InputPart[] = [];
+  const consumed = new Set<string>();
+  const eat = (...keys: string[]) => keys.forEach((k) => consumed.add(k));
+  const name = runtimeNameOf(rec);
+  const version = runtimeVersionOf(rec);
+
+  // 第一行：工具名胶囊 + 版本胶囊 + 来源类型胶囊。
+  const headPills: InputPill[] = [];
+  if (name) headPills.push({ label: name, tone: "info" });
+  if (version) headPills.push({ label: `v${version}`, tone: "info" });
+  headPills.push({ label: runtimeSourceTypeLabel(runtimeSourceTypeOf(rec), t), tone: "info" });
+  parts.push({ kind: "pills", key: "identity", label: t("工具与来源", "Tool & source"), pills: headPills });
+  eat("name", "version", "source_type");
+
+  const desc = str(rec.description).trim();
+  if (keepDescription && desc) {
+    parts.push({ kind: "text", key: "description", label: t("用途说明", "Description"), text: desc });
+  }
+  eat("description");
+
+  const ref = runtimeSourceRefOf(rec);
+  if (ref) {
+    parts.push({ kind: "text", key: "source_ref", label: t("来源地址 / 包", "Source"), text: ref });
+    eat("source_ref");
+  }
+
+  const binSpecs = runtimeBinsOf(rec);
+  if (binSpecs.length > 0) {
+    parts.push({
+      kind: "pills",
+      key: "bins",
+      label: t("注册的命令", "Commands"),
+      pills: binSpecs.map((b) => ({ label: b.path ? `${b.name}（${b.path}）` : b.name, tone: "info" })),
+    });
+  }
+  eat("bins");
+
+  const stage = runtimeStagingDirOf(rec);
+  if (stage) {
+    // 暂存目录只读搬入（模型在 Bash 里下载好的目录），不当工作区文件路径去查体积。
+    parts.push({ kind: "text", key: "staging_dir", label: t("暂存目录", "Staging dir"), text: stage });
+    eat("staging_dir");
+  }
+
+  if (runtimeForceOf(rec)) {
+    parts.push({
+      kind: "pills",
+      key: "force",
+      label: t("覆盖重装", "Force overwrite"),
+      pills: [{ label: t("同名同版本强制覆盖", "Overwrite same version"), tone: "warn" }],
+    });
+  }
+  eat("force");
+
+  // 未识别的其余字段按通用形状兜底，保证后端新增字段不丢。
+  if (Object.keys(rec).some((k) => !consumed.has(k))) {
+    const rest = describeToolInput(rec, t, locale, { keepDescription: true });
+    for (const p of rest) {
+      if (!consumed.has(p.key)) parts.push(p);
+    }
+  }
+  return parts;
 }

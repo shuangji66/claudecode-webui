@@ -5,6 +5,7 @@ import { IconAlert, IconShield, IconSubagent } from "../common/Icons";
 import { useAppStore } from "../../store/useAppStore";
 import { subagentLabel } from "../../lib/subagents";
 import { describeToolInput } from "../../lib/toolInput";
+import { runtimePermissionTitle } from "../../lib/runtimeTools";
 import { InputBody } from "./InputBody";
 
 export interface PermissionReply {
@@ -58,7 +59,7 @@ export function PermissionPanel({ perm, onReply }: Props) {
    * 正文的每一块。`description` 不在这里——它已经在标题下面显示过一次，摊进正文
    * 就是同一句话说两遍（`Skill` 的那份更是整段技能说明，见 `SkillView`）。
    */
-  const parts = useMemo(() => describeToolInput(perm.input, t, locale), [perm.input, t, locale]);
+  const parts = useMemo(() => describeToolInput(perm.input, t, locale, { toolName: perm.tool_name }), [perm.input, t, locale, perm.tool_name]);
   /**
    * `description` 要不要显示。技能审批里它是**技能清单那段说明**（实测 `claude-api`
    * 那条 1000+ 字符），不是这次调用要执行什么：铺开它会把卡撑到浮层之外、把按钮挤掉。
@@ -106,7 +107,7 @@ export function PermissionPanel({ perm, onReply }: Props) {
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
           <IconAlert size={15} />
         </span>
-        <span className="shrink-0">{t("需要授权：", "Permission required: ")}{perm.display_name || perm.tool_name}</span>
+        <span className="shrink-0">{t("需要授权：", "Permission required: ")}{runtimePermissionTitle(perm.tool_name, t) ?? perm.display_name ?? perm.tool_name}</span>
         {agentId && (
           <button
             type="button"

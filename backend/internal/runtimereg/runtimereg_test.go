@@ -1,0 +1,83 @@
+package runtimereg
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"ccweb/backend/internal/runtimebin"
+	"ccweb/backend/internal/sandboxbin"
+)
+
+func TestBuiltinCapabilitiesAndIDs(t *testing.T) {
+	dir := t.TempDir()
+	lang, err := runtimebin.Open(filepath.Join(dir, "runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := sandboxbin.New(filepath.Join(dir, "sandbox"))
+	r := New(Deps{Lang: lang, Sandbox: sb})
+
+	items := r.Builtin(context.Background())
+	if len(items) != 7 {
+		t.Fatalf("内置运行时应固定 7 项，实际 %d", len(items))
+	}
+	seen := map[string]bool{}
+	for _, it := range items {
+		seen[it.ID] = true
+		switch it.ID {
+		case IDLibs:
+			if it.CanUpdate || it.CanCheck {
+				t.Fatalf("libs 不应有独立更新/检查按钮: %+v", it)
+			}
+		case IDSandbox:
+			if it.CanCancel {
+				t.Fatalf("sandbox 同步安装不支持取消: %+v", it)
+			}
+		}
+	}
+	for _, want := range []string{IDSandbox, IDNode, IDPython, IDLibs, IDBrowser, IDOffice, IDFonts} {
+		if !seen[want] {
+			t.Fatalf("缺少内置 id %s", want)
+		}
+	}
+
+	if err := r.Install(context.Background(), "bogus"); !errors.Is(err, ErrUnknownID) {
+		t.Fatalf("未知 id 应报 ErrUnknownID，实际 %v", err)
+	}
+	if err := r.Update(context.Background(), IDLibs); !errors.Is(err, ErrUnsupportedAction) {
+		t.Fatalf("libs update 应报 ErrUnsupportedAction，实际 %v", err)
+	}
+	if err := r.Cancel(IDSandbox); !errors.Is(err, ErrUnsupportedAction) {
+		t.Fatalf("sandbox cancel 应报 ErrUnsupportedAction，实际 %v", err)
+	}
+}
+
+func TestBuiltinReadsInstalledNodeState(t *testing.T) {
+	dir := t.TempDir()
+	lang, err := runtimebin.Open(filepath.Join(dir, "runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 伪造 node 已装：NodeBin 与 NpmBin 是文件即可让 NodeInstalled() 为真。
+	st := lang.Status()
+	if err := os.MkdirAll(filepath.Dir(st.Node.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.Node.Path, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.Node.NpmPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := New(Deps{Lang: lang})
+	for _, it := range r.Builtin(context.Background()) {
+		if it.ID == IDNode {
+			if !it.Installed || !it.CanRemove || it.Version == "" {
+				t.Fatalf("已装 node 状态不对: %+v", it)
+			}
+		}
+	}
+}

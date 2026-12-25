@@ -29,6 +29,7 @@ import (
 	"ccweb/backend/internal/claudebin"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/conversation"
+	"ccweb/backend/internal/customruntime"
 	"ccweb/backend/internal/envpath"
 	"ccweb/backend/internal/gateway"
 	"ccweb/backend/internal/gitctl"
@@ -293,6 +294,13 @@ func main() {
 		rp = append(rp, runtimebin.PyPkg{Name: p.Name, Version: p.Version})
 	}
 	runtimeMgr.SetPyPackages(rp)
+	// 自定义命令行运行时（模型用 Bash 备货到 /tmp 后调 runtime_register 落位到这里）。
+	// 只负责本地落位/软链/清单，主进程绝不替模型下载。
+	customRTMgr, err := customruntime.Open(filepath.Join(cfg.RuntimeDir, "custom"))
+	if err != nil {
+		logger.Printf("启动失败: 初始化自定义运行时目录: %v", err)
+		os.Exit(1)
+	}
 	officeMgr.SetRuntimes(runtimeAdapter{runtimeMgr})
 	browserMgr.SetRuntimes(runtimeMgr)
 
@@ -536,8 +544,12 @@ func main() {
 	//     EXTERNALLY-MANAGED（pip 装什么都得 --break-system-packages），
 	//     所以这一条是「能不能生成文档」的分水岭。
 	// 每次建会话现算：用户可能刚在设置页装完，下一条新会话就该用上。
+	//  3. 自定义运行时的统一 bin 目录（runtime_register 只把声明过的命令软链进来）——
+	//     **排在托管 node / python 之后**：第三方命令绝不顶掉托管底座。每次建会话现算，
+	//     新会话直接敲命令名即可；正在跑的会话由 runtime_register 返回绝对路径。
 	mgr.SetExtraPathDirs(func() []string {
-		return append(sandboxMgr.PathDirs(), runtimeMgr.PathDirs()...)
+		dirs := append(sandboxMgr.PathDirs(), runtimeMgr.PathDirs()...)
+		return append(dirs, customRTMgr.BinDir())
 	})
 
 	// 附件目录要额外授权给模型（`--add-dir`）。
@@ -605,11 +617,12 @@ func main() {
 		Office:  officeMgr,
 		// 右侧栏 Office 预览（引擎 → PDF）。引擎没装时 Enabled() 为假，
 		// `/api/fs/office` 回 503，前端退回内置解析器。
-		OfficePreview: officePreview,
-		Runtimes:      runtimeMgr,
-		Usage:         usageStore,
-		Sandbox:       sandboxMgr,
-		Plugins:       pluginMgr,
+		OfficePreview:  officePreview,
+		Runtimes:       runtimeMgr,
+		CustomRuntimes: customRTMgr,
+		Usage:          usageStore,
+		Sandbox:        sandboxMgr,
+		Plugins:        pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
 		// token 由飞牛在启动 cmd/main 时注入，这里传函数每次现读。
 		Dirs: trimapi.New(cfg.TrimSocket, cfg.TrimAppName, cfg.TrimToken),

@@ -89,6 +89,9 @@ var ccwebAllowedTools = []string{
 	"mcp__" + mcpCcwebServer + "__session_search",
 	"mcp__" + mcpCcwebServer + "__session_read",
 	"mcp__" + mcpCcwebServer + "__todo_write",
+	// runtime_list 只读运行时状态，预放行；runtime_register 会往 PATH 与数据目录
+	// 写入可执行文件，**绝不预放行**，必须走 can_use_tool 让用户看清来源与版本再批。
+	"mcp__" + mcpCcwebServer + "__runtime_list",
 }
 
 // CcwebToolRules 返回注册后该预先放行的工具名。
@@ -120,6 +123,18 @@ func (s *Server) EnsureCcwebMCP() error {
 	if s.d.Cfg.SchedulesFile != "" {
 		env["CCWEB_SCHEDULES_FILE"] = s.d.Cfg.SchedulesFile
 	}
+	if s.d.Cfg.AdminSock != "" {
+		env["CCWEB_ADMIN_SOCK"] = s.d.Cfg.AdminSock
+	}
+	if s.d.Cfg.BaseURL != "" {
+		env["CCWEB_BASEURL"] = s.d.Cfg.BaseURL
+	}
+	if s.d.Cfg.AuthToken != "" {
+		env["CCWEB_AUTH_TOKEN"] = s.d.Cfg.AuthToken
+	}
+	if s.d.Cfg.RuntimeDir != "" {
+		env["CCWEB_RUNTIME_DIR"] = s.d.Cfg.RuntimeDir
+	}
 	want := mcp.Server{
 		Name:    mcpCcwebServer,
 		Scope:   mcp.ScopeUser,
@@ -131,7 +146,7 @@ func (s *Server) EnsureCcwebMCP() error {
 		AlwaysLoad: true,
 	}
 	if cur, err := s.d.Mcp.Find("", mcp.ScopeUser, mcpCcwebServer); err == nil {
-		if cur.Command == want.Command && sameStrings(cur.Args, want.Args) && sameEnv(cur.Env, want.Env) {
+		if cur.Command == want.Command && sameStrings(cur.Args, want.Args) && sameEnv(cur.Env, want.Env) && cur.AlwaysLoad {
 			return nil
 		}
 	}

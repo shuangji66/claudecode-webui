@@ -112,6 +112,8 @@ export type WireEventKind =
    * （一个 json 文件，收到就重拉，比在推送里抄一份任务列表便宜）。
    */
   | "schedules.changed"
+  /** 系统通道：内置或自定义运行时清单变了，重拉一次 `/api/runtimes/registry`。 */
+  | "runtimes.changed"
   /** 会话通道：模型打开了一个侧栏可见的 agent 终端（`data` 是终端 Info）。 */
   | "terminal.open"
   | "pong";
@@ -1889,6 +1891,63 @@ export interface RuntimePython {
   update_available?: boolean;
   /** 最近一次检查更新失败的原因。 */
   check_error?: string;
+}
+
+/* ---------------------------------------------------------------- 运行时注册制统一门面 */
+
+/** 统一门面下的内置托管运行时 id（与后端 runtimereg 常量一一对应）。 */
+export type BuiltinRuntimeId = "sandbox" | "node" | "python" | "libs" | "browser" | "office" | "fonts";
+
+/** 内置托管运行时行（`GET /api/runtimes/registry` 的 builtin 项）。 */
+export interface BuiltinRuntimeItem {
+  id: BuiltinRuntimeId;
+  version: string;
+  installed: boolean;
+  size_bytes: number;
+  outdated?: string;
+  latest?: string;
+  update_available: boolean;
+  check_error?: string;
+  stale_versions?: string[];
+  job: RuntimeJobStatus & { progress?: number; total?: number };
+  can_install: boolean;
+  can_cancel: boolean;
+  can_update: boolean;
+  can_check: boolean;
+  can_prune: boolean;
+  can_remove: boolean;
+  flags?: string[];
+  notes?: string[];
+}
+
+/** 自定义运行时暴露的一个命令映射。 */
+export interface CustomRuntimeBin {
+  name: string;
+  /** 相对 staging 根的路径。 */
+  path: string;
+}
+
+/** 已注册的自定义运行时（`customruntime.View`）。 */
+export interface CustomRuntimeItem {
+  name: string;
+  version: string;
+  description: string;
+  source_type: "url" | "npm" | "pypi" | "other";
+  source_ref?: string;
+  bins: CustomRuntimeBin[];
+  installed_at: string;
+  installed: boolean;
+  missing?: string[];
+  /** 对外稳定可用的软链绝对路径（custom/bin/<name>）。 */
+  commands: string[];
+  size_bytes: number;
+}
+
+/** `GET /api/runtimes/registry` 的全量快照。 */
+export interface RuntimeRegistrySnapshot {
+  builtin: BuiltinRuntimeItem[];
+  custom: CustomRuntimeItem[];
+  supported: boolean;
 }
 
 /** 可在线更新的运行时（只覆盖 Node.js / Python；版本线固定 26.x / 3.14.x）。 */

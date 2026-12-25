@@ -174,12 +174,8 @@ func (s *Server) handleOfficeRemove(w http.ResponseWriter, r *http.Request) {
 	// **连带清空预览缓存**：那些 PDF 只有这个引擎才生成得出来，引擎没了它们只是占地方。
 	// 而缓存目录（CCWEB_OFFICE_PREVIEW_DIR）不在 OfficeDir 下，`Remove` 删不到它——
 	// 不在这里清，用户看到的就是「我卸载了，怎么还占着几个 G」。
-	// 清理失败不影响「已卸载」这个结论：缓存是可再生的，说一声就够。
-	if s.d.OfficePreview != nil {
-		if err := s.d.OfficePreview.Clear(); err != nil {
-			s.log.Printf("清空 Office 预览缓存失败: %v", err)
-		}
-	}
+	s.cleanupOfficeAfterRemove()
+
 	if err := s.EnsureOfficeMCP(); err != nil {
 		// 运行时已经删掉了，注册状态同步失败要说出来（否则界面写着已启用、
 		// 实际每次会话都在连一个不存在的服务）。
@@ -187,6 +183,17 @@ func (s *Server) handleOfficeRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, s.d.Office.Status())
+}
+
+// cleanupOfficeAfterRemove 清理只在 Office 引擎运行时才存在的派生产物（预览 PDF 缓存）。
+// 引擎本身由 s.d.Office.Remove 删，这里只管数据目录外的缓存目录。
+// 清理失败不影响「已卸载」这个结论：缓存是可再生的，记一条日志即可。
+func (s *Server) cleanupOfficeAfterRemove() {
+	if s.d.OfficePreview != nil {
+		if err := s.d.OfficePreview.Clear(); err != nil {
+			s.log.Printf("清空 Office 预览缓存失败: %v", err)
+		}
+	}
 }
 
 // handleOfficeFontsInstall 单独下载并安装中文字体（后台任务，进度看 status.fonts）。

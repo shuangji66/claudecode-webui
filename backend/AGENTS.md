@@ -64,6 +64,10 @@ internal/search      DeepSeek Search / Fetch API 客户端 + 免费兜底引擎�
                      SERP，见 free.go；一次 HTTP，不花模型回合）
 internal/fetch       网页直连抓取：HTTP GET + 拒绝内网的 SSRF 围栏（含 DNS rebinding 防护）
                      + 只认 UTF-8 + HTML→文本（零依赖标签扫描器），`web_fetch` 的免费档
+internal/customruntime 自定义命令行运行时落位：复制模型备好的 staging（不删源目录）、重写 shebang、
+                     原子替换 custom/bin 软链并原子写 manifest.json；只暴露声明的 bins，保留底座命令名黑名单
+internal/runtimereg  内置七项托管运行时的注册表适配层：把 runtimebin / sandboxbin / browserbin /
+                     officebin 统一成 BuiltinItem（id / version / installed / job / can_* 能力位）
 internal/sandboxbin  命令沙箱依赖 bubblewrap：探测 + 从 Debian 镜像装一份托管的（见根 AGENTS 坑库 [`4.27`](../docs/pitfalls/sandbox.md)）
 internal/trimapi     飞牛应用开放 API（apiscope unix socket）：已授权目录的查询/撤销
 internal/webui       go:embed 前端产物

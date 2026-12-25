@@ -1,5 +1,5 @@
 import type { ToolItem } from "../../lib/model";
-import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconHistory, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconTimeline, IconWrench } from "../common/Icons";
+import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconDownload, IconHistory, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconTimeline, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { BROWSER_TOOL_PREFIX, BROWSER_TOOLS } from "../../lib/browserTools";
 import { TERMINAL_TOOL_PREFIX, TERMINAL_TOOLS, terminalSummary } from "../../lib/terminalTools";
@@ -139,6 +139,19 @@ import {
 import { ToolFileRow } from "./ToolFileRow";
 import { mcpToolIcon } from "./toolIcon";
 import { ToolSearchBody, ToolSearchCard, toolSearchStatus, toolSearchTitle } from "./ToolSearchCard";
+import {
+  RuntimeListBody,
+  RuntimeListCard,
+  RuntimeRegisterBody,
+  RuntimeRegisterCard,
+  runtimeListStatus,
+  runtimeListSummary,
+  runtimeListTitle,
+  runtimeRegisterStatus,
+  runtimeRegisterSummary,
+  runtimeRegisterTitle,
+} from "./RuntimeCards";
+import { RUNTIME_LIST_TOOL, RUNTIME_REGISTER_TOOL } from "../../lib/runtimeTools";
 import { ToolShell } from "./ToolShell";
 import type { ToolRegistration } from "./types";
 
@@ -180,6 +193,22 @@ const registry: Record<string, ToolRegistration> = {
   // 交付文件声明（后端 `ccweb mcp-ccweb` 的 present_files）：入参是文件清单，
   // 兜底卡片会把它摊成一块 JSON。轮末那张汇总卡是另一个组件（DeliveredFilesCard）。
   [PRESENT_FILES_TOOL]: { icon: IconFile, title: presentTitle, status: presentStatusOf, Card: PresentFilesCard, Body: PresentFilesBody },
+  [RUNTIME_LIST_TOOL]: {
+    icon: IconChecklist,
+    title: runtimeListTitle,
+    summary: runtimeListSummary,
+    status: runtimeListStatus,
+    Card: RuntimeListCard,
+    Body: RuntimeListBody,
+  },
+  [RUNTIME_REGISTER_TOOL]: {
+    icon: IconDownload,
+    title: runtimeRegisterTitle,
+    summary: runtimeRegisterSummary,
+    status: runtimeRegisterStatus,
+    Card: RuntimeRegisterCard,
+    Body: RuntimeRegisterBody,
+  },
   // 工具的延迟加载：入参是 `{query, max_results}`，结果是 `tool_reference` 块数组。
   // 兜底卡片会把它摊成一块 JSON，而这一行要回答的只是「查到了哪些工具」。
   ToolSearch: { icon: IconSearch, title: toolSearchTitle, status: toolSearchStatus, Card: ToolSearchCard, Body: ToolSearchBody },

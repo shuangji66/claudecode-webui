@@ -32,6 +32,7 @@ import (
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/conversation"
+	"ccweb/backend/internal/customruntime"
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
 	"ccweb/backend/internal/officebin"
@@ -141,6 +142,9 @@ type Deps struct {
 	OfficePreview OfficePreviewer
 	// Sandbox 管理命令沙箱依赖 bubblewrap 的探测与安装；为 nil 时相关路由返回 503。
 	Sandbox *sandboxbin.Manager
+	// CustomRuntimes 管理「模型下载备货、ccweb 落位注册」的自定义命令行运行时；
+	// 为 nil 时自定义运行时接口回 503（单测未装配时）。
+	CustomRuntimes *customruntime.Manager
 	// Usage 是 token 用量账本（internal/usagestat）；为 nil 时用量页返回 503。
 	//
 	// 它是**离线统计**：定时扫转录、不碰实时流。装配层在启动时也会起一个
@@ -577,6 +581,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sandbox/check", s.authed(s.handleSandboxCheck))
 	s.mux.HandleFunc("POST /api/sandbox/update", s.authed(s.handleSandboxUpdate))
 	s.mux.HandleFunc("POST /api/sandbox/config", s.authed(s.handleApplySandbox))
+	// 运行时页注册制统一门面：内置托管走统一动作接口；自定义运行时只列/删/内部注册。
+	s.mux.HandleFunc("GET /api/runtimes/registry", s.authed(s.handleRuntimeRegistry))
+	s.mux.HandleFunc("POST /api/runtimes/builtin/{action}", s.authed(s.handleBuiltinRuntimeAction))
+	s.mux.HandleFunc("DELETE /api/runtimes/builtin", s.authed(s.handleBuiltinRuntimeRemove))
+	s.mux.HandleFunc("DELETE /api/runtimes/custom", s.authed(s.handleCustomRuntimeRemove))
+	// 自定义运行时内部 RPC（模型经 mcp-ccweb 调用）：只接受 unix socket 通道。
+	s.mux.HandleFunc("POST /api/internal/runtimes/list", s.authed(s.handleInternalRuntimesList))
+	s.mux.HandleFunc("POST /api/internal/runtimes/register", s.authed(s.handleInternalRuntimesRegister))
 	s.mux.HandleFunc("GET /api/plugins", s.authed(s.handleListPlugins))
 	s.mux.HandleFunc("GET /api/plugins/available", s.authed(s.handleAvailablePlugins))
 	s.mux.HandleFunc("POST /api/plugins/refresh", s.authed(s.handleRefreshPlugins))
