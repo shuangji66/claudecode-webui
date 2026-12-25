@@ -9,6 +9,7 @@ import type { ConversationInfo, SessionInfo } from "../../transport/types";
 import { resetBusyEnterCache, setBusyEnter } from "../../lib/busyEnter";
 import { resetLinkOpenCache, setLinkOpen } from "../../lib/linkOpen";
 import { useSidebarStore } from "../../store/useSidebarStore";
+import { useTimelineStore } from "../../store/useTimelineStore";
 import { resetFileRefCache } from "../../lib/fileRef";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn(), askPrompt: vi.fn() }));
@@ -1194,5 +1195,76 @@ describe("托管运行时缺失的提示", () => {
     useAppStore.setState({ runtimesMissing: false, runtimesOutdated: false } as never);
     setup("c1", [conv({ messages: 1 })], [session("c1")]);
     expect(screen.queryByText(/托管运行时未安装/)).toBeNull();
+  });
+});
+
+describe("时间线进度条右侧按钮", () => {
+  const timelineTree = {
+    id: "tree-1",
+    title: "发布评审",
+    status: "active" as const,
+    progress: 0.5,
+    parts: { done: 0.5, active: 0.5, pending: 0, blocked: 0 },
+    counts: { total: 2, done: 1, active: 1, pending: 0, blocked: 0, paused: 0 },
+    created_at: 1,
+    tasks: [
+      { id: "a", title: "检查变更", status: "done" as const, done: [1, 1] as [number, number], weight: 1, progress: 1, parts: { done: 1, active: 0, pending: 0, blocked: 0 } },
+      { id: "b", title: "运行验证", status: "active" as const, done: [0, 1] as [number, number], weight: 1, progress: 0, parts: { done: 0, active: 0.5, pending: 0.5, blocked: 0 } },
+    ],
+  };
+
+  beforeEach(() => {
+    useTimelineStore.setState({
+      entries: {
+        c1: {
+          enabled: true,
+          trees: [timelineTree],
+          annotations: [],
+          reports: [],
+          lastError: "",
+          activeTreeId: "tree-1",
+          loading: false,
+          error: "",
+          loaded: true,
+        },
+      },
+    });
+    useSidebarStore.setState({ rightTimelineVisible: false, openTimelineRequest: null });
+  });
+
+  afterEach(() => {
+    useTimelineStore.setState({ entries: {} });
+    useSidebarStore.setState({ rightTimelineVisible: false, openTimelineRequest: null });
+  });
+
+  it("右侧栏收着时点击打开时间线，正在显示时间线时点击关闭右侧栏", async () => {
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 1 })],
+      sessions: [session("c1")],
+      items: {},
+      perms: {},
+      inits: {},
+      states: {},
+      conns: {},
+      usage: {},
+      starting: false,
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+      settings: { timeline_enabled: true, timeline_active: true } as never,
+    } as never);
+    const onToggleRight = vi.fn();
+    const { rerender } = render(
+      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+    );
+    await waitFor(() => expect(screen.getByText("发布评审")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "在右侧栏打开时间线" }));
+    expect(onToggleRight).toHaveBeenCalledTimes(1);
+    expect(useSidebarStore.getState().openTimelineRequest).not.toBeNull();
+
+    act(() => useSidebarStore.setState({ rightTimelineVisible: true }));
+    rerender(<ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen onToggleRight={onToggleRight} />);
+    fireEvent.click(screen.getByRole("button", { name: "关闭右侧栏" }));
+    expect(onToggleRight).toHaveBeenCalledTimes(2);
   });
 });

@@ -108,6 +108,15 @@ interface SidebarState {
   requestOpenTimeline: () => void;
   consumeOpenTimeline: () => void;
   /**
+   * 右侧栏此刻是否正显示着「时间线」标签（由 `RightSidebar` 按当前可见的激活标签同步）。
+   *
+   * 输入框上方进度条右侧那颗按钮要循环切换「打开时间线 / 关闭右侧栏」，
+   * 但右侧栏的开合与标签状态分别由 App / RightSidebar 自己持有，所以这里只留
+   * 一个只读的镜像给 `ChatPane` 判断该开还是该关。
+   */
+  rightTimelineVisible: boolean;
+  setRightTimelineVisible: (visible: boolean) => void;
+  /**
    * 会话通道的 terminal.open 事件：在对应对话的右侧栏打开 / 选中绑定该终端 id 的
    * 标签页。队列按 seq 保存，未消费的请求在切到那条对话后仍会补开。
    */
@@ -180,6 +189,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   openReviewRequest: null,
   openEditDiffRequest: null,
   openTimelineRequest: null,
+  rightTimelineVisible: false,
   openTerminalRequests: [],
 
   setCwd: async (cwd) => {
@@ -371,6 +381,11 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   consumeOpenTimeline: () => {
     if (get().openTimelineRequest === null) return;
     set({ openTimelineRequest: null });
+  },
+
+  setRightTimelineVisible: (visible) => {
+    if (get().rightTimelineVisible === visible) return;
+    set({ rightTimelineVisible: visible });
   },
 
   requestOpenTerminal: (sessionId, terminalId, title) => {

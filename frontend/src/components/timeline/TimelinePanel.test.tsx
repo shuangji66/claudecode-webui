@@ -134,11 +134,45 @@ describe("TimelineDock", () => {
   it("显示当前树进度并可点击打开侧栏", async () => {
     setup();
     const onOpen = vi.fn();
-    render(<TimelineDock sessionId="s1" onOpen={onOpen} />);
+    render(<TimelineDock sessionId="s1" onOpen={onOpen} onToggle={vi.fn()} />);
     await waitFor(() => expect(screen.getByText("发布评审")).toBeInTheDocument());
     expect(screen.getByText("75%")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "打开时间线任务树" }));
     expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("鼠标悬停进度条时展示简单任务树", async () => {
+    setup();
+    render(<TimelineDock sessionId="s1" onOpen={vi.fn()} onToggle={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("发布评审")).toBeInTheDocument());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    const bar = screen.getByRole("progressbar");
+    fireEvent.mouseEnter(bar.parentElement!);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("1/2 项已完成 (75%)");
+    expect(tooltip).toHaveTextContent("评审");
+    expect(tooltip).toHaveTextContent("检查变更");
+    expect(tooltip).toHaveTextContent("运行验证");
+    expect(tooltip).toHaveTextContent("进行中");
+    fireEvent.mouseLeave(bar.parentElement!);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("右侧按钮在「打开时间线」与「关闭右侧栏」之间循环", async () => {
+    setup();
+    const onToggle = vi.fn();
+    const { rerender } = render(<TimelineDock sessionId="s1" onOpen={vi.fn()} onToggle={onToggle} />);
+    await waitFor(() => expect(screen.getByText("发布评审")).toBeInTheDocument());
+    const openButton = screen.getByRole("button", { name: "在右侧栏打开时间线" });
+    expect(openButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(openButton);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+
+    rerender(<TimelineDock sessionId="s1" onOpen={vi.fn()} onToggle={onToggle} timelineVisible />);
+    const closeButton = screen.getByRole("button", { name: "关闭右侧栏" });
+    expect(closeButton).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(closeButton);
+    expect(onToggle).toHaveBeenCalledTimes(2);
   });
 });
 

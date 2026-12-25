@@ -226,6 +226,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const requestOpenReview = useSidebarStore((s) => s.requestOpenReview);
   const requestOpenEditDiff = useSidebarStore((s) => s.requestOpenEditDiff);
   const requestOpenTimeline = useSidebarStore((s) => s.requestOpenTimeline);
+  const rightTimelineVisible = useSidebarStore((s) => s.rightTimelineVisible);
   /**
    * 「在右侧栏打开这个工作区文件」的唯一落点（正文灯箱的「在右侧栏打开」、
    * 工具卡片里的文件路径、正文里的文件引用都走它）。
@@ -297,6 +298,18 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenTimeline();
     if (!rightOpen) onToggleRight();
   }, [requestOpenTimeline, rightOpen, onToggleRight]);
+  /**
+   * 进度条右侧那颗按钮的循环动作：右侧栏正显示着时间线就收起，否则打开 / 切到时间线。
+   * 判据来自 `useSidebarStore.rightTimelineVisible`（由 RightSidebar 同步当前激活标签）。
+   */
+  const toggleTimelineInSidebar = useCallback(() => {
+    if (rightOpen && rightTimelineVisible) {
+      onToggleRight();
+      return;
+    }
+    requestOpenTimeline();
+    if (!rightOpen) onToggleRight();
+  }, [requestOpenTimeline, rightOpen, rightTimelineVisible, onToggleRight]);
   // 模型 terminal_open 打开的终端：请求先落进 useSidebarStore；桌面停靠态（视口 ≥
   // `DOCK_MIN`）右侧栏收着时先把它展开，否则 `RightSidebarDock` 还没挂载，队列里的
   // 请求没人消费，模型开了终端界面上毫无反应。
@@ -1082,7 +1095,12 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           {/* 时间线开启时用持久任务树的进度条替代 Todo 任务面板（两套任务清单
               同时出现会打架，后端也会挡掉内置 Tasks 工具）。 */}
           {!newChat && timelineEnabled && activeId ? (
-            <TimelineDock sessionId={activeId} onOpen={openTimelineInSidebar} />
+            <TimelineDock
+              sessionId={activeId}
+              onOpen={openTimelineInSidebar}
+              onToggle={toggleTimelineInSidebar}
+              timelineVisible={rightOpen && rightTimelineVisible}
+            />
           ) : null}
           {/* 任务清单贴在输入框上方（对齐 DSH）：模型用 Tasks API 维护的长期任务
               一眼能看到还剩什么，不必去聊天记录里翻 TaskCreate 卡片。 */}

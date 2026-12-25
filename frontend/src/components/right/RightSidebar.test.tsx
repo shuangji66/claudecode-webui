@@ -1759,6 +1759,15 @@ describe("RightSidebar 时间线入口", () => {
     await waitFor(() => expect(screen.getByText("TIMELINE PANEL")).toBeInTheDocument());
   });
 
+  it("时间线成为可见的激活标签时同步给进度条按钮", async () => {
+    setup();
+    expect(useSidebarStore.getState().rightTimelineVisible).toBe(false);
+    fireEvent.click(screen.getByText("时间线").closest("button")!);
+    await waitFor(() => expect(useSidebarStore.getState().rightTimelineVisible).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "关闭 时间线" }));
+    await waitFor(() => expect(useSidebarStore.getState().rightTimelineVisible).toBe(false));
+  });
+
   it("关闭开关后把已保存的时间线标签也移除", async () => {
     saveRightTabs(rightTabsScope("/w", "sess-1"), {
       cwd: "/w",

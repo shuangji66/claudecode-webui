@@ -339,6 +339,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const consumeOpenEditDiff = useSidebarStore((s) => s.consumeOpenEditDiff);
   const openTimelineRequest = useSidebarStore((s) => s.openTimelineRequest);
   const consumeOpenTimeline = useSidebarStore((s) => s.consumeOpenTimeline);
+  const setRightTimelineVisible = useSidebarStore((s) => s.setRightTimelineVisible);
   const openTerminalRequests = useSidebarStore((s) => s.openTerminalRequests);
   const consumeOpenTerminal = useSidebarStore((s) => s.consumeOpenTerminal);
   const clearSubagentView = useAppStore((s) => s.clearSubagentView);
@@ -435,6 +436,23 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     if (!id) return "";
     return tabs.some((tab) => tab.id === id && paneOf(tab) === pane) ? id : "";
   };
+
+  /**
+   * 当前是否真的在显示时间线（可见的任一栏激活标签是 timeline）。
+   *
+   * 输入框上方的进度条按钮要循环切换「打开时间线 / 关闭右侧栏」，它拿不到
+   * RightSidebar 内部的标签状态，所以把结论同步到 `useSidebarStore`。
+   * 侧栏收着或被功能区盖住时（`visible=false`）一律算没显示——那时点按钮
+   * 应该先打开时间线，而不是去关一个本来就看不见的侧栏。
+   */
+  const activeKindOf = (pane: PaneId): TabKind | "" =>
+    tabs.find((tab) => tab.id === activeOf(pane))?.kind ?? "";
+  const timelineVisible =
+    visible && timelineEnabled && (activeKindOf("a") === "timeline" || (splitActive && activeKindOf("b") === "timeline"));
+  useEffect(() => {
+    setRightTimelineVisible(timelineVisible);
+  }, [timelineVisible, setRightTimelineVisible]);
+  useEffect(() => () => setRightTimelineVisible(false), [setRightTimelineVisible]);
 
   /**
    * 改**当前这一份**面（`scope`）；没有工作区时（`scope === ""`）什么都不改。
