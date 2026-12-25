@@ -17,6 +17,7 @@ package sandboxbin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,8 @@ import (
 	"sync"
 	"time"
 
+	"ccweb/backend/internal/atomicfile"
+	"ccweb/backend/internal/debindex"
 	"ccweb/backend/internal/netproxy"
 )
 
@@ -39,6 +42,8 @@ var (
 	ErrUnavailable = errors.New("sandboxbin: 未找到可用的 bubblewrap")
 	// ErrBusy 表示已有安装任务在跑。
 	ErrBusy = errors.New("sandboxbin: 已有安装任务在进行")
+	// ErrUnsupported 表示当前平台没有对应的软件包摘要。
+	ErrUnsupported = errors.New("sandboxbin: 当前平台不支持托管 bubblewrap")
 )
 
 // 安装任务的阶段常量已经删掉：安装是**同步接口**（bwrap 只有 47KB，下载 + 解包 +
@@ -62,7 +67,26 @@ type Status struct {
 	Note string `json:"note"`
 	// SizeBytes 是找到的 bwrap 可执行文件大小（未找到时为 0）。
 	SizeBytes int64 `json:"size_bytes"`
+	// Latest / UpdateAvailable / CheckError：在线检查 Debian 索引里最新 bubblewrap 的结果。
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	CheckError      string `json:"check_error,omitempty"`
 }
+
+// sandboxState 持久化当前生效的 deb 版本信息与最近一次在线检查结果。
+// 以前版本号与摘要写死在代码里；解绑后安装/更新按索引走，状态记在这里。
+type sandboxState struct {
+	PackageVersion string `json:"package_version,omitempty"`
+	Filename       string `json:"filename,omitempty"`
+	SHA256         string `json:"sha256,omitempty"`
+	Latest         string `json:"latest,omitempty"`
+	LatestFilename string `json:"latest_filename,omitempty"`
+	LatestSHA256   string `json:"latest_sha256,omitempty"`
+	CheckError     string `json:"check_error,omitempty"`
+}
+
+// ErrNoUpdate 表示没有可更新的版本（还没检查过，或已经是最新）。
+var ErrNoUpdate = errors.New("sandboxbin: 没有可更新的版本")
 
 // Manager 负责探测与安装 bwrap。
 type Manager struct {
@@ -74,12 +98,19 @@ type Manager struct {
 	// **必须复用它**：Install 里按需新建一个默认 client 的话，那条下载就绕过了代理
 	// （用户配了代理却只看到这里失败）。
 	client *http.Client
+
+	// 在线更新的状态（生效 deb 版本 / 最近检查结果）。
+	statePath string
+	writeMu   sync.Mutex
+	stateMu   sync.RWMutex
+	st        sandboxState
 }
 
 // New 创建管理器。dir 是托管目录（CCWEB_DATA_DIR/sandbox）。
 func New(dir string) *Manager {
-	return &Manager{
-		dir: dir,
+	m := &Manager{
+		dir:       dir,
+		statePath: filepath.Join(dir, "state.json"),
 		client: &http.Client{
 			Timeout: 5 * time.Minute,
 			Transport: &http.Transport{
@@ -87,6 +118,8 @@ func New(dir string) *Manager {
 			},
 		},
 	}
+	m.loadState()
+	return m
 }
 
 // proxySource 由装配层注册（见 SetProxySource）。
@@ -165,6 +198,7 @@ func (m *Manager) Probe(ctx context.Context) Status {
 		st.Version = ver
 		st.Managed = c.managed
 		st.SizeBytes = fi.Size()
+		m.fillUpdate(&st)
 		return st
 	}
 
@@ -173,6 +207,7 @@ func (m *Manager) Probe(ctx context.Context) Status {
 	} else {
 		st.Note = "未安装 bubblewrap"
 	}
+	m.fillUpdate(&st)
 	return st
 }
 
@@ -216,5 +251,124 @@ func (m *Manager) Remove() error {
 	if err := os.Remove(m.managedPath()); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("sandboxbin: 删除托管 bwrap: %w", err)
 	}
+	m.stateMu.Lock()
+	m.st = sandboxState{}
+	m.stateMu.Unlock()
+	m.persistState()
 	return nil
+}
+
+/* ---------------------------------------------------------------- 在线更新 */
+
+func (m *Manager) loadState() {
+	var st sandboxState
+	if b, err := os.ReadFile(m.statePath); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	m.stateMu.Lock()
+	m.st = st
+	m.stateMu.Unlock()
+}
+
+func (m *Manager) persistState() {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	m.stateMu.RLock()
+	st := m.st
+	m.stateMu.RUnlock()
+	_ = atomicfile.WriteJSON(m.statePath, st, atomicfile.Options{Perm: 0o600, MkdirPerm: 0o755})
+}
+
+func (m *Manager) activePackageVersion() string {
+	m.stateMu.RLock()
+	v := m.st.PackageVersion
+	m.stateMu.RUnlock()
+	if v == "" {
+		return bwrapVersion
+	}
+	return v
+}
+
+// fillUpdate 把状态里的最新版本与检查错误填进快照，并算出「有没有更新」。
+func (m *Manager) fillUpdate(st *Status) {
+	m.stateMu.RLock()
+	active := m.st.PackageVersion
+	latest := m.st.Latest
+	checkErr := m.st.CheckError
+	m.stateMu.RUnlock()
+	if active == "" {
+		active = bwrapVersion
+	}
+	st.Latest = latest
+	st.CheckError = checkErr
+	st.UpdateAvailable = st.Available && st.Managed && latest != "" &&
+		debindex.CompareVersions(latest, active) > 0
+}
+
+// CheckUpdate 查 Debian 索引里 bubblewrap 的最新版本并把摘要一并取回来。
+func (m *Manager) CheckUpdate(ctx context.Context) {
+	arch, err := archName()
+	if err != nil {
+		m.setCheckError(err)
+		return
+	}
+	indexURL := debBaseURL + "/dists/bookworm/main/binary-" + arch + "/Packages.gz"
+	pkg, err := debindex.Fetch(ctx, m.client, indexURL, userAgent, "bubblewrap")
+	if err != nil {
+		m.setCheckError(err)
+		return
+	}
+	m.stateMu.Lock()
+	m.st.CheckError = ""
+	m.st.Latest = pkg.Version
+	m.st.LatestFilename = pkg.Filename
+	m.st.LatestSHA256 = pkg.SHA256
+	m.stateMu.Unlock()
+	m.persistState()
+}
+
+func (m *Manager) setCheckError(err error) {
+	m.stateMu.Lock()
+	m.st.CheckError = err.Error()
+	m.stateMu.Unlock()
+	m.persistState()
+}
+
+// Update 把托管的 bubblewrap 更新到最近一次检查到的最新版本（自动覆盖旧二进制）。
+func (m *Manager) Update(ctx context.Context) (Status, error) {
+	m.mu.Lock()
+	if m.installing {
+		m.mu.Unlock()
+		return m.Probe(ctx), ErrBusy
+	}
+	m.installing = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.installing = false
+		m.mu.Unlock()
+	}()
+
+	m.stateMu.RLock()
+	active := m.st.PackageVersion
+	latest, filename, sha := m.st.Latest, m.st.LatestFilename, m.st.LatestSHA256
+	m.stateMu.RUnlock()
+	if active == "" {
+		active = bwrapVersion
+	}
+	if latest == "" || filename == "" || sha == "" ||
+		debindex.CompareVersions(latest, active) <= 0 {
+		return m.Probe(ctx), ErrNoUpdate
+	}
+	src := debBaseURL + "/" + strings.TrimLeft(filename, "/")
+	if err := m.installDeb(ctx, m.client, src, sha); err != nil {
+		return m.Probe(ctx), err
+	}
+	m.stateMu.Lock()
+	m.st.PackageVersion = latest
+	m.st.Filename = filename
+	m.st.SHA256 = sha
+	m.stateMu.Unlock()
+	m.persistState()
+	return m.Probe(ctx), nil
 }

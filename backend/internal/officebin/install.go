@@ -54,6 +54,11 @@ func (m *Manager) fireReadyHook() {
 // source 为空表示沿用当前选择。这里只做校验与登记，真正的下载在后台跑，界面轮询 Status。
 // **不带下载源参数**：源固定为阿里（见 officebin.go 的说明）。
 func (m *Manager) StartInstall() error {
+	return m.startInstall(m.kitVersion(), m.engineVersion(), false)
+}
+
+// startInstall 按指定 kit/engine 版本启动安装；pruneOld 为真时成功后删除其它旧版本目录。
+func (m *Manager) startInstall(kit, engine string, pruneOld bool) error {
 	m.mu.Lock()
 	if m.job != nil && m.job.running {
 		m.mu.Unlock()
@@ -80,7 +85,7 @@ func (m *Manager) StartInstall() error {
 	m.job = job
 	m.mu.Unlock()
 
-	go m.runInstall(ctx, job)
+	go m.runInstall(ctx, job, kit, engine, pruneOld)
 	return nil
 }
 
@@ -96,19 +101,23 @@ func (m *Manager) Cancel() error {
 	return nil
 }
 
-func (m *Manager) runInstall(ctx context.Context, job *installJob) {
+func (m *Manager) runInstall(ctx context.Context, job *installJob, kit, engine string, pruneOld bool) {
 	// 成功路径也要收掉 20 分钟的超时定时器（否则它会一直挂到点）。
 	if job.cancel != nil {
 		defer job.cancel()
 	}
-	err := m.install(ctx, job)
+	err := m.install(ctx, job, kit, engine)
 
-	// **自检要在把任务标成「结束」之前跑**：反过来的话中间有一个窗口，界面
-	// 显示「已安装 · 就绪」而后端还是「没探测过」——那正是「文件在、引擎起不来」
-	// 最容易骗过用户的几秒钟。
+	// 装好才切生效版本；自检要在把任务标成「结束」之前跑——反过来的话中间有
+	// 一个窗口，界面显示「已安装 · 就绪」而后端还是「没探测过」。
 	if err == nil {
+		m.setActiveVersion(kit, engine)
 		m.setPhase(job, PhaseInstalling, "正在检查引擎能不能启动")
 		m.selfTest(ctx)
+		if pruneOld {
+			m.pruneOldKitVersions(kit)
+		}
+		m.resetSizeCache()
 	}
 
 	m.mu.Lock()
@@ -124,17 +133,17 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob) {
 	m.mu.Unlock()
 
 	// 取消/失败时清掉半成品：留一棵装了一半的 node_modules 会让下一次安装
-	// 看起来「已经装好了」，而实际缺包。
+	// 看起来「已经装好了」，而实际缺包。只清本次目标版本目录，不动正在生效的旧版本。
 	if err != nil {
-		_ = os.RemoveAll(filepath.Join(m.runtimeDir(), "node_modules"))
-		_ = os.RemoveAll(filepath.Join(m.runtimeDir(), "package-lock.json"))
+		dir := m.runtimeDirFor(kit)
+		_ = os.RemoveAll(filepath.Join(dir, "node_modules"))
+		_ = os.RemoveAll(filepath.Join(dir, "package-lock.json"))
 		return
 	}
 	// 装完之后把 npm 的缓存删掉：它占 108MB，而它的唯一用处是让「重新安装」
 	// 快几秒——那件事一年也做不了一次，留着它只是让「这个功能占多少磁盘」
 	// 从 261MB 变成 370MB。
-	_ = os.RemoveAll(filepath.Join(m.runtimeDir(), "npm-cache"))
-	m.resetSizeCache()
+	_ = os.RemoveAll(filepath.Join(m.runtimeDirFor(kit), "npm-cache"))
 	// 装好了才通知网关去注册 MCP 服务（失败的那条在上面的 return 里已经走掉了）。
 	m.fireReadyHook()
 }
@@ -146,6 +155,17 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob) {
 // 两者都是同一份 Office 运行时的后台任务，同时跑会抢同一批镜像 / npm 资源并让
 // 状态（Phase / Fonts.Running）互相覆盖。
 func (m *Manager) StartFontInstall() error {
+	m.mu.Lock()
+	fonts := m.fonts
+	m.mu.Unlock()
+	if fonts == nil {
+		return errors.New("officebin: 未接字体管理器")
+	}
+	return m.startFontTask(fonts.Install)
+}
+
+// startFontTask 启动一个互斥的字体后台任务（安装或更新）。
+func (m *Manager) startFontTask(op func(context.Context) error) error {
 	m.mu.Lock()
 	if m.fonts == nil {
 		m.mu.Unlock()
@@ -159,7 +179,6 @@ func (m *Manager) StartFontInstall() error {
 		m.mu.Unlock()
 		return ErrBusy
 	}
-	fonts := m.fonts
 	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	m.fontRunning = true
 	m.fontCancel = cancel
@@ -167,7 +186,7 @@ func (m *Manager) StartFontInstall() error {
 	m.mu.Unlock()
 
 	go func() {
-		err := fonts.Install(ctx)
+		err := op(ctx)
 		cancel()
 		switch {
 		case err == nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -235,7 +254,7 @@ func (m *Manager) RemoveFonts() error {
 //     不省略就会把 Windows / macOS 的两百多兆也拖下来。当前平台的引擎我们**显式**
 //     当直接依赖装，所以省掉 optional 不会少东西。
 //   - `--no-audit --no-fund`：它们会在安装结束之后再打一轮网络请求，装完还得等。
-func (m *Manager) install(ctx context.Context, job *installJob) error {
+func (m *Manager) install(ctx context.Context, job *installJob, kit, engine string) error {
 	reg := npmRegistry
 	node, err := m.NodePath()
 	if err != nil {
@@ -254,15 +273,15 @@ func (m *Manager) install(ctx context.Context, job *installJob) error {
 	// 口径）：拿不到 dist.integrity 就不装——三个国内源都是第三方镜像，装出来的
 	// 东西会被 node 直接 require。
 	versions := map[string]string{
-		"@deepseek-ai/libreoffice-kit": KitVersion,
-		pkg:                            EngineVersion,
+		"@deepseek-ai/libreoffice-kit": kit,
+		pkg:                            engine,
 	}
 	wantIntegrity, err := m.fetchIntegrity(ctx, reg, versions)
 	if err != nil {
 		return err
 	}
 
-	dir := m.runtimeDir()
+	dir := m.runtimeDirFor(kit)
 	// 清掉上一次的半成品，但不删 npm-cache：缓存留着才能「重装一次只要 3 秒」。
 	if err := os.RemoveAll(filepath.Join(dir, "node_modules")); err != nil {
 		return fmt.Errorf("officebin: 清理旧运行时: %w", err)
@@ -281,7 +300,7 @@ func (m *Manager) install(ctx context.Context, job *installJob) error {
 		_ = os.WriteFile(filepath.Join(dir, "package.json"), b, 0o644)
 	}
 
-	m.setPhase(job, PhaseDownloading, "正在下载 Office 引擎 "+EngineVersion)
+	m.setPhase(job, PhaseDownloading, "正在下载 Office 引擎 "+engine)
 	args := []string{
 		"install",
 		"--prefix", dir,
@@ -291,10 +310,10 @@ func (m *Manager) install(ctx context.Context, job *installJob) error {
 		"--no-audit",
 		"--no-fund",
 		"--loglevel=error",
-		"@deepseek-ai/libreoffice-kit@" + KitVersion,
-		pkg + "@" + EngineVersion,
+		"@deepseek-ai/libreoffice-kit@" + kit,
+		pkg + "@" + engine,
 	}
-	env := m.installEnv(reg)
+	env := m.installEnv(reg, dir)
 	if err := m.runStreaming(ctx, job, node, append([]string{npm}, args...), env); err != nil {
 		return err
 	}
@@ -439,13 +458,13 @@ func (m *Manager) verifyInstall(dir string, versions, integrity map[string]strin
 // CCWEB_CLAUDE_HOME，通常可写——但设置里没配数据目录时它也可能是只读挂载，
 // 所以额外给一个运行时目录下的 HOME 兜底。TMPDIR 同理：引擎解压要临时空间，
 // 而那台机器上 /tmp 可能是很小的 tmpfs。
-func (m *Manager) installEnv(reg string) []string {
-	home := filepath.Join(m.runtimeDir(), "home")
-	tmp := filepath.Join(m.runtimeDir(), "tmp")
+func (m *Manager) installEnv(reg, dir string) []string {
+	home := filepath.Join(dir, "home")
+	tmp := filepath.Join(dir, "tmp")
 	_ = os.MkdirAll(home, 0o755)
 	_ = os.MkdirAll(tmp, 0o755)
 	env := append(os.Environ(),
-		"npm_config_cache="+filepath.Join(m.runtimeDir(), "npm-cache"),
+		"npm_config_cache="+filepath.Join(dir, "npm-cache"),
 		"npm_config_registry="+strings.TrimRight(reg, "/"),
 		// 装完别再打一行「npm 有新版本」——那行会被我们当成进度显示出来。
 		"npm_config_update_notifier=false",
@@ -571,10 +590,19 @@ func (m *Manager) Probe(ctx context.Context) string {
 // probe 是 selfTest / Probe 的共同实现。
 //
 // force=false 时已有结论就直接返回：一次自检要付一次引擎冷启动（实测
-// 0.15–3 秒），而 Open 的后台自检与 office_env 的同步探测很容易撞在一起。
+// 0.15–3 秒），而 Warmup 的后台自检与 office_env 的同步探测很容易撞在一起。
 func (m *Manager) probe(ctx context.Context, force bool) string {
 	m.probing.Lock()
 	defer m.probing.Unlock()
+
+	// 前置条件不满足（node 还没装好、运行时被删）时说「未检测」，不要把结论
+	// 缓存成 unavailable：那不是引擎坏了，而且之后装好 node 也不会自动重测。
+	if _, err := m.NodePath(); err != nil {
+		return ""
+	}
+	if !m.Installed() {
+		return ""
+	}
 
 	m.mu.Lock()
 	cur := m.backend
@@ -588,6 +616,15 @@ func (m *Manager) probe(ctx context.Context, force bool) string {
 	// unavailable，否则下一次调用会照着这个错误结论说「起不来」。
 	if ctx.Err() != nil {
 		return ""
+	}
+	if err != nil {
+		// runCLI 失败可能是刚才 node / 运行时被挪走，同样不缓存 unavailable。
+		if _, nerr := m.NodePath(); nerr != nil {
+			return ""
+		}
+		if !m.Installed() {
+			return ""
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

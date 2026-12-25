@@ -43,10 +43,18 @@ var maxPackageBytes int64 = 64 << 20
 // 是为了不让「网慢」变成「装到一半失败」，超时仍然有上限。
 const installTimeout = 40 * time.Minute
 
-// StartInstall 启动一次安装。同一时刻只允许一个任务。
+// StartInstall 启动一次安装（按当前生效版本重装）。同一时刻只允许一个任务。
 //
 // source 为空表示沿用当前选择。这里只做校验与登记，真正的下载在后台跑，界面轮询 Status。
 func (m *Manager) StartInstall(source string) error {
+	return m.startInstall(m.playwrightVersion(), source, false)
+}
+
+// startInstall 按指定版本安装到独立暂存目录，成功后切换生效并按需清理旧版本。
+func (m *Manager) startInstall(version, source string, pruneOld bool) error {
+	if !validPlaywrightVersion(version) {
+		return fmt.Errorf("browserbin: 版本号无法识别: %q", version)
+	}
 	m.mu.Lock()
 	if m.job != nil && m.job.running {
 		m.mu.Unlock()
@@ -70,7 +78,7 @@ func (m *Manager) StartInstall(source string) error {
 	src := m.source
 	m.mu.Unlock()
 
-	go m.runInstall(ctx, job, src)
+	go m.runInstall(ctx, job, src, version, pruneOld)
 	return nil
 }
 
@@ -100,16 +108,21 @@ func (m *Manager) Remove() error {
 	if err := os.RemoveAll(filepath.Join(m.dir, "playwright")); err != nil {
 		return fmt.Errorf("browserbin: 删除运行时: %w", err)
 	}
+	m.clearRuntimeState()
+	m.mu.Lock()
+	m.checks = nil
+	m.mu.Unlock()
+	m.selfTested.Store(false)
 	m.resetSizeCache()
 	return nil
 }
 
-func (m *Manager) runInstall(ctx context.Context, job *installJob, source string) {
+func (m *Manager) runInstall(ctx context.Context, job *installJob, source, version string, pruneOld bool) {
 	// 成功路径也要收掉 40 分钟的超时定时器（否则它会一直挂到点）。
 	if job.cancel != nil {
 		defer job.cancel()
 	}
-	err := m.install(ctx, job, source)
+	err := m.install(ctx, job, source, version, pruneOld)
 	m.resetSizeCache()
 
 	m.mu.Lock()
@@ -126,46 +139,57 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob, source string
 	}
 	m.mu.Unlock()
 
-	// 取消/失败时清掉半成品，避免下一次安装被残缺的 node_modules 误导。
+	// 取消/失败时清掉半成品，避免下一次安装被残缺的目录误导。
 	if err != nil {
 		_ = os.RemoveAll(filepath.Join(m.dir, "playwright", ".tmp"))
+		_ = os.RemoveAll(filepath.Join(m.dir, "playwright", stageName))
 	}
 }
 
-func (m *Manager) install(ctx context.Context, job *installJob, source string) error {
+// 暂存目录与切换备份目录都以 `.` 开头，不算用户可见版本（staleVersions 会跳过）。
+const (
+	stageName  = ".stage"
+	backupName = ".old"
+)
+
+func (m *Manager) install(ctx context.Context, job *installJob, source, version string, pruneOld bool) error {
 	reg := registries[source]
 	if reg == "" {
 		return ErrBadSource
 	}
 
-	tmp := filepath.Join(m.dir, "playwright", ".tmp")
-	if err := os.RemoveAll(tmp); err != nil {
+	base := filepath.Join(m.dir, "playwright")
+	stage := filepath.Join(base, stageName)
+	if err := os.RemoveAll(stage); err != nil {
 		return fmt.Errorf("browserbin: 清理临时目录: %w", err)
 	}
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
+	if err := os.MkdirAll(stage, 0o755); err != nil {
 		return fmt.Errorf("browserbin: 创建临时目录: %w", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer os.RemoveAll(stage)
+	// 旧版本留下的独占临时目录，顺手清掉。
+	_ = os.RemoveAll(filepath.Join(base, ".tmp"))
 
-	if err := os.MkdirAll(m.nodeModulesDir(), 0o755); err != nil {
+	nodeModules := filepath.Join(stage, "node_modules")
+	if err := os.MkdirAll(nodeModules, 0o755); err != nil {
 		return fmt.Errorf("browserbin: 创建 node_modules: %w", err)
 	}
 
 	for _, name := range []string{"playwright", "playwright-core"} {
-		url := fmt.Sprintf("%s/%s/-/%s-%s.tgz", reg, name, name, PlaywrightVersion)
-		tgz := filepath.Join(tmp, name+".tgz")
+		url := fmt.Sprintf("%s/%s/-/%s-%s.tgz", reg, name, name, version)
+		tgz := filepath.Join(stage, name+".tgz")
 		// 先取源上的 dist.integrity 再下载：包解出来是 node 直接 require 的代码，
 		// 「能下载」不等于「可信」（三个国内源都是第三方镜像）。
-		integrity, err := m.packageIntegrity(ctx, reg, name, PlaywrightVersion)
+		integrity, err := m.packageIntegrity(ctx, reg, name, version)
 		if err != nil {
 			return err
 		}
-		m.setPhase(job, PhaseDownloading, "正在下载 "+name+" "+PlaywrightVersion)
+		m.setPhase(job, PhaseDownloading, "正在下载 "+name+" "+version)
 		if err := m.download(ctx, job, url, tgz, integrity); err != nil {
 			return err
 		}
 		m.setPhase(job, PhaseExtracting, "正在解包 "+name)
-		dst := filepath.Join(m.nodeModulesDir(), name)
+		dst := filepath.Join(nodeModules, name)
 		if err := os.RemoveAll(dst); err != nil {
 			return fmt.Errorf("browserbin: 清理旧包: %w", err)
 		}
@@ -176,19 +200,55 @@ func (m *Manager) install(ctx context.Context, job *installJob, source string) e
 	}
 
 	// runner 最后写：它存在 + 内核就绪才算 Ready，先写会让状态出现「装好了但跑不了」的窗口。
-	if err := os.WriteFile(m.RunnerPath(), runnerSource, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, RunnerName), runnerSource, 0o644); err != nil {
 		return fmt.Errorf("browserbin: 写入 runner: %w", err)
 	}
 
 	m.setPhase(job, PhaseInstalling, "正在下载浏览器内核")
-	if err := m.installKernels(ctx, job, source); err != nil {
+	if err := m.installKernels(ctx, job, source, stage); err != nil {
 		return err
 	}
-	if !m.Ready() {
+	if !m.readyAt(stage) {
 		return errors.New("browserbin: 安装结束但内核目录不完整，可重试或检查磁盘空间")
 	}
+	m.setPhase(job, PhaseInstalling, "正在切换运行时")
+	if err := m.swapRuntime(stage, version); err != nil {
+		return err
+	}
+	m.setActiveVersion(version)
+	m.resetSizeCache()
 	// 装完自检：把「文件在、但起不来」的内核标出来（内核依赖系统库的符号版本）。
-	m.selfTest(ctx)
+	m.selfTestFor(ctx, version)
+	if pruneOld {
+		m.pruneOldVersions(version)
+	}
+	return nil
+}
+
+// swapRuntime 把暂存目录原子换到目标版本目录；已有同版本目录时先挪到备份，
+// 换入失败就恢复备份（绝不破坏正在生效的那一份）。
+func (m *Manager) swapRuntime(stage, version string) error {
+	base := filepath.Join(m.dir, "playwright")
+	target := filepath.Join(base, version)
+	backup := filepath.Join(base, backupName)
+	_ = os.RemoveAll(backup)
+
+	hadTarget := false
+	if _, err := os.Stat(target); err == nil {
+		if err := os.Rename(target, backup); err != nil {
+			return fmt.Errorf("browserbin: 备份旧运行时: %w", err)
+		}
+		hadTarget = true
+	}
+	if err := os.Rename(stage, target); err != nil {
+		if hadTarget {
+			_ = os.Rename(backup, target)
+		}
+		return fmt.Errorf("browserbin: 切换运行时: %w", err)
+	}
+	if hadTarget {
+		_ = os.RemoveAll(backup)
+	}
 	return nil
 }
 
@@ -196,12 +256,12 @@ func (m *Manager) install(ctx context.Context, job *installJob, source string) e
 //
 // 为什么调它的 CLI 而不是自己拼下载 URL：内核压缩包的结构、完整性校验、
 // 平台分支都由 playwright 的 browsers.json 决定，自己拼迟早和它漂移。
-func (m *Manager) installKernels(ctx context.Context, job *installJob, source string) error {
+func (m *Manager) installKernels(ctx context.Context, job *installJob, source, stage string) error {
 	node, err := m.NodePath()
 	if err != nil {
 		return err
 	}
-	cli := filepath.Join(m.nodeModulesDir(), "playwright", "cli.js")
+	cli := filepath.Join(stage, "node_modules", "playwright", "cli.js")
 	if st, err := os.Stat(cli); err != nil || st.IsDir() {
 		return errors.New("browserbin: playwright 包不完整（缺 cli.js）")
 	}
@@ -211,7 +271,7 @@ func (m *Manager) installKernels(ctx context.Context, job *installJob, source st
 		host = mirrorDownloadHost
 	}
 	env := append(os.Environ(),
-		"PLAYWRIGHT_BROWSERS_PATH="+m.browsersDir(),
+		"PLAYWRIGHT_BROWSERS_PATH="+filepath.Join(stage, "browsers"),
 		"PLAYWRIGHT_DOWNLOAD_HOST="+host,
 		"PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1",
 		// 慢网下别因为单次连接超时失败。
@@ -219,8 +279,9 @@ func (m *Manager) installKernels(ctx context.Context, job *installJob, source st
 	)
 	env = append(env, netproxy.Env(proxySource())...)
 
-	names := make([]string, 0, len(Kernels))
-	for _, k := range Kernels {
+	kernels := m.kernelsAt(stage)
+	names := make([]string, 0, len(kernels))
+	for _, k := range kernels {
 		name := k.Install
 		if name == "" {
 			name = k.ID
@@ -522,9 +583,9 @@ func truncateLine(s string, limit int) string {
 
 /* ------------------------------------------------------------------ 自检 */
 
-// selfTestFile 是自检结果的落盘位置（跟运行时同目录，删除运行时一并清掉）。
-func (m *Manager) selfTestFile() string {
-	return filepath.Join(m.runtimeDir(), "selftest.json")
+// selfTestFileFor 是某个版本自检结果的落盘位置（跟运行时同目录，删除运行时一并清掉）。
+func (m *Manager) selfTestFileFor(version string) string {
+	return filepath.Join(m.runtimeDirFor(version), "selftest.json")
 }
 
 type persistedCheck struct {
@@ -536,9 +597,13 @@ type persistedChecks struct {
 	Kernels map[string]persistedCheck `json:"kernels"`
 }
 
-// loadChecks 读上次的自检结果（进程重启后不必每次都重新启动浏览器探测）。
+// loadChecks 读当前生效版本上次的自检结果（进程重启后不必每次都重新启动浏览器探测）。
 func (m *Manager) loadChecks() {
-	b, err := os.ReadFile(m.selfTestFile())
+	m.loadChecksFor(m.playwrightVersion())
+}
+
+func (m *Manager) loadChecksFor(version string) {
+	b, err := os.ReadFile(m.selfTestFileFor(version))
 	if err != nil {
 		return
 	}
@@ -556,6 +621,10 @@ func (m *Manager) loadChecks() {
 }
 
 func (m *Manager) saveChecks() {
+	m.saveChecksFor(m.playwrightVersion())
+}
+
+func (m *Manager) saveChecksFor(version string) {
 	m.mu.Lock()
 	pc := persistedChecks{Kernels: map[string]persistedCheck{}}
 	for id, c := range m.checks {
@@ -566,10 +635,10 @@ func (m *Manager) saveChecks() {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(m.selfTestFile(), b, 0o644)
+	_ = os.WriteFile(m.selfTestFileFor(version), b, 0o644)
 }
 
-// selfTest 对每个已安装的内核跑一次真实的 launch 探测。
+// selfTest 对当前生效版本每个已安装的内核跑一次真实的 launch 探测。
 //
 // 为什么必须真启动一次：`firefox --version` / 文件校验都会成功，但 launch 失败——
 // 内核的 libxul 依赖系统库的符号版本（实测 Firefox 155 要 NSS_3.126、119 要 NSS_3.80，
@@ -577,13 +646,18 @@ func (m *Manager) saveChecks() {
 // 只查文件在不在的话，界面会写「已安装」，模型第一次调用才炸。
 // 结论落盘：每次状态查询都启动两个浏览器是不可接受的。
 func (m *Manager) selfTest(ctx context.Context) {
+	m.selfTestFor(ctx, m.playwrightVersion())
+}
+
+func (m *Manager) selfTestFor(ctx context.Context, version string) {
 	node, err := m.NodePath()
 	if err != nil {
 		return
 	}
-	checks := make(map[string]kernelCheck, len(Kernels))
-	for _, k := range Kernels {
-		if !m.KernelInstalled(k) {
+	kernels := m.kernelsFor(version)
+	checks := make(map[string]kernelCheck, len(kernels))
+	for _, k := range kernels {
+		if !m.kernelInstalledFor(version, k) {
 			continue
 		}
 		script := fmt.Sprintf(
@@ -595,8 +669,8 @@ func (m *Manager) selfTest(ctx context.Context) {
 		)
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		cmd := exec.CommandContext(cctx, node, "-e", script)
-		cmd.Dir = m.nodeModulesDir()
-		cmd.Env = m.browserEnv()
+		cmd.Dir = m.nodeModulesDirFor(version)
+		cmd.Env = m.browserEnvFor(version)
 		out, runErr := cmd.CombinedOutput()
 		cancel()
 		if runErr == nil {
@@ -608,7 +682,7 @@ func (m *Manager) selfTest(ctx context.Context) {
 	m.mu.Lock()
 	m.checks = checks
 	m.mu.Unlock()
-	m.saveChecks()
+	m.saveChecksFor(version)
 }
 
 // chromiumSelfTestArgs 给 chromium 的探测加容器里常用的两个开关。

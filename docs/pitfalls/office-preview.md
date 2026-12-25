@@ -218,6 +218,13 @@ LibreOffice 的替换链（`宋体→SimSun→Noto Serif CJK SC→…`）也全�
   `DELETE /api/office/fonts`）。**引擎安装不再顺带装字体**——否则「只想补 57MB
   字体」会重下 260MB 引擎，「删了字体后重装引擎」又会把字体装回来。字体状态仍
   单独报（`OfficeStatus.fonts`），缺字体时中文文档整页豆腐块，界面据此提示去装字体。
+- **引擎与字体都支持在线检查 / 更新**：引擎查 npm 源上 `@deepseek-ai/libreoffice-kit`
+  的 `/latest`，并从 `optionalDependencies` 解析当前平台引擎包版本；字体用 `debindex`
+  读 Debian `trixie` 的 `Packages.gz` 里 `fonts-noto-cjk` 的版本 / 文件名 / SHA256。
+  生效版本分别记在 `<OfficeDir>/state.json` 与 `<OfficeDir>/fonts-state.json`（默认
+  `KitVersion` / `EngineVersion` / `PackageVersion` 只作为新装和状态丢失时的回退）；
+  更新成功后自动删掉旧版本目录，字体更新后 `FontProvider.Key()` 随之变化，预览缓存
+  自然失效。`npmRegistry` / `fontMirrorBase` 是变量，单测据此指向 httptest。
 - **npm 上的字体包不能用**：`noto-serif-sc` 是 707 个 woff2 切片，LibreOffice
   不认。Debian 的 `fonts-noto-cjk` 才是 OTC 合集。
 
@@ -268,6 +275,17 @@ $ dsoffice capabilities --json --font-directory /path
 
 `officepreview_test.go` 的 `TestCacheKeyIncludesFontVersion` 与
 `TestConvertBypassesStaleFontCache` 钉住这条。
+
+### 踩过的回归三：Open 里提前自检，正常引擎被误判成「起不来」
+
+主进程与 `mcp-office` 都是先 `officebin.Open`、再 `SetRuntimes`（托管 node）。以前
+`Open` 里直接 `go selfTest`，探测时 `NodePath` 还不认识托管运行时、退回系统 PATH
+找不到 node，于是把 `backend` 缓存成 `unavailable`；之后 `SetRuntimes` 接上了也不会
+重测，运行时页长期显示「引擎起不来」，而引擎本身完全没问题。
+
+修法两条：① `Open` 不再自动自检，装配层接完 runtimebin（主进程还包括字体）后调用
+`Warmup()`；② `probe` 在缺 node / 未安装时返回空串且不缓存 `unavailable`（缺依赖
+由「缺少 node」那条警告表达，不能冒充引擎损坏）。`officebin/probe_test.go` 钉住这条。
 
 ### 遗留（已知未做）
 
@@ -415,8 +433,10 @@ $ dsoffice capabilities --json --font-directory /path
 ## 4.28.3 排障
 
 - 「明明装了引擎，预览还是内置解析」：看 `/api/office` 的 `backend`。
-  `unavailable` = 自检起不来（多半是缺系统库），`""` = 自检还没跑完。
-  自检每次进程启动重跑一次（不落盘：读一份可能是别的机器写的结论更不可信）。
+  `unavailable` = 自检起不来（多半是缺系统库），`""` = 尚未检测（刚启动、缺 node
+  或自检还没跑完）。
+  自检每次进程启动（`Warmup`，等托管运行时接上之后）重跑一次（不落盘：读一份可能
+  是别的机器写的结论更不可信）。
 - 「提示缺字体」：看一眼 `fc-list :lang=zh`。引擎用系统字体，容器里只有
   Droid Sans Fallback 时中文能出来、字形与 Windows/Mac 上不同。
 - 「转换很慢」：实测冷启动约 1 秒、20 页 docx 约 4.6 秒、30 页 pptx 约 5.9 秒。

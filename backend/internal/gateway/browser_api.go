@@ -2,14 +2,16 @@
 //
 // 与内置搜索/自动化任务的分工一样：网关负责「把它注册进 claude 的 mcpServers」，
 // 真正的工具在子命令 `ccweb mcp-browser` 里，浏览器内核与 playwright 包由
-// internal/browserbin 托管下载（固定版本，装到 CCWEB_DATA_DIR 下）。
+// internal/browserbin 托管下载（默认版本兜底，支持在线检查 / 更新，装到 CCWEB_DATA_DIR 下）。
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/mcp"
@@ -84,6 +86,8 @@ func writeBrowserError(w http.ResponseWriter, err error) {
 		writeErr(w, "找不到 node 运行时：内置浏览器需要 node（本应用安装时依赖 nodejs_v24，如果被卸载请先装回）", http.StatusBadRequest)
 	case errors.Is(err, browserbin.ErrBadSource):
 		writeErr(w, "未知的下载源", http.StatusBadRequest)
+	case errors.Is(err, browserbin.ErrNoUpdate):
+		writeErr(w, "没有可更新的版本：请先检查更新，或当前已经是最新版本", http.StatusConflict)
 	default:
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 	}
@@ -159,6 +163,31 @@ func (s *Server) handleBrowserPrune(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.d.Browser.PruneStale(); err != nil {
+		writeBrowserError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Browser.Status())
+}
+
+// handleBrowserCheck 查当前 npm 源上 playwright 的最新版本。
+func (s *Server) handleBrowserCheck(w http.ResponseWriter, r *http.Request) {
+	if s.d.Browser == nil {
+		writeErr(w, "内置浏览器未启用", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	s.d.Browser.CheckUpdates(ctx)
+	writeJSON(w, s.d.Browser.Status())
+}
+
+// handleBrowserUpdate 按最近一次检查结果启动更新（后台任务，成功后自动删旧版本）。
+func (s *Server) handleBrowserUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.d.Browser == nil {
+		writeErr(w, "内置浏览器未启用", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.d.Browser.StartUpdate(); err != nil {
 		writeBrowserError(w, err)
 		return
 	}

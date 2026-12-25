@@ -271,6 +271,10 @@ interface AppState {
    * 而权限菜单只能给原生那几档。所以这个值要在启动时拉一次，供菜单与部署页共用。
    */
   sandbox: SandboxStatus | null;
+  /** 检查沙箱依赖更新请求在途（与安装动作分开）。 */
+  sandboxChecking: boolean;
+  /** 沙箱依赖检查更新失败的原因（HTTP 层；后端索引错误在 sandbox.check_error 里）。 */
+  sandboxCheckError: string | null;
   /**
    * 托管运行时（Node.js + Python）是否缺失。
    *
@@ -530,6 +534,10 @@ interface AppState {
   checkClaudeUpdate: () => Promise<ClaudeCheck | null>;
   /** 拉一次沙箱依赖状态（启动时、运行时页打开时）。失败静默：它只影响菜单档位。 */
   loadSandboxStatus: () => Promise<void>;
+  /** 查 Debian 索引里 bubblewrap 的最新版本。 */
+  checkSandboxUpdates: () => Promise<void>;
+  /** 把托管的 bubblewrap 更新到最近一次检查到的版本；成功返回 true。 */
+  updateSandbox: () => Promise<boolean>;
   /** 查一次托管运行时（Node.js / Python / 内置浏览器 / 内置 Office）；缺失或升级后未重装时挂横幅 + 首次提示。 */
   loadRuntimesStatus: () => Promise<void>;
   /** 用一份已拿到的语言运行时状态更新横幅（设置页的 store 用）。 */
@@ -2506,6 +2514,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   claude: null,
   claudeError: null,
   sandbox: null,
+  sandboxChecking: false,
+  sandboxCheckError: null,
   runtimesMissing: false,
   runtimesOutdated: false,
   runtimeCoreMissing: false,
@@ -2939,6 +2949,31 @@ export const useAppStore = create<AppState>()((set, get) => ({
     } catch {
       // 静默：拿不到状态只影响「运行时页能不能显示依赖」，不该弹错误条。
       // 沙箱开没开由 settings.sandbox_enabled 说了算，与这里的探测无关。
+    }
+  },
+
+  checkSandboxUpdates: async () => {
+    set({ sandboxChecking: true, sandboxCheckError: null });
+    try {
+      const st = await apiFetch<SandboxStatus>("/api/sandbox/check", { method: "POST" });
+      set({ sandbox: st });
+    } catch (e) {
+      // 失败原因留在状态里（运行时页那一行的警告），由页级汇总一起判断。
+      set({ sandboxCheckError: errText(e) });
+    } finally {
+      set({ sandboxChecking: false });
+    }
+  },
+
+  updateSandbox: async () => {
+    try {
+      const st = await apiFetch<SandboxStatus>("/api/sandbox/update", { method: "POST" });
+      set({ sandbox: st });
+      return true;
+    } catch (e) {
+      get().showToast(errText(e));
+      void get().loadSandboxStatus();
+      return false;
     }
   },
 

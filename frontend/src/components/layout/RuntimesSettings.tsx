@@ -27,9 +27,9 @@ import { useBrowserStore } from "../../store/useBrowserStore";
 import { useOfficeStore } from "../../store/useOfficeStore";
 import { askConfirm } from "../common/SystemDialogs";
 import { Button } from "../common/Button";
-import { IconAlert, IconCheck, IconDownload, IconTrash } from "../common/Icons";
+import { IconAlert, IconCheck, IconDownload, IconRefresh, IconTrash } from "../common/Icons";
 import { Section, SettingsPage } from "./settings/Section";
-import type { RuntimeJobStatus, RuntimeTarget } from "../../transport/types";
+import type { RuntimeJobStatus, RuntimeTarget, RuntimeUpdateTarget } from "../../transport/types";
 
 /** 字节数 → 人读的量级（小到 KB 的沙箱依赖也要有可读的大小）。 */
 function humanSize(bytes: number): string {
@@ -153,15 +153,15 @@ function RuntimeRow({
             <span className="text-faint">{t("读取中…", "Loading…")}</span>
           ) : running ? (
             <span className="text-faint">{phaseLabel(job?.phase ?? "", t)}</span>
-          ) : installed ? (
-            <>
-              <IconCheck size={12} className="text-brand" />
-              <span className="text-muted">{t("已安装", "Installed")}</span>
-            </>
           ) : outdated ? (
             <>
               <IconAlert size={12} className="text-warn" />
               <span className="text-warn">{t("需要更新", "Update needed")}</span>
+            </>
+          ) : installed ? (
+            <>
+              <IconCheck size={12} className="text-brand" />
+              <span className="text-muted">{t("已安装", "Installed")}</span>
             </>
           ) : (
             <span className="text-faint">{t("未安装", "Not installed")}</span>
@@ -218,38 +218,55 @@ export function RuntimesSettings() {
   const install = useRuntimesStore((s) => s.install);
   const cancel = useRuntimesStore((s) => s.cancel);
   const remove = useRuntimesStore((s) => s.remove);
+  const runtimesChecking = useRuntimesStore((s) => s.checking);
+  const checkUpdates = useRuntimesStore((s) => s.checkUpdates);
+  const update = useRuntimesStore((s) => s.update);
 
   // 内置浏览器与内置 Office 的运行时与语言运行时同页管理：各读各的状态 store。
   const browser = useBrowserStore((s) => s.status);
   const browserError = useBrowserStore((s) => s.error);
   const browserBusy = useBrowserStore((s) => s.busy);
+  const browserChecking = useBrowserStore((s) => s.checking);
   const loadBrowser = useBrowserStore((s) => s.load);
   const installBrowser = useBrowserStore((s) => s.install);
   const cancelBrowser = useBrowserStore((s) => s.cancel);
   const removeBrowser = useBrowserStore((s) => s.remove);
   const pruneBrowser = useBrowserStore((s) => s.prune);
+  const checkBrowserUpdates = useBrowserStore((s) => s.checkUpdates);
+  const updateBrowser = useBrowserStore((s) => s.update);
 
   const office = useOfficeStore((s) => s.status);
   const officeError = useOfficeStore((s) => s.error);
   const officeBusy = useOfficeStore((s) => s.busy);
+  const officeChecking = useOfficeStore((s) => s.checking);
   const loadOffice = useOfficeStore((s) => s.load);
   const installOffice = useOfficeStore((s) => s.install);
   const cancelOffice = useOfficeStore((s) => s.cancel);
   const removeOffice = useOfficeStore((s) => s.remove);
   const pruneOffice = useOfficeStore((s) => s.prune);
+  const checkOfficeUpdates = useOfficeStore((s) => s.checkUpdates);
+  const updateOffice = useOfficeStore((s) => s.update);
   const fontsBusy = useOfficeStore((s) => s.fontsBusy);
   const fontsError = useOfficeStore((s) => s.fontsError);
   const installFonts = useOfficeStore((s) => s.installFonts);
   const cancelFonts = useOfficeStore((s) => s.cancelFonts);
   const removeFonts = useOfficeStore((s) => s.removeFonts);
+  const updateFonts = useOfficeStore((s) => s.updateFonts);
 
   // 命令沙箱依赖（bubblewrap）也属于「这台机器要装点什么才能用」：它的安装状态
-  // 与开关在 useAppStore 里（开关仍在「设置 → CLI」），这里只管安装 / 重装。
+  // 与开关在 useAppStore 里（开关仍在「设置 → CLI」），这里只管安装 / 重装 / 更新。
   const sandbox = useAppStore((s) => s.sandbox);
   const loadSandboxStatus = useAppStore((s) => s.loadSandboxStatus);
   const installSandbox = useAppStore((s) => s.installSandbox);
   const removeSandbox = useAppStore((s) => s.removeSandbox);
+  const sandboxChecking = useAppStore((s) => s.sandboxChecking);
+  const sandboxCheckError = useAppStore((s) => s.sandboxCheckError);
+  const checkSandboxUpdates = useAppStore((s) => s.checkSandboxUpdates);
+  const updateSandbox = useAppStore((s) => s.updateSandbox);
   const [sandboxBusy, setSandboxBusy] = useState(false);
+
+  // 页级「检查更新」并发查所有通道；谁在查都禁用按钮，避免重复请求互相覆盖。
+  const checking = runtimesChecking || browserChecking || officeChecking || sandboxChecking;
 
   useEffect(() => {
     void load();
@@ -361,6 +378,15 @@ export function RuntimesSettings() {
     }
   };
 
+  const updateSandboxNow = async () => {
+    setSandboxBusy(true);
+    try {
+      await updateSandbox();
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
+
   const confirmRemoveSandbox = async () => {
     const ok = await askConfirm({
       title: t("删除命令沙箱依赖？", "Remove the command sandbox dependency?"),
@@ -382,12 +408,24 @@ export function RuntimesSettings() {
 
   const nodeOutdated = !node?.installed ? (node?.outdated_version ?? "") : "";
   const pyOutdated = !py?.installed ? (py?.outdated_version ?? "") : "";
+  const nodeLatest = node?.latest ?? "";
+  const nodeUpdate = Boolean(node?.update_available && nodeLatest);
+  const pyLatest = py?.latest ?? "";
+  const pyUpdate = Boolean(py?.update_available && pyLatest);
 
-  const row = (target: RuntimeTarget, installed: boolean, outdated = "") => ({
+  // updateVersion 非空：这一行有在线更新，安装按钮变成「更新到 X」并走 update
+  // （更新成功后后端会自动删除旧版本目录）。
+  const row = (target: RuntimeTarget, installed: boolean, outdated = "", updateVersion = "") => ({
     job: installs?.[target],
-    onInstall: () => void install(target),
+    onInstall: () => void (updateVersion ? update(target as RuntimeUpdateTarget) : install(target)),
     onCancel: () => void cancel(target),
-    installLabel: installed ? t("重新安装", "Reinstall") : outdated ? t("更新", "Update") : t("安装", "Install"),
+    installLabel: updateVersion
+      ? t(`更新到 ${updateVersion}`, `Update to ${updateVersion}`)
+      : installed
+        ? t("重新安装", "Reinstall")
+        : outdated
+          ? t("更新", "Update")
+          : t("安装", "Install"),
     // 三步互不影响：别的步骤在跑不该挡住这一行（它们是不同的下载物与目录）。
     disabled: !supported,
     cancelDisabled: busy,
@@ -404,9 +442,16 @@ export function RuntimesSettings() {
   const browserInstalled = Boolean(browser?.installed);
   const browserStale = browser?.stale_versions ?? [];
   const browserOutdated = Boolean(browser && !browser.installed && browserStale.length > 0);
+  const browserLatest = browser?.latest ?? "";
+  const browserUpdate = Boolean(browserInstalled && browser?.update_available && browserLatest);
   const browserLoading = !browser && !browserError;
   const browserWarnings: string[] = [];
   if (browser) {
+    if (browser.check_error) {
+      browserWarnings.push(
+        t(`检查更新失败：${browser.check_error}`, `Update check failed: ${browser.check_error}`),
+      );
+    }
     if (!browser.node_path) {
       browserWarnings.push(
         t(
@@ -451,9 +496,16 @@ export function RuntimesSettings() {
   const officeInstalled = Boolean(office?.installed);
   const officeStale = office?.stale_versions ?? [];
   const officeOutdated = Boolean(office && !office.installed && officeStale.length > 0);
+  const officeLatest = office?.latest ?? "";
+  const officeUpdate = Boolean(officeInstalled && office?.update_available && officeLatest);
   const officeLoading = !office && !officeError;
   const officeWarnings: string[] = [];
   if (office) {
+    if (office.check_error) {
+      officeWarnings.push(
+        t(`检查更新失败：${office.check_error}`, `Update check failed: ${office.check_error}`),
+      );
+    }
     if (!office.engine_package) {
       officeWarnings.push(
         t(
@@ -477,7 +529,7 @@ export function RuntimesSettings() {
         ),
       );
     }
-    if (office.installed && office.backend === "unavailable") {
+    if (office.installed && office.node_path && office.backend === "unavailable") {
       officeWarnings.push(
         t(
           "引擎起不来：运行时文件都在，但这台机器缺依赖的系统库，或 CPU / glibc 不匹配。",
@@ -511,15 +563,24 @@ export function RuntimesSettings() {
   const fonts = office?.fonts;
   const fontsInstalled = Boolean(fonts?.installed);
   const fontsRunning = Boolean(fonts?.running);
+  const fontsLatest = fonts?.latest ?? "";
+  const fontsUpdate = Boolean(fontsInstalled && fonts?.update_available && fontsLatest);
   const fontsLoading = !office && !officeError;
   const fontsWarnings: string[] = [];
-  if (fonts && !fontsInstalled) {
-    fontsWarnings.push(
-      t(
-        "中文文档会整页显示成方块（□）。",
-        "Chinese documents will render as whole pages of tofu blocks (□).",
-      ),
-    );
+  if (fonts) {
+    if (fonts.check_error) {
+      fontsWarnings.push(
+        t(`检查更新失败：${fonts.check_error}`, `Update check failed: ${fonts.check_error}`),
+      );
+    }
+    if (!fontsInstalled) {
+      fontsWarnings.push(
+        t(
+          "中文文档会整页显示成方块（□）。",
+          "Chinese documents will render as whole pages of tofu blocks (□).",
+        ),
+      );
+    }
   }
   const fontsJob: RuntimeJobStatus | undefined = fonts
     ? {
@@ -536,14 +597,26 @@ export function RuntimesSettings() {
   // 统一运行时清单：每一项必须给齐 description / version / installed / 动作。
   // 以后加新的运行时只在这里加一项，行内布局、状态、按钮与元信息不用另写。
   const sandboxVersion = sandbox?.available ? sandbox.version.replace(/^bubblewrap\s+/i, "") : "";
+  const sandboxLatest = sandbox?.latest ?? "";
+  const sandboxUpdate = Boolean(sandbox?.available && sandbox?.managed && sandbox?.update_available && sandboxLatest);
+  const sandboxWarnings: string[] = [];
+  const sandboxCheckFailure = sandboxCheckError || sandbox?.check_error || "";
+  if (sandboxCheckFailure) {
+    sandboxWarnings.push(
+      t(`检查更新失败：${sandboxCheckFailure}`, `Update check failed: ${sandboxCheckFailure}`),
+    );
+  }
   const sandboxDetails = sandbox
-    ? sandbox.available
-      ? sandbox.managed
-        ? []
-        : [t("来自系统", "from the system")]
-      : sandbox.note
-        ? [sandbox.note]
-        : []
+    ? [
+        ...(sandboxUpdate ? [t(`最新 ${sandboxLatest}`, `latest ${sandboxLatest}`)] : []),
+        ...(sandbox.available
+          ? sandbox.managed
+            ? []
+            : [t("来自系统", "from the system")]
+          : sandbox.note
+            ? [sandbox.note]
+            : []),
+      ]
     : [];
   const sandboxActions =
     sandbox?.available && sandbox.managed
@@ -560,16 +633,20 @@ export function RuntimesSettings() {
       ),
       version: sandboxVersion,
       installed: Boolean(sandbox?.available),
+      outdated: sandboxUpdate ? sandboxLatest : "",
       size: sandbox?.size_bytes ?? 0,
       details: sandboxDetails,
+      warnings: sandboxWarnings,
       loading: !sandbox,
-      onInstall: () => void installSandboxNow(),
+      onInstall: () => void (sandboxUpdate ? updateSandboxNow() : installSandboxNow()),
       onCancel: () => {},
       installLabel: sandboxBusy
         ? t("安装中…", "Installing…")
-        : sandbox?.available
-          ? t("重新安装", "Reinstall")
-          : t("安装", "Install"),
+        : sandboxUpdate
+          ? t(`更新到 ${sandboxLatest}`, `Update to ${sandboxLatest}`)
+          : sandbox?.available
+            ? t("重新安装", "Reinstall")
+            : t("安装", "Install"),
       disabled: sandboxBusy,
       cancelDisabled: true,
       actions: sandboxActions,
@@ -583,16 +660,21 @@ export function RuntimesSettings() {
       ),
       version: node?.version ?? "",
       installed: Boolean(node?.installed),
-      outdated: nodeOutdated,
+      outdated: nodeUpdate ? nodeLatest : nodeOutdated,
       size: node?.size_bytes ?? 0,
-      details: nodeOutdated
-        ? [t(`旧版本 ${nodeOutdated}`, `old ${nodeOutdated}`)]
-        : node?.version_actual && node.version_actual !== `v${node.version}`
+      details: [
+        ...(nodeUpdate ? [t(`最新 ${nodeLatest}`, `latest ${nodeLatest}`)] : []),
+        ...(nodeOutdated ? [t(`旧版本 ${nodeOutdated}`, `old ${nodeOutdated}`)] : []),
+        ...(node?.version_actual && node.version_actual !== `v${node.version}`
           ? [t(`实测 ${node.version_actual}`, `actual ${node.version_actual}`)]
-          : [],
+          : []),
+      ],
+      warnings: node?.check_error
+        ? [t(`检查更新失败：${node.check_error}`, `Update check failed: ${node.check_error}`)]
+        : [],
       loading: !status,
       actions: node?.installed ? deleteButton(() => void removeBase("node"), busy || running) : null,
-      ...row("node", Boolean(node?.installed), nodeOutdated),
+      ...row("node", Boolean(node?.installed), nodeOutdated, nodeUpdate ? nodeLatest : ""),
     },
     {
       id: "python",
@@ -603,17 +685,20 @@ export function RuntimesSettings() {
       ),
       version: py?.py_version ?? "",
       installed: Boolean(py?.installed),
-      outdated: pyOutdated,
+      outdated: pyUpdate ? pyLatest : pyOutdated,
       size: py?.size_bytes ?? 0,
       details: py
         ? [
-            t(`uv ${py.uv_version}`, `uv ${py.uv_version}`),
+            ...(pyUpdate ? [t(`最新 ${pyLatest}`, `latest ${pyLatest}`)] : []),
             ...(pyOutdated ? [t(`旧版本 ${pyOutdated}`, `old ${pyOutdated}`)] : []),
           ]
         : [],
+      warnings: py?.check_error
+        ? [t(`检查更新失败：${py.check_error}`, `Update check failed: ${py.check_error}`)]
+        : [],
       loading: !status,
       actions: py?.installed ? deleteButton(() => void removeBase("python"), busy || running) : null,
-      ...row("python", Boolean(py?.installed), pyOutdated),
+      ...row("python", Boolean(py?.installed), pyOutdated, pyUpdate ? pyLatest : ""),
     },
     {
       id: "libs",
@@ -642,10 +727,11 @@ export function RuntimesSettings() {
       ),
       version: browser ? `playwright ${browser.playwright}` : "",
       installed: browserInstalled,
-      outdated: browserOutdated ? browserStale.join("、") : "",
+      outdated: browserUpdate ? browserLatest : browserOutdated ? browserStale.join("、") : "",
       size: browser?.size_bytes ?? 0,
       details: browser
         ? [
+            ...(browserUpdate ? [t(`最新 ${browserLatest}`, `latest ${browserLatest}`)] : []),
             ...(browserOutdated ? [t(`旧版本 ${browserStale.join("、")}`, `old ${browserStale.join(", ")}`)] : []),
             ...(!browserOutdated && browserInstalled && browserStale.length > 0
               ? [t(`旧版本 ${browserStale.join("、")} 仍占磁盘`, `old ${browserStale.join(", ")} still on disk`)]
@@ -658,13 +744,15 @@ export function RuntimesSettings() {
       job: browserJob,
       errorText: browserError,
       progressPercent: browser ? percentOf(browser.progress, browser.total) : null,
-      onInstall: () => void installBrowser(),
+      onInstall: () => void (browserUpdate ? updateBrowser() : installBrowser()),
       onCancel: () => void cancelBrowser(),
-      installLabel: browserInstalled
-        ? t("重新安装", "Reinstall")
-        : browserOutdated
-          ? t("更新", "Update")
-          : t("安装", "Install"),
+      installLabel: browserUpdate
+        ? t(`更新到 ${browserLatest}`, `Update to ${browserLatest}`)
+        : browserInstalled
+          ? t("重新安装", "Reinstall")
+          : browserOutdated
+            ? t("更新", "Update")
+            : t("安装", "Install"),
       disabled: !browser || !browser.node_path || browserBusy,
       cancelDisabled: browserBusy,
       actions: browserActions,
@@ -678,10 +766,11 @@ export function RuntimesSettings() {
       ),
       version: office ? `libreoffice-kit ${office.kit_version}` : "",
       installed: officeInstalled,
-      outdated: officeOutdated ? officeStale.join("、") : "",
+      outdated: officeUpdate ? officeLatest : officeOutdated ? officeStale.join("、") : "",
       size: office?.size_bytes ?? 0,
       details: office
         ? [
+            ...(officeUpdate ? [t(`最新 ${officeLatest}`, `latest ${officeLatest}`)] : []),
             ...(officeOutdated ? [t(`旧版本 ${officeStale.join("、")}`, `old ${officeStale.join(", ")}`)] : []),
             ...(!officeOutdated && officeInstalled && officeStale.length > 0
               ? [t(`旧版本 ${officeStale.join("、")} 仍占磁盘`, `old ${officeStale.join(", ")} still on disk`)]
@@ -692,13 +781,15 @@ export function RuntimesSettings() {
       loading: officeLoading,
       job: officeJob,
       errorText: officeError,
-      onInstall: () => void installOffice(),
+      onInstall: () => void (officeUpdate ? updateOffice() : installOffice()),
       onCancel: () => void cancelOffice(),
-      installLabel: officeInstalled
-        ? t("重新安装", "Reinstall")
-        : officeOutdated
-          ? t("更新", "Update")
-          : t("安装", "Install"),
+      installLabel: officeUpdate
+        ? t(`更新到 ${officeLatest}`, `Update to ${officeLatest}`)
+        : officeInstalled
+          ? t("重新安装", "Reinstall")
+          : officeOutdated
+            ? t("更新", "Update")
+            : t("安装", "Install"),
       disabled:
         !office ||
         !office.engine_package ||
@@ -718,26 +809,87 @@ export function RuntimesSettings() {
       ),
       version: fonts?.version ?? "",
       installed: fontsInstalled,
+      outdated: fontsUpdate ? fontsLatest : "",
       size: fonts?.size_bytes ?? 0,
+      details: fontsUpdate ? [t(`最新 ${fontsLatest}`, `latest ${fontsLatest}`)] : [],
       warnings: fontsWarnings,
       loading: fontsLoading,
       job: fontsJob,
       errorText: fontsError || officeError || fonts?.error,
-      onInstall: () => void installFonts(),
+      onInstall: () => void (fontsUpdate ? updateFonts() : installFonts()),
       onCancel: () => void cancelFonts(),
-      installLabel: fontsInstalled ? t("重新安装", "Reinstall") : t("安装", "Install"),
+      installLabel: fontsUpdate
+        ? t(`更新到 ${fontsLatest}`, `Update to ${fontsLatest}`)
+        : fontsInstalled
+          ? t("重新安装", "Reinstall")
+          : t("安装", "Install"),
       disabled: !office || fontsBusy || Boolean(office.running),
       cancelDisabled: fontsBusy || Boolean(office?.running),
       actions: fontsActions,
     },
   ];
 
+  // 页级「检查更新」：六项一起查。各 store 只负责发请求与落状态，汇总提示在这里
+  // 统一弹一次（分散在各 store 里一次点击会连弹好几条 toast）。
+  const checkAllUpdates = async () => {
+    await Promise.allSettled([
+      checkUpdates(),
+      checkBrowserUpdates(),
+      checkOfficeUpdates(),
+      checkSandboxUpdates(),
+    ]);
+    const rs = useRuntimesStore.getState().status;
+    const bs = useBrowserStore.getState().status;
+    const os = useOfficeStore.getState().status;
+    const sb = useAppStore.getState().sandbox;
+    const updates: string[] = [];
+    if (rs?.node.update_available && rs.node.latest) updates.push(`Node.js ${rs.node.latest}`);
+    if (rs?.python.update_available && rs.python.latest) updates.push(`Python ${rs.python.latest}`);
+    if (sb?.update_available && sb.latest) updates.push(`bubblewrap ${sb.latest}`);
+    if (bs?.update_available && bs.latest) updates.push(`playwright ${bs.latest}`);
+    if (os?.update_available && os.latest) updates.push(`libreoffice-kit ${os.latest}`);
+    if (os?.fonts?.update_available && os.fonts.latest) updates.push(`fonts-noto-cjk ${os.fonts.latest}`);
+
+    const showToast = useAppStore.getState().showToast;
+    if (updates.length > 0) {
+      showToast(t(`发现可用更新：${updates.join("、")}`, `Updates available: ${updates.join(", ")}`));
+      return;
+    }
+    const failed = Boolean(
+      rs?.node.check_error ||
+        rs?.python.check_error ||
+        bs?.check_error ||
+        os?.check_error ||
+        os?.fonts?.check_error ||
+        sb?.check_error ||
+        useAppStore.getState().sandboxCheckError ||
+        useRuntimesStore.getState().error ||
+        useBrowserStore.getState().error ||
+        useOfficeStore.getState().error ||
+        useOfficeStore.getState().fontsError,
+    );
+    if (failed) return;
+    const allInstalled = Boolean(
+      rs?.node.installed &&
+        rs?.python.installed &&
+        bs?.installed &&
+        os?.installed &&
+        os?.fonts?.installed &&
+        sb?.available,
+    );
+    showToast(
+      allInstalled
+        ? t("运行时已是最新", "Runtimes are up to date")
+        : t("更新检查完成（部分运行时尚未安装）", "Update check complete (some runtimes are not installed)"),
+    );
+  };
+
   return (
     <SettingsPage
       title={t("运行时", "Runtimes")}
       desc={t(
-        "本应用自带的全部托管运行时：命令沙箱依赖（bubblewrap）、Node.js、Python、Python 库、内置浏览器、内置 Office 引擎与中文字体。每一项都在这里单独安装、重装或删除；内置浏览器与 Office 都依赖 Node.js。",
-        "Every hosted runtime shipped with this app: the command sandbox dependency (bubblewrap), Node.js, Python, Python libs, the built-in browser, the built-in Office engine and Chinese fonts. Install, reinstall or remove each one here; both capabilities rely on Node.js.",
+        "本应用自带的全部托管运行时：命令沙箱依赖（bubblewrap）、Node.js、Python、Python 库、内置浏览器、内置 Office 引擎与中文字体。",
+        "Every hosted runtime shipped with this app: the command sandbox dependency (bubblewrap), Node.js, Python, Python libs, the built-in browser, the built-in Office engine and Chinese fonts.",
       )}
     >
       {error && (
@@ -759,7 +911,20 @@ export function RuntimesSettings() {
         </div>
       )}
 
-      <Section title={t("托管运行时", "Hosted runtimes")}>
+      <Section
+        title={t("托管运行时", "Hosted runtimes")}
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<IconRefresh size={13} />}
+            disabled={checking || !status || running || browserBusy || officeBusy || fontsBusy || sandboxBusy}
+            onClick={() => void checkAllUpdates()}
+          >
+            {checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
+          </Button>
+        }
+      >
         <div className="space-y-1.5">
           {rows.map((row) => (
             <RuntimeRow key={row.id} {...row} />

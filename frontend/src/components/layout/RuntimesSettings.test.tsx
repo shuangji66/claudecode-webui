@@ -109,25 +109,32 @@ beforeEach(() => {
     status: null,
     error: null,
     busy: false,
+    checking: false,
     load: vi.fn(),
     install: vi.fn(),
     cancel: vi.fn(),
     remove: vi.fn(),
+    checkUpdates: vi.fn(),
+    update: vi.fn(),
   });
   useBrowserStore.setState({
     status: null,
     error: null,
     busy: false,
+    checking: false,
     load: vi.fn(),
     install: vi.fn(),
     cancel: vi.fn(),
     remove: vi.fn(),
     prune: vi.fn(),
+    checkUpdates: vi.fn(),
+    update: vi.fn(),
   });
   useOfficeStore.setState({
     status: null,
     error: null,
     busy: false,
+    checking: false,
     fontsBusy: false,
     fontsError: null,
     load: vi.fn(),
@@ -135,15 +142,22 @@ beforeEach(() => {
     cancel: vi.fn(),
     remove: vi.fn(),
     prune: vi.fn(),
+    checkUpdates: vi.fn(),
+    update: vi.fn(),
     installFonts: vi.fn(),
     cancelFonts: vi.fn(),
     removeFonts: vi.fn(),
+    updateFonts: vi.fn(),
   });
   useAppStore.setState({
     sandbox: null,
+    sandboxChecking: false,
+    sandboxCheckError: null,
     loadSandboxStatus: vi.fn(),
     installSandbox: vi.fn().mockResolvedValue(true),
     removeSandbox: vi.fn().mockResolvedValue(true),
+    checkSandboxUpdates: vi.fn(),
+    updateSandbox: vi.fn().mockResolvedValue(true),
   } as never);
 });
 
@@ -469,6 +483,33 @@ describe("RuntimesSettings", () => {
     expect(removeOffice).toHaveBeenCalledTimes(1);
   });
 
+  // uv 版本不再挂在 Python 行下方的元信息里（与「占用 …」挤在一行）。
+  it("Python 行不在元信息里显示 uv 版本", () => {
+    useRuntimesStore.setState({ status: status() });
+    render(<RuntimesSettings />);
+    expect(screen.getByText("3.14.10")).toBeTruthy();
+    expect(screen.queryByText(/uv 0\.13\.13/)).toBeNull();
+  });
+
+  // 缺 node 时只说缺 node：不能把「测不了」伪装成「引擎起不来」，否则下载的
+  // 运行时明明没问题却长期挂着红字。
+  it("缺少 node 时不显示「引擎起不来」", () => {
+    useRuntimesStore.setState({ status: status() });
+    useOfficeStore.setState({
+      status: officeStatus({ installed: true, node_path: "", backend: "unavailable" }),
+    });
+    render(<RuntimesSettings />);
+    expect(screen.getByText(/缺少 node：内置 Office/)).toBeTruthy();
+    expect(screen.queryByText(/引擎起不来/)).toBeNull();
+  });
+
+  // 页头不再写一长串能力说明（只在各行的按钮/元信息里体现）。
+  it("页头只保留一句话简介，不写安装/更新说明", () => {
+    render(<RuntimesSettings />);
+    expect(screen.queryByText(/每一项都在这里单独安装/)).toBeNull();
+    expect(screen.queryByText(/更新成功后自动删除旧版本/)).toBeNull();
+  });
+
   // 管理动作需要的警告不能省：浏览器缺 node、Office 引擎起不来、字体没装。
   it("缺少依赖或引擎起不来时在对应行里说清楚", () => {
     useRuntimesStore.setState({ status: status() });
@@ -484,6 +525,162 @@ describe("RuntimesSettings", () => {
     expect(screen.getByText(/引擎起不来/)).toBeTruthy();
     expect(screen.getByText(/中文文档会整页显示成方块/)).toBeTruthy();
     expect(screen.getByText("镜像超时")).toBeTruthy();
+  });
+
+  // 「检查更新」是页级动作：六项一起查（Node/Python/沙箱/浏览器/Office 引擎/字体）。
+  it("检查更新按钮触发全部通道的 checkUpdates，任一通道检查中禁用", async () => {
+    const checkRuntime = vi.fn();
+    const checkBrowser = vi.fn();
+    const checkOffice = vi.fn();
+    const checkSandbox = vi.fn();
+    useRuntimesStore.setState({ status: status(), checkUpdates: checkRuntime });
+    useBrowserStore.setState({ status: BROWSER, checkUpdates: checkBrowser });
+    useOfficeStore.setState({ status: officeStatus(), checkUpdates: checkOffice });
+    useAppStore.setState({ checkSandboxUpdates: checkSandbox } as never);
+    const { unmount } = render(<RuntimesSettings />);
+    fireEvent.click(screen.getByRole("button", { name: /检查更新/ }));
+    await waitFor(() => {
+      expect(checkRuntime).toHaveBeenCalled();
+      expect(checkBrowser).toHaveBeenCalled();
+      expect(checkOffice).toHaveBeenCalled();
+      expect(checkSandbox).toHaveBeenCalled();
+    });
+    unmount();
+
+    const checkUpdates = vi.fn();
+    useRuntimesStore.setState({ status: status(), checking: true, checkUpdates });
+    render(<RuntimesSettings />);
+    const busyBtn = screen.getByRole("button", { name: /检查中/ });
+    expect(busyBtn.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(busyBtn);
+    expect(checkUpdates).not.toHaveBeenCalled();
+  });
+
+  // 有在线更新时：该行显示「需要更新」+「最新 X」，按钮换成「更新到 X」并走 update，
+  // 不是重装当前版本（install）。
+  it("Node.js / Python 有可用更新时按钮变「更新到 X」并调用 update", () => {
+    const install = vi.fn();
+    const update = vi.fn();
+    const s = status();
+    s.node = { ...s.node, latest: "26.16.0", update_available: true };
+    s.python = { ...s.python, latest: "3.14.11", update_available: true };
+    useRuntimesStore.setState({ status: s, install, update });
+    render(<RuntimesSettings />);
+    expect(screen.getAllByText("需要更新")).toHaveLength(2);
+    expect(screen.getByText(/最新 26\.16\.0/)).toBeTruthy();
+    expect(screen.getByText(/最新 3\.14\.11/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /更新到 26\.16\.0/ }));
+    fireEvent.click(screen.getByRole("button", { name: /更新到 3\.14\.11/ }));
+    expect(update).toHaveBeenNthCalledWith(1, "node");
+    expect(update).toHaveBeenNthCalledWith(2, "python");
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  // 解绑后的沙箱 / 浏览器 / Office 引擎 / 字体同样走「检查更新 → 更新到 X」，
+  // 不再只能靠重装当前版本。
+  it("沙箱、浏览器、Office 引擎与字体有可用更新时走各自的 update", async () => {
+    const installBrowser = vi.fn();
+    const updateBrowser = vi.fn();
+    const installOffice = vi.fn();
+    const updateOffice = vi.fn();
+    const installFonts = vi.fn();
+    const updateFonts = vi.fn();
+    const installSandbox = vi.fn().mockResolvedValue(true);
+    const updateSandbox = vi.fn().mockResolvedValue(true);
+    useRuntimesStore.setState({ status: status() });
+    useBrowserStore.setState({
+      status: { ...BROWSER, latest: "1.67.0", update_available: true },
+      install: installBrowser,
+      update: updateBrowser,
+    });
+    useOfficeStore.setState({
+      status: officeStatus({
+        latest: "0.3.0",
+        update_available: true,
+        fonts: {
+          version: "20240730+repack1-1",
+          installed: true,
+          running: false,
+          size_bytes: 83 << 20,
+          latest: "20250718+repack1-1",
+          update_available: true,
+        },
+      }),
+      install: installOffice,
+      update: updateOffice,
+      installFonts,
+      updateFonts,
+    });
+    useAppStore.setState({
+      sandbox: {
+        available: true,
+        path: "/data/sandbox/bwrap",
+        version: "bubblewrap 0.8.0",
+        managed: true,
+        dir: "/data/sandbox",
+        note: "",
+        size_bytes: 47 << 10,
+        latest: "0.9.0-1",
+        update_available: true,
+      } satisfies SandboxStatus,
+      installSandbox,
+      updateSandbox,
+    } as never);
+    render(<RuntimesSettings />);
+    expect(screen.getAllByText("需要更新")).toHaveLength(4);
+    expect(screen.getByText(/最新 1\.67\.0/)).toBeTruthy();
+    expect(screen.getByText(/最新 0\.3\.0/)).toBeTruthy();
+    expect(screen.getByText(/最新 20250718\+repack1-1/)).toBeTruthy();
+    expect(screen.getByText(/最新 0\.9\.0-1/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /更新到 1\.67\.0/ }));
+    fireEvent.click(screen.getByRole("button", { name: /更新到 0\.3\.0/ }));
+    fireEvent.click(screen.getByRole("button", { name: /更新到 20250718\+repack1-1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /更新到 0\.9\.0-1/ }));
+    await waitFor(() => expect(updateSandbox).toHaveBeenCalled());
+    expect(updateBrowser).toHaveBeenCalled();
+    expect(updateOffice).toHaveBeenCalled();
+    expect(updateFonts).toHaveBeenCalled();
+    expect(installBrowser).not.toHaveBeenCalled();
+    expect(installOffice).not.toHaveBeenCalled();
+    expect(installFonts).not.toHaveBeenCalled();
+    expect(installSandbox).not.toHaveBeenCalled();
+  });
+
+  it("检查更新失败时在对应行的警告里说清原因", () => {
+    const s = status();
+    s.node = { ...s.node, check_error: "连不上镜像" };
+    useRuntimesStore.setState({ status: s });
+    useBrowserStore.setState({ status: { ...BROWSER, check_error: "npm 超时" } });
+    useOfficeStore.setState({
+      status: officeStatus({
+        check_error: "Office 源超时",
+        fonts: {
+          version: "20240730+repack1-1",
+          installed: true,
+          running: false,
+          size_bytes: 83 << 20,
+          check_error: "字体索引超时",
+        },
+      }),
+    });
+    useAppStore.setState({
+      sandbox: {
+        available: true,
+        path: "/data/sandbox/bwrap",
+        version: "bubblewrap 0.8.0",
+        managed: true,
+        dir: "/data/sandbox",
+        note: "",
+        size_bytes: 47 << 10,
+        check_error: "Debian 索引超时",
+      } satisfies SandboxStatus,
+    } as never);
+    render(<RuntimesSettings />);
+    expect(screen.getByText(/检查更新失败：连不上镜像/)).toBeTruthy();
+    expect(screen.getByText(/检查更新失败：npm 超时/)).toBeTruthy();
+    expect(screen.getByText(/检查更新失败：Office 源超时/)).toBeTruthy();
+    expect(screen.getByText(/检查更新失败：字体索引超时/)).toBeTruthy();
+    expect(screen.getByText(/检查更新失败：Debian 索引超时/)).toBeTruthy();
   });
 
   // 状态还没回来时只说「读取中」，不要先摆一句「未安装」或一颗点了必然失败的按钮。

@@ -9,7 +9,7 @@ import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { errText } from "../lib/errors";
 import { useAppStore } from "./useAppStore";
-import type { RuntimesStatus, RuntimeTarget } from "../transport/types";
+import type { RuntimesStatus, RuntimeTarget, RuntimeUpdateTarget } from "../transport/types";
 
 // 轮询定时器住在 store 里、不住在组件里。
 //
@@ -23,6 +23,8 @@ interface RuntimesState {
   status: RuntimesStatus | null;
   error: string | null;
   busy: boolean;
+  /** 「检查更新」请求在途（与安装的 busy 分开，避免互相禁用）。 */
+  checking: boolean;
 
   load: () => Promise<void>;
   /** 装**某一步骤**（node 自带 npm；python 是 uv + 解释器；libs 是 venv 里的库）。 */
@@ -31,6 +33,10 @@ interface RuntimesState {
   cancel: (target?: RuntimeTarget) => Promise<void>;
   /** 删掉某一步骤的东西；不给 target 表示全删。 */
   remove: (target?: RuntimeTarget) => Promise<void>;
+  /** 检查 Node.js(26.x) / Python(3.14.x) 的在线最新版。 */
+  checkUpdates: () => Promise<void>;
+  /** 按最近一次检查结果更新 Node.js / Python；成功后后端自动删旧版本目录。 */
+  update: (target: RuntimeUpdateTarget) => Promise<void>;
   setError: (msg: string | null) => void;
 }
 
@@ -65,6 +71,7 @@ export const useRuntimesStore = create<RuntimesState>((set) => {
     status: null,
     error: null,
     busy: false,
+    checking: false,
 
     load: async () => {
       try {
@@ -110,6 +117,31 @@ export const useRuntimesStore = create<RuntimesState>((set) => {
         const status = await apiFetch<RuntimesStatus>("/api/runtimes", {
           method: "DELETE",
           body: JSON.stringify({ target: target ?? "" }),
+        });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
+
+    checkUpdates: async () => {
+      set({ checking: true, error: null });
+      try {
+        const status = await apiFetch<RuntimesStatus>("/api/runtimes/check", { method: "POST" });
+        set({ checking: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), checking: false });
+      }
+    },
+
+    update: async (target) => {
+      set({ busy: true, error: null });
+      try {
+        const status = await apiFetch<RuntimesStatus>("/api/runtimes/update", {
+          method: "POST",
+          body: JSON.stringify({ target }),
         });
         set({ busy: false });
         apply(status);

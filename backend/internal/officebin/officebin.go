@@ -18,8 +18,8 @@
 //	<root>/office/<kit 版本>/node_modules/@deepseek-ai/libreoffice-kit-linux-x64-glibc/
 //	<root>/office/<kit 版本>/npm-cache/            ← 让重装不重复下载
 //
-// 固定版本：升级只改下面那几个常量。不跟随 latest ——「今天能跑」与「三个月后
-// 还能渲染出同一份 PDF」是两件事。
+// 默认版本：升级内置默认只改下面那几个常量，作为新装与状态丢失时的回退；
+// 在线检查 / 更新后，实际生效的 kit 与引擎版本持久化在 <root>/state.json。
 package officebin
 
 import (
@@ -40,11 +40,13 @@ import (
 	"ccweb/backend/internal/envpath"
 )
 
-// KitVersion 是固定的 libreoffice-kit 包版本（CLI 与 Node API 都在这个包里）。
+// KitVersion 是默认 libreoffice-kit 包版本（CLI 与 Node API 都在这个包里），
+// 也是新装 / 状态丢失时的回退；更新后生效版本由 state.json 决定。
 const KitVersion = "0.2.5"
 
-// EngineVersion 是固定预编译引擎包的版本。与 kit 版本**不同步**：kit 0.2.5 自己
-// 的 optionalDependencies 里锁的是 0.2.4，那是它验证过的那一份。
+// EngineVersion 是默认预编译引擎包的版本。与 kit 版本**不同步**：kit 0.2.5 自己
+// 的 optionalDependencies 里锁的是 0.2.4，那是它验证过的那一份；在线更新时会
+// 从最新 kit 的 optionalDependencies 解析当前平台引擎版本。
 const EngineVersion = "0.2.4"
 
 // 安装任务的阶段。前端按字符串映射文案，不要改成数字。
@@ -64,9 +66,10 @@ const (
 const (
 	// SourceNpmmirror 保留名字而不是散落的字面量（日志与状态里要能读出来）。
 	SourceNpmmirror = "npmmirror"
-	// npmRegistry 是唯一使用的 npm 源。
-	npmRegistry = "https://registry.npmmirror.com"
 )
+
+// npmRegistry 是唯一使用的 npm 源；变量而不是常量是为了单测能指向 httptest 服务。
+var npmRegistry = "https://registry.npmmirror.com"
 
 var (
 	// ErrBusy 表示已有安装任务在跑：同一时刻只允许一个，避免抢带宽与写坏目录。
@@ -79,6 +82,8 @@ var (
 	ErrUnsupported = errors.New("officebin: 当前平台没有可用的 Office 引擎")
 	// ErrNotInstalled 表示运行时还没装。
 	ErrNotInstalled = errors.New("officebin: Office 运行时未安装")
+	// ErrNoUpdate 表示没有可更新的版本（还没检查过，或已经是最新）。
+	ErrNoUpdate = errors.New("officebin: 没有可更新的版本")
 )
 
 // EnginePackage 返回当前平台对应的预编译引擎包名。
@@ -105,7 +110,7 @@ func EngineAvailable() bool { return EnginePackage() != "" }
 type Status struct {
 	// Root 是运行时根目录（用户可以据此手工清理）。
 	Root string `json:"root"`
-	// KitVersion / EngineVersion 是固定版本。
+	// KitVersion / EngineVersion 是当前生效版本（未更新过时为默认常量）。
 	KitVersion    string `json:"kit_version"`
 	EngineVersion string `json:"engine_version"`
 	// EnginePackage 是当前平台对应的引擎包名（空表示这平台没有）。
@@ -130,6 +135,10 @@ type Status struct {
 	Running bool `json:"running"`
 	// SizeBytes 是当前版本运行时占用的字节数（0 表示没装或还没算）。
 	SizeBytes int64 `json:"size_bytes"`
+	// Latest / UpdateAvailable / CheckError：在线检查 libreoffice-kit 最新版的结果。
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	CheckError      string `json:"check_error,omitempty"`
 	// Fonts 是中文字体的状态（没接字体管理器时为 nil）。
 	//
 	// **单独一栏而不是塞进 Installed**：引擎是引擎、字体是字体。引擎装好、
@@ -146,6 +155,10 @@ type FontStatus struct {
 	Running   bool   `json:"running"`
 	Error     string `json:"error,omitempty"`
 	SizeBytes int64  `json:"size_bytes"`
+	// Latest / UpdateAvailable / CheckError：在线检查字体的最新版结果。
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	CheckError      string `json:"check_error,omitempty"`
 }
 
 // Manager 管理一份托管运行时。并发安全。
@@ -192,6 +205,13 @@ type Manager struct {
 	sizeMu    sync.Mutex
 	sizeOnce  sync.Once
 	sizeBytes int64
+
+	// statePath 持久化当前生效的 kit/engine 版本与最近一次检查结果（state.json）。
+	statePath string
+	writeMu   sync.Mutex
+	stateMu   sync.RWMutex
+	st        officeState
+	checkErr  string
 }
 
 type installJob struct {
@@ -239,6 +259,12 @@ type FontProvider interface {
 	Remove() error
 	// FontsStatus 是给状态接口的快照。
 	FontsStatus() (version string, installed, running bool, lastErr string, sizeBytes int64)
+	// UpdateInfo 报告字体可更新到的最新版本、是否可更新与检查错误。
+	UpdateInfo() (latest string, updateAvailable bool, checkError string)
+	// CheckUpdate 查 Debian 索引里字体包的线上最新版本。
+	CheckUpdate(ctx context.Context)
+	// InstallLatest 把字体更新到最近一次检查到的最新版本（成功后删旧目录）。
+	InstallLatest(ctx context.Context) error
 }
 
 // SetFonts 接上托管字体的提供者（装配层调用一次）。
@@ -263,21 +289,31 @@ func Open(dir string) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("officebin: 创建运行时目录: %w", err)
 	}
-	m := &Manager{dir: dir}
-	// 已装好的话在后台补一次自检：`backend` 只存在内存里，进程重启后是空的，
-	// 而界面要靠它说「引擎跑的是 native 还是 wasm」。不能同步跑——这是启动路径，
-	// 一次引擎冷启动（实测 0.15–3 秒）会直接拖慢整个应用启动。
+	m := &Manager{dir: dir, statePath: filepath.Join(dir, "state.json")}
+	m.loadState()
+	return m, nil
+}
+
+// Warmup 在装配层接好托管运行时（SetRuntimes）之后调用：已安装就在后台补一次自检。
+//
+// **不要在 Open 里自动启动**：主进程与 `mcp-office` 都是先 Open、再注入
+// runtimebin（Node.js）。提前探测时 NodePath 会退回系统 PATH，而生产环境里
+// claude 子进程的 PATH 没有托管 node——自检必定失败、把 backend 永久缓存成
+// unavailable，运行时页于是长期挂着「引擎起不来」，而引擎本身是好的。
+func (m *Manager) Warmup() {
 	if m.Installed() {
 		go m.selfTest(context.Background())
 	}
-	return m, nil
 }
 
 // Dir 返回运行时根目录。
 func (m *Manager) Dir() string { return m.dir }
 
-// runtimeDir 是固定版本运行时的目录。
-func (m *Manager) runtimeDir() string { return filepath.Join(m.dir, "office", KitVersion) }
+// runtimeDir 是当前生效版运行时的目录（默认 KitVersion，更新后随状态走）。
+func (m *Manager) runtimeDir() string { return filepath.Join(m.dir, "office", m.kitVersion()) }
+
+// runtimeDirFor 是某个 kit 版本的运行时目录。
+func (m *Manager) runtimeDirFor(kit string) string { return filepath.Join(m.dir, "office", kit) }
 
 // nodeModulesDir 是 npm 装出来的那棵树。
 func (m *Manager) nodeModulesDir() string { return filepath.Join(m.runtimeDir(), "node_modules") }
@@ -398,9 +434,10 @@ func (m *Manager) staleVersions() []string {
 	if err != nil {
 		return nil
 	}
+	current := m.kitVersion()
 	var out []string
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == KitVersion || e.Name() == legacyScratchName || strings.HasPrefix(e.Name(), ".") {
+		if !e.IsDir() || e.Name() == current || e.Name() == legacyScratchName || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		out = append(out, e.Name())
@@ -489,6 +526,7 @@ func (m *Manager) Remove() error {
 		return fmt.Errorf("officebin: 删除运行时: %w", err)
 	}
 	m.resetSizeCache()
+	m.clearRuntimeState()
 	return nil
 }
 
@@ -507,15 +545,21 @@ func (m *Manager) Status() Status {
 	fontErr := m.fontErr
 	m.mu.Unlock()
 
+	kitActive := m.kitVersion()
+	engineActive := m.engineVersion()
+	latestKit, checkErr := m.latestInfo()
 	st := Status{
-		Root:          m.dir,
-		KitVersion:    KitVersion,
-		EngineVersion: EngineVersion,
-		EnginePackage: EnginePackage(),
-		NodePath:      node,
-		NpmPath:       npm,
-		Backend:       backend,
-		StaleVersions: m.staleVersions(),
+		Root:            m.dir,
+		KitVersion:      kitActive,
+		EngineVersion:   engineActive,
+		EnginePackage:   EnginePackage(),
+		NodePath:        node,
+		NpmPath:         npm,
+		Backend:         backend,
+		StaleVersions:   m.staleVersions(),
+		Latest:          latestKit,
+		UpdateAvailable: m.Installed() && latestKit != "" && compareKitVersion(latestKit, kitActive) > 0,
+		CheckError:      checkErr,
 	}
 	if node != "" {
 		st.NodeVersion = m.NodeVersion()
@@ -535,14 +579,18 @@ func (m *Manager) Status() Status {
 	}
 	if m.fonts != nil {
 		version, installed, running, _, size := m.fonts.FontsStatus()
+		latest, updateAvailable, checkErr := m.fonts.UpdateInfo()
 		st.Fonts = &FontStatus{
 			Version:   version,
 			Installed: installed,
 			Running:   running || fontRunning,
 			// 以这里记的 fontErr 为准：字体安装任务经 setFontErr 收口，成功 / 取消时
 			// 清掉，不会留着旧错误。
-			Error:     fontErr,
-			SizeBytes: size,
+			Error:           fontErr,
+			SizeBytes:       size,
+			Latest:          latest,
+			UpdateAvailable: updateAvailable,
+			CheckError:      checkErr,
 		}
 	}
 	return st

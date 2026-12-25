@@ -298,6 +298,12 @@
   存活会话，见上面「切换沙箱开关会重启所有存活会话」）；有会话在跑时先确认，
   取消就只留着依赖装好、沙箱仍关着。**本来就是开着的时候（点的是「重新安装」）
   装完就到此为止**：开关没变、没有进程需要重开，再走一次只是白打断一轮。
+- **在线检查更新 / 更新**（`POST /api/sandbox/check|update`）：用 `internal/debindex`
+  读 Debian `bookworm` 的 `Packages.gz`，从索引里解析 `bubblewrap` 的最新版本 /
+  文件名 / SHA256，更新时仍按该摘要校验后原子覆盖托管二进制；生效版本与最近一次
+  检查结果落 `<sandbox dir>/state.json`（`bwrapVersion` / `debSHA256` 只是默认与
+  状态丢失时的回退）。**只有托管那份（`managed: true`）才报 `update_available`**，
+  系统 PATH 里的 bwrap 不归我们更新；`debBaseURL` 是变量只为了单测指向 httptest。
 - **删除只删托管那份；开关与会话恢复交给 `/api/sandbox/config`**（`DELETE /api/sandbox`）：
   `sandboxbin.Remove` 只删 `managedPath()`（系统 PATH 里那份不动），网关只做
   「删文件 + 重新探测」并返回状态。前端 `store.removeSandbox` 删完若发现不可用了

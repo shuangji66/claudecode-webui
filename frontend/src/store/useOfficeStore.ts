@@ -18,6 +18,8 @@ interface OfficeState {
   status: OfficeStatus | null;
   error: string | null;
   busy: boolean;
+  /** 检查更新请求在途（引擎与字体一起查）。 */
+  checking: boolean;
   /** 字体安装 / 删除请求在途（与引擎的 busy 分开，两颗按钮互不连坐）。 */
   fontsBusy: boolean;
   /** 字体接口自身的失败（HTTP 层；安装任务失败在 status.fonts.error 里）。 */
@@ -29,9 +31,15 @@ interface OfficeState {
   remove: () => Promise<void>;
   /** 清掉升级后留下的旧版本运行时（当前版本保留）。 */
   prune: () => Promise<void>;
+  /** 检查 npm 源上的 libreoffice-kit 最新版与 Debian 索引里的字体最新版。 */
+  checkUpdates: () => Promise<void>;
+  /** 按最近一次检查结果更新引擎；成功后后端自动删旧版本目录。 */
+  update: () => Promise<void>;
   installFonts: () => Promise<void>;
   cancelFonts: () => Promise<void>;
   removeFonts: () => Promise<void>;
+  /** 按最近一次检查结果更新字体；成功后后端自动删旧字体目录。 */
+  updateFonts: () => Promise<void>;
   setError: (msg: string | null) => void;
 }
 
@@ -46,6 +54,7 @@ export const useOfficeStore = create<OfficeState>((set) => {
     status: null,
     error: null,
     busy: false,
+    checking: false,
     fontsBusy: false,
     fontsError: null,
 
@@ -103,6 +112,36 @@ export const useOfficeStore = create<OfficeState>((set) => {
       }
     },
 
+    // 引擎与字体共用同一份 OfficeStatus：顺序发两个检查请求，否则两个响应
+    // 乱序回来时先到的（不含另一项最新结果）会把后到的覆盖掉。
+    checkUpdates: async () => {
+      set({ checking: true, error: null, fontsError: null });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/check", { method: "POST" });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e) });
+      }
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/fonts/check", { method: "POST" });
+        apply(status);
+      } catch (e) {
+        set({ fontsError: errText(e) });
+      }
+      set({ checking: false });
+    },
+
+    update: async () => {
+      set({ busy: true, error: null });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/update", { method: "POST" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
+
     // 字体三个动作都只更新 status（字体状态在 status.fonts 里），失败落 fontsError：
     // 与引擎的 error 分开，补字体失败不能把整块 Office 引擎说成不可用。
     installFonts: async () => {
@@ -131,6 +170,17 @@ export const useOfficeStore = create<OfficeState>((set) => {
       set({ fontsBusy: true, fontsError: null });
       try {
         const status = await apiFetch<OfficeStatus>("/api/office/fonts", { method: "DELETE" });
+        set({ fontsBusy: false });
+        apply(status);
+      } catch (e) {
+        set({ fontsError: errText(e), fontsBusy: false });
+      }
+    },
+
+    updateFonts: async () => {
+      set({ fontsBusy: true, fontsError: null });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/fonts/update", { method: "POST" });
         set({ fontsBusy: false });
         apply(status);
       } catch (e) {

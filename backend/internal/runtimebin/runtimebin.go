@@ -53,23 +53,36 @@ import (
 	"ccweb/backend/internal/netproxy"
 )
 
-// NodeVersion 是钉住的 Node.js 版本（与 claude 无关，是本应用自己要用的那个）。
+// NodeVersion 是默认的 Node.js 版本（新装、种子版本 / 状态丢失时的回退；与 claude 无关）。
 //
 // 26 是当前的 LTS 线，playwright 1.65 与 libreoffice-kit 都跑得起来
-// （后者的 engines 只要 >= 22.19）。**不跟随 latest**：本应用里跑着 playwright
-// 的内核驱动与 npm 装的引擎包，两者的 ABI 都对 node 版本敏感。
+// （后者的 engines 只要 >= 22.19）。**不跟随 latest 主版本**：本应用里跑着 playwright
+// 的内核驱动与 npm 装的引擎包，两者的 ABI 都对 node 版本敏感；在线更新只在
+// NodeSeries=26.x 内挑最新补丁（见 update.go），跨主版本要改这里与 NodeSeries。
 const NodeVersion = "26.15.1"
 
 // UVVersion 是钉住的 uv 版本（用它下载并管理 Python）。
 const UVVersion = "0.13.13"
 
-// PythonVersion 是钉住的 CPython 版本，由 uv 下载。
+// PythonVersion 是默认的 CPython 版本（新装 / 状态丢失时的回退；由 uv 下载/建 venv）。
 //
 // 3.14 而不是系统那个 3.11：系统的 python3 是 EXTERNALLY-MANAGED（PEP 668），
 // 而且 3.11 已经进维护期。实测 3.14.10 上 python-docx / openpyxl / python-pptx /
 // lxml / pillow / xlsxwriter **六个都有 cp314 wheel**，装完 1.5 秒（走阿里云镜像）。
-// 不跟到 3.15/3.16：一个是太新（wheel 生态刚跟上），一个是 alpha。
+// 不跟到 3.15/3.16：一个是太新（wheel 生态刚跟上），一个是 alpha。在线更新只在
+// PythonSeries=3.14.x 内挑最新补丁（见 update.go）。
 const PythonVersion = "3.14.10"
+
+// NodeSeries / PythonSeries 是「在线更新」允许的版本线：
+//   - Node.js 只更 26.x（不跨主版本）；
+//   - Python 只更 3.14.x（不跨次版本——wheel ABI / 兼容性都按 3.14 线验过）。
+//
+// 检查更新只在这两条线里挑最新；升级到新线是改这里与上面的默认常量的事，
+// 不在面板上让用户跨线升。
+const (
+	NodeSeries   = "26"
+	PythonSeries = "3.14"
+)
 
 // 安装阶段（与 browserbin / officebin 同一套名字，前端按字符串映射文案）。
 const (
@@ -180,14 +193,19 @@ type NodeStatus struct {
 	// Version2 是 `node -v` 的实测输出（与 Version 对得上才可信）。
 	Version2  string `json:"version_actual"`
 	SizeBytes int64  `json:"size_bytes"`
-	// OutdatedVersion 是当前钉死版本没装、但磁盘上还留着旧托管版本时的那个版本号。
-	// 升级 ccweb 会改钉死的 node 版本，旧目录还在，界面据此说「需要更新」而不是「未安装」。
+	// OutdatedVersion 是当前生效版本没装、但磁盘上还留着旧托管版本时的那个版本号。
+	// 升级 ccweb 会改默认 node 版本，旧目录还在，界面据此说「需要更新」而不是「未安装」。
 	OutdatedVersion string `json:"outdated_version"`
+	// Latest 是最近一次「检查更新」在 26.x 里发现的最新版本；UpdateAvailable 表示它
+	// 比当前生效版本新。CheckError 是上一次检查失败的原因（不阻塞其它信息）。
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	CheckError      string `json:"check_error,omitempty"`
 }
 
 // PythonStatus 是 Python 托管的一份快照。
 type PythonStatus struct {
-	// UVVersion / PyVersion 是两个钉死的版本。
+	// UVVersion 是钉死的 uv 版本；PyVersion 是当前生效的 CPython 版本（可在线更新）。
 	UVVersion string `json:"uv_version"`
 	PyVersion string `json:"py_version"`
 	// UVPath 是 uv 可执行路径（空表示没装）。
@@ -205,6 +223,10 @@ type PythonStatus struct {
 	VenvSizeBytes int64 `json:"venv_size_bytes"`
 	// OutdatedVersion 与 NodeStatus.OutdatedVersion 同义：磁盘上只有旧托管解释器。
 	OutdatedVersion string `json:"outdated_version"`
+	// Latest / UpdateAvailable / CheckError 与 NodeStatus 同义（限定在 3.14.x 线）。
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	CheckError      string `json:"check_error,omitempty"`
 }
 
 // JobStatus 是**某一步骤**的安装快照。
@@ -271,6 +293,15 @@ type Manager struct {
 
 	clientOnce sync.Once
 	httpClient *http.Client
+
+	// statePath 是「当前生效版本 + 最近一次检查更新结果」的持久化文件（state.json）。
+	// stateMu 只保护这些状态（与 mu 保护的任务分开），writeMu 串行化写盘。
+	statePath      string
+	writeMu        sync.Mutex
+	stateMu        sync.RWMutex
+	st             runtimeState
+	nodeCheckErr   string
+	pythonCheckErr string
 }
 
 type installJob struct {
@@ -313,7 +344,9 @@ func Open(root string) (*Manager, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, fmt.Errorf("runtimebin: 创建运行时目录: %w", err)
 	}
-	return &Manager{root: root, jobs: map[string]*installJob{}}, nil
+	m := &Manager{root: root, jobs: map[string]*installJob{}, statePath: filepath.Join(root, "state.json")}
+	m.loadState()
+	return m, nil
 }
 
 // Root 返回运行时根目录。
@@ -321,9 +354,14 @@ func (m *Manager) Root() string { return m.root }
 
 /* ---------------------------------------------------------------- 路径 */
 
-// nodeRuntimeDir 是固定版本 node 的目录。
+// nodeRuntimeDir 是当前生效版本 node 的目录（默认 NodeVersion，更新后随状态走）。
 func (m *Manager) nodeRuntimeDir() string {
-	return filepath.Join(m.root, "node", NodeVersion)
+	return filepath.Join(m.root, "node", m.nodeVersion())
+}
+
+// nodeRuntimeDirFor 是某个具体版本 node 的目录。
+func (m *Manager) nodeRuntimeDirFor(version string) string {
+	return filepath.Join(m.root, "node", version)
 }
 
 // NodeBin 是托管 node 的路径。
@@ -367,8 +405,13 @@ func (m *Manager) PyRuntimeDir() string {
 	if override != "" {
 		return override
 	}
+	return m.pythonRuntimeDirFor(m.pythonVersion())
+}
+
+// pythonRuntimeDirFor 是某个具体 CPython 版本（uv 命名布局）的目录。
+func (m *Manager) pythonRuntimeDirFor(version string) string {
 	return filepath.Join(m.pythonInstallDir(),
-		fmt.Sprintf("cpython-%s-linux-%s-gnu", PythonVersion, uvArchOrEmpty()))
+		fmt.Sprintf("cpython-%s-linux-%s-gnu", version, uvArchOrEmpty()))
 }
 
 func uvArchOrEmpty() string {
@@ -435,22 +478,33 @@ func (m *Manager) Status() Status {
 	pyInstalled := m.PyInstalled()
 	venvInstalled := pyInstalled && m.VenvInstalled()
 
+	nodeActive := m.nodeVersion()
+	pyActive := m.pythonVersion()
+	nodeLatest, pyLatest, nodeCheckErr, pyCheckErr := m.updateState()
 	st := Status{
 		Root:      m.root,
 		Supported: Supported(),
 		Node: NodeStatus{
-			Version:   NodeVersion,
+			Version:   nodeActive,
 			Installed: nodeInstalled,
 			Path:      m.NodeBin(),
 			NpmPath:   m.NpmBin(),
+			Latest:    nodeLatest,
+			// 只有当前已装好时「有更新」才可更新；没有装上时远端最新版本不顶替
+			// 安装默认值（安装按钮仍装当前生效版本）。
+			UpdateAvailable: nodeInstalled && nodeLatest != "" && compareVersion(nodeLatest, nodeActive) > 0,
+			CheckError:      nodeCheckErr,
 		},
 		Python: PythonStatus{
-			UVVersion: UVVersion,
-			PyVersion: PythonVersion,
-			UVPath:    m.UVBin(),
-			Installed: pyInstalled,
-			Path:      m.PyBin(),
-			Venv:      m.VenvPython(),
+			UVVersion:       UVVersion,
+			PyVersion:       pyActive,
+			UVPath:          m.UVBin(),
+			Installed:       pyInstalled,
+			Path:            m.PyBin(),
+			Venv:            m.VenvPython(),
+			Latest:          pyLatest,
+			UpdateAvailable: pyInstalled && pyLatest != "" && compareVersion(pyLatest, pyActive) > 0,
+			CheckError:      pyCheckErr,
 		},
 	}
 	if st.Node.Installed {
@@ -494,9 +548,10 @@ func (m *Manager) oldNodeVersion() string {
 		return ""
 	}
 	var found []string
+	current := m.nodeVersion()
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || name == NodeVersion || strings.HasPrefix(name, ".") {
+		if !e.IsDir() || name == current || strings.HasPrefix(name, ".") {
 			continue
 		}
 		bin := filepath.Join(base, name, "bin")
@@ -673,7 +728,7 @@ func dirSize(root string) int64 {
 func (m *Manager) staleDirs() []string {
 	var out []string
 	for _, spec := range []struct{ dir, current string }{
-		{filepath.Join(m.root, "node"), NodeVersion},
+		{filepath.Join(m.root, "node"), m.nodeVersion()},
 		{filepath.Join(m.root, "python", "uv"), UVVersion},
 	} {
 		entries, err := os.ReadDir(spec.dir)
@@ -748,6 +803,9 @@ func (m *Manager) Remove(target string) error {
 		m.mu.Lock()
 		m.pyDirOverride = ""
 		m.mu.Unlock()
+		m.clearRuntimeState(TargetPython)
+	} else if target == TargetNode {
+		m.clearRuntimeState(TargetNode)
 	}
 	return nil
 }

@@ -15,8 +15,10 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"ccweb/backend/internal/mcp"
 	"ccweb/backend/internal/officebin"
@@ -111,6 +113,8 @@ func writeOfficeError(w http.ResponseWriter, err error) {
 		writeErr(w, "找不到 node 运行时：内置 Office 需要 node（本应用安装时依赖 nodejs_v24，如果被卸载请先装回）", http.StatusBadRequest)
 	case errors.Is(err, officebin.ErrNoNpm):
 		writeErr(w, "找不到 npm：Office 引擎是一棵依赖树，只能经 npm 安装（本应用安装时依赖的 nodejs_v24 自带 npm）", http.StatusBadRequest)
+	case errors.Is(err, officebin.ErrNoUpdate):
+		writeErr(w, "没有可更新的版本：请先检查更新，或当前已经是最新版本", http.StatusConflict)
 	default:
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 	}
@@ -241,6 +245,59 @@ func (s *Server) handleOfficePrune(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.d.Office.Status())
 }
 
+// handleOfficeCheck 查 npm 源上 libreoffice-kit 与当前平台引擎包的最新版。
+func (s *Server) handleOfficeCheck(w http.ResponseWriter, r *http.Request) {
+	if s.d.Office == nil {
+		writeErr(w, "内置 Office 未启用", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	s.d.Office.CheckUpdates(ctx)
+	writeJSON(w, s.d.Office.Status())
+}
+
+// handleOfficeUpdate 按最近一次检查结果启动引擎更新（后台任务，成功后自动删旧版本）。
+func (s *Server) handleOfficeUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.d.Office == nil {
+		writeErr(w, "内置 Office 未启用", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.d.Office.StartUpdate(); err != nil {
+		writeOfficeError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Office.Status())
+}
+
+// handleOfficeFontsCheck 查 Debian 索引里 fonts-noto-cjk 的最新版本。
+func (s *Server) handleOfficeFontsCheck(w http.ResponseWriter, r *http.Request) {
+	if s.d.Office == nil {
+		writeErr(w, "内置 Office 未启用", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	if err := s.d.Office.CheckFontsUpdate(ctx); err != nil {
+		writeOfficeError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Office.Status())
+}
+
+// handleOfficeFontsUpdate 按最近一次检查结果启动字体更新（后台任务，成功后删旧字体）。
+func (s *Server) handleOfficeFontsUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.d.Office == nil {
+		writeErr(w, "内置 Office 未启用", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.d.Office.StartFontUpdate(); err != nil {
+		writeOfficeError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Office.Status())
+}
+
 // RuntimeStatus 是网关对托管运行时（Node.js / Python）的那几个回答。
 //
 // 抽成接口：网关单测不该为了「读一个状态」去装 210MB 的 node。
@@ -255,4 +312,8 @@ type RuntimeStatus interface {
 	Remove(target string) error
 	PruneStale() ([]string, error)
 	VenvInstalled() bool
+	// CheckUpdates 检查 Node.js(26.x) / Python(3.14.x) 的在线最新版并写回状态。
+	CheckUpdates(ctx context.Context)
+	// StartUpdate 按最近一次检查结果启动更新（成功后自动删旧运行时目录）。
+	StartUpdate(target string) error
 }

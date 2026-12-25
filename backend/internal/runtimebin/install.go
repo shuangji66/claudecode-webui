@@ -44,21 +44,43 @@ const installTimeout = 30 * time.Minute
 // **不带下载源参数**：源固定为阿里（见 runtimebin.go 的说明）。少一个参数就
 // 少一类「选错了源，装到 30% 卡住」的问题。
 func (m *Manager) StartInstall(target string) error {
+	return m.startInstall(target, "", false)
+}
+
+// startInstall 启动「某一步骤」的安装；version 只对 node / python 有意义（空 = 当前
+// 生效版本），pruneOld 为真时成功之后自动删掉其它旧版本目录（在线更新走这条）。
+func (m *Manager) startInstall(target, version string, pruneOld bool) error {
 	if !Supported() {
 		return ErrUnsupported
 	}
 	var run func(ctx context.Context, job *installJob, pkgs []PyPkg) error
 	switch target {
 	case TargetNode:
+		if version == "" {
+			version = m.nodeVersion()
+		}
+		if !validVersion(version, NodeSeries) {
+			version = NodeVersion
+		}
+		v := version
 		run = func(ctx context.Context, job *installJob, _ []PyPkg) error {
-			return m.installNode(ctx, job)
+			return m.installNode(ctx, job, v)
 		}
 	case TargetPython:
+		if version == "" {
+			version = m.pythonVersion()
+		}
+		if !validVersion(version, PythonSeries) {
+			version = PythonVersion
+		}
+		v := version
 		run = func(ctx context.Context, job *installJob, _ []PyPkg) error {
-			if err := m.installUV(ctx, job); err != nil {
-				return err
+			if !isRegularFile(m.UVBin()) {
+				if err := m.installUV(ctx, job); err != nil {
+					return err
+				}
 			}
-			return m.installPython(ctx, job)
+			return m.installPython(ctx, job, v)
 		}
 	case TargetLibs:
 		// 库装在 uv 建的 venv 里，venv 建在托管解释器上：没有解释器就没有落点。
@@ -83,7 +105,7 @@ func (m *Manager) StartInstall(target string) error {
 	pkgs := append([]PyPkg{}, m.pyPkgs...)
 	m.mu.Unlock()
 
-	go m.run(ctx, job, target, pkgs, run)
+	go m.run(ctx, job, target, pkgs, run, version, pruneOld)
 	return nil
 }
 
@@ -125,7 +147,7 @@ func (m *Manager) Cancel(target string) error {
 	return nil
 }
 
-func (m *Manager) run(ctx context.Context, job *installJob, target string, pkgs []PyPkg, run func(context.Context, *installJob, []PyPkg) error) {
+func (m *Manager) run(ctx context.Context, job *installJob, target string, pkgs []PyPkg, run func(context.Context, *installJob, []PyPkg) error, version string, pruneOld bool) {
 	if job.cancel != nil {
 		defer job.cancel()
 	}
@@ -143,91 +165,112 @@ func (m *Manager) run(ctx context.Context, job *installJob, target string, pkgs 
 	}
 	m.mu.Unlock()
 
-	// 失败时清掉**本步骤装坏的半成品**：留一棵装了一半的目录会让下一次安装
-	// 看起来「已经好了」。别的步骤的产物一律不动——那是它们自己装好的。
-	//
-	// 只清「我们亲手解包、可能留半截」的那几样（node / uv）。解释器与 venv 由 uv
-	// 自己保证原子性（下载到临时目录再挪），装失败了**原来那份往往还在**——
-	// 一律删掉的话，「重装失败」会把还在用的解释器一起带走，那是比装不上更糟的结果。
 	if err != nil {
-		switch target {
-		case TargetNode:
-			_ = os.RemoveAll(m.nodeRuntimeDir())
-		case TargetPython:
-			_ = os.RemoveAll(m.uvBinDir())
-			if !m.PyInstalled() {
-				_ = os.RemoveAll(m.PyRuntimeDir())
-			}
-		case TargetLibs:
-			// installVenv 一开始就清了旧 venv，失败时留的是这次建了半截的那个。
+		// installNode / installPython 用临时目录 + 原子换入，失败时自己清理半成品、
+		// 不会碰正在生效的旧版本。只有 venv 是「一开始就删旧目录再建」的，失败时
+		// 留的是这次建了半截的那个，必须清掉。
+		if target == TargetLibs {
 			_ = os.RemoveAll(m.VenvDir())
 		}
 		return
+	}
+	// 在线更新成功后自动删除旧运行时目录；普通重装保持旧版本留给用户手动清理。
+	if pruneOld {
+		switch target {
+		case TargetNode:
+			m.pruneNodeVersions(version)
+		case TargetPython:
+			m.prunePythonVersions(version)
+		}
 	}
 	m.fireReady()
 }
 
 /* ---------------------------------------------------------------- node */
 
-func nodeURL() (string, error) {
+func nodeURL() (string, error) { return nodeURLFor(NodeVersion) }
+
+func nodeURLFor(version string) (string, error) {
 	arch, err := nodeArch()
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s/v%s/node-v%s-linux-%s.tar.xz", nodeBase, NodeVersion, NodeVersion, arch), nil
+	return fmt.Sprintf("%s/v%s/node-v%s-linux-%s.tar.xz", nodeBase, version, version, arch), nil
 }
 
-func (m *Manager) installNode(ctx context.Context, job *installJob) error {
+// swapDir 把 stage 目录原子换入 target；target 已存在时先挪到 .old 备份。
+// 任何一步失败都尽量把旧目录还原（更新失败不能把还能用的旧版本弄丢）。
+func swapDir(stage, target string) error {
+	backup := target + ".old"
+	_ = os.RemoveAll(backup)
+	movedOld := false
+	if _, err := os.Stat(target); err == nil {
+		if err := os.Rename(target, backup); err != nil {
+			return fmt.Errorf("runtimebin: 备份旧目录失败: %w", err)
+		}
+		movedOld = true
+	}
+	if err := os.Rename(stage, target); err != nil {
+		if movedOld {
+			_ = os.Rename(backup, target)
+		}
+		return fmt.Errorf("runtimebin: 替换运行时目录失败: %w", err)
+	}
+	if movedOld {
+		_ = os.RemoveAll(backup)
+	}
+	return nil
+}
+
+func (m *Manager) installNode(ctx context.Context, job *installJob, version string) error {
 	arch, err := nodeArch()
 	if err != nil {
 		return err
 	}
-	want := nodeSHA256[platformID()]
-	if want == "" {
-		return fmt.Errorf("%w: 没有 node %s 在本平台的摘要", ErrUnsupported, runtimeID())
-	}
-	u, err := nodeURL()
+	filename := fmt.Sprintf("node-v%s-linux-%s.tar.xz", version, arch)
+	u := fmt.Sprintf("%s/v%s/%s", nodeBase, version, filename)
+	want, err := m.nodeChecksum(ctx, version, filename)
 	if err != nil {
 		return err
 	}
 
-	m.setPhase(job, PhaseDownloading, "正在下载 Node.js "+NodeVersion)
-	archive := filepath.Join(m.root, ".tmp-node.tar.xz")
+	m.setPhase(job, PhaseDownloading, "正在下载 Node.js "+version)
+	base := filepath.Join(m.root, "node")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return fmt.Errorf("runtimebin: 创建 node 目录: %w", err)
+	}
+	archive := filepath.Join(m.root, ".tmp-node-"+version+".tar.xz")
 	if err := m.fetchVerified(ctx, u, archive, want); err != nil {
 		return err
 	}
 	defer os.Remove(archive)
 
 	m.setPhase(job, PhaseExtracting, "正在解包 Node.js")
-	if err := os.RemoveAll(m.nodeRuntimeDir()); err != nil {
-		return fmt.Errorf("runtimebin: 清理旧 node: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(m.nodeRuntimeDir()), 0o755); err != nil {
-		return fmt.Errorf("runtimebin: 创建 node 目录: %w", err)
-	}
+	stage := filepath.Join(base, ".tmp-"+version)
+	_ = os.RemoveAll(stage)
+	defer os.RemoveAll(stage)
 	// 官方 tarball 顶层是 `node-v<版本>-linux-<arch>/`，解包时去掉这一层。
-	if err := extractTarXZ(archive, m.nodeRuntimeDir(), true); err != nil {
+	if err := extractTarXZ(archive, stage, true); err != nil {
 		return err
 	}
-	if !m.NodeInstalled() {
+	if !isRegularFile(filepath.Join(stage, "bin", "node")) || !isRegularFile(filepath.Join(stage, "bin", "npm")) {
 		return errors.New("runtimebin: node 解包后没有 bin/node 或 bin/npm")
 	}
-	// npm 是个指向 lib/node_modules/npm/bin/npm-cli.js 的相对符号链接，
-	// 解包时我们保留符号链接（tar.TypeSymlink 会被还原），但要确认它能跑。
-	//
-	// **必须用托管 node 显式跑 npm-cli.js**，不能直接 exec `bin/npm`：那个符号链接的
-	// 目标是 `#!/usr/bin/env node` 脚本，它会去 PATH 里找 node，而 ccweb 进程的 PATH
-	// 里通常没有托管 node（正是这个函数要装的那份）。实测裸跑会回
-	// `env: 'node': No such file or directory`（exit 127），整条安装被判失败、
-	// 刚解包的 node 又被 run() 清掉——症状是界面三项全「未安装」+ 一句 npm 跑不起来。
-	// officebin 装引擎那条同理（`node <npm> install ...`）。
+	// npm 是个指向 lib/node_modules/npm/bin/npm-cli.js 的相对符号链接。**必须用
+	// 解包出来的 node 显式跑 npm-cli.js**，不能直接 exec `bin/npm`：它是
+	// `#!/usr/bin/env node` 脚本，会去 PATH 找 node，而 ccweb 进程的 PATH 里通常
+	// 没有托管 node（正是这个函数要装的那份）。实测裸跑会回 env: 'node': No such
+	// file or directory。先在临时目录跑，确认能跑再换入。
 	ctx2, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := m.runCapture(ctx2, m.env(), m.NodeBin(), m.NpmBin(), "--version")
+	out, err := m.runCapture(ctx2, m.env(), filepath.Join(stage, "bin", "node"), filepath.Join(stage, "bin", "npm"), "--version")
 	if err != nil {
 		return fmt.Errorf("runtimebin: 托管 npm 跑不起来（%s）: %w", strings.TrimSpace(out), err)
 	}
-	_ = arch
+	if err := swapDir(stage, m.nodeRuntimeDirFor(version)); err != nil {
+		return err
+	}
+	m.setActiveVersion(TargetNode, version)
 	return nil
 }
 
@@ -389,56 +432,49 @@ func extractUVFromWheel(whl, dst string) error {
 
 /* ---------------------------------------------------------------- python */
 
-func (m *Manager) installPython(ctx context.Context, job *installJob) error {
-	m.setPhase(job, PhaseInstalling, "正在下载 Python "+PythonVersion)
-	env := m.env()
-	// uv 默认把解释器装到 ~/.local/share/uv/python，而 claude 的 HOME 可能只读。
-	// UV_PYTHON_INSTALL_DIR 把它挪到我们的运行时目录下。
-	if err := os.MkdirAll(m.pythonInstallDir(), 0o755); err != nil {
+func (m *Manager) installPython(ctx context.Context, job *installJob, version string) error {
+	m.setPhase(job, PhaseDownloading, "正在下载 Python "+version)
+	art, err := m.findPythonArtifact(ctx, version, true)
+	if err != nil {
+		return err
+	}
+	archive := filepath.Join(m.root, ".tmp-python-"+version+".tar.gz")
+	if err := m.fetchVerified(ctx, art.URL, archive, art.SHA256); err != nil {
+		return err
+	}
+	defer os.Remove(archive)
+
+	base := m.pythonInstallDir()
+	if err := os.MkdirAll(base, 0o755); err != nil {
 		return fmt.Errorf("runtimebin: 创建 Python 目录: %w", err)
 	}
-	// **这一步允许 uv 下载**：`python install` 本身就是下载动作，而 m.env() 里
-	// 默认带着 `UV_PYTHON_DOWNLOADS=never`（那是给 venv/pip 用的：那两步不该
-	// 自己去网上再拉一个解释器，必须用我们钉的这个）。实测带着 never 时它会直接报
-	// "Python downloads are not allowed"。
-	dlEnv := setEnv(env, "UV_PYTHON_DOWNLOADS=manual")
-	// 解释器归档走阿里（uv 默认去 GitHub 拉，这台机器直连超时）。
-	dlEnv = setEnv(dlEnv, "UV_PYTHON_INSTALL_MIRROR="+pyBuildBase)
-	out, err := m.runCapture(ctx, dlEnv, m.UVBin(), "python", "install", PythonVersion)
-	if err != nil {
-		return fmt.Errorf("runtimebin: uv 安装 Python 失败: %s", truncate(strings.TrimSpace(out), 500))
+	m.setPhase(job, PhaseExtracting, "正在解包 Python "+version)
+	stage := filepath.Join(base, ".tmp-cpython-"+version)
+	_ = os.RemoveAll(stage)
+	defer os.RemoveAll(stage)
+	if err := extractTarGZ(archive, stage, true); err != nil {
+		return err
 	}
-	if !m.PyInstalled() {
-		// uv 可能装到了别的命名（版本补丁号不同）。扫一下目录找真正的位置。
-		if dir := m.findInstalledPython(); dir != "" {
-			m.mu.Lock()
-			m.pyDirOverride = dir
-			m.mu.Unlock()
-		}
-		if !m.PyInstalled() {
-			return fmt.Errorf("runtimebin: uv 报告装好了，但找不到 cpython-%s 的解释器（%s）", PythonVersion, truncate(strings.TrimSpace(out), 300))
-		}
+	if !isRegularFile(filepath.Join(stage, "bin", "python3")) {
+		return errors.New("runtimebin: Python 归档里没有 bin/python3")
 	}
+	// 与 uv 安装出来的目录保持一致：BUILD 记发布批次（排障时能看出是哪一期构建）。
+	_ = os.WriteFile(filepath.Join(stage, "BUILD"), []byte(art.Release), 0o644)
+	ctx2, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := m.runCapture(ctx2, nil, filepath.Join(stage, "bin", "python3"), "-V")
+	if err != nil || !strings.Contains(out, version) {
+		return fmt.Errorf("runtimebin: Python 解包后版本不对（期望 %s，得到 %q）", version, truncate(strings.TrimSpace(out), 200))
+	}
+	if err := swapDir(stage, m.pythonRuntimeDirFor(version)); err != nil {
+		return err
+	}
+	m.updatePythonMinorLink(version)
+	// 现有 venv 的 pyvenv.cfg / bin/python 都指向上一版解释器，换绑到新目录；
+	// 旧解释器目录随后在更新成功时自动删除。
+	m.retargetVenv(ctx, version)
+	m.setActiveVersion(TargetPython, version)
 	return nil
-}
-
-// findInstalledPython 在 uv 的安装目录里找匹配的 CPython（补丁号可能不同）。
-func (m *Manager) findInstalledPython() string {
-	entries, err := os.ReadDir(m.pythonInstallDir())
-	if err != nil {
-		return ""
-	}
-	want := "cpython-" + majorMinor(PythonVersion) // cpython-3.12
-	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), want) {
-			continue
-		}
-		p := filepath.Join(m.pythonInstallDir(), e.Name(), "bin", "python3")
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return filepath.Join(m.pythonInstallDir(), e.Name())
-		}
-	}
-	return ""
 }
 
 // majorMinor 把 3.12.16 变成 3.12。
@@ -460,7 +496,8 @@ func (m *Manager) installVenv(ctx context.Context, job *installJob, pkgs []PyPkg
 	// UV_PYTHON_DOWNLOADS=never：只用已经装好的那个解释器，不许它再去网上拉
 	// 一个新的（那样会绕过我们钉的版本，而且下次安装又多一份几百 MB 的副本）。
 	env := setEnv(m.env(), "UV_PYTHON_DOWNLOADS=never")
-	out, err := m.runCapture(ctx, env, m.UVBin(), "venv", "--python", PythonVersion, m.VenvDir())
+	pyVer := m.pythonVersion()
+	out, err := m.runCapture(ctx, env, m.UVBin(), "venv", "--python", pyVer, m.VenvDir())
 	if err != nil {
 		return fmt.Errorf("runtimebin: 创建 venv 失败: %s", truncate(strings.TrimSpace(out), 500))
 	}
@@ -493,7 +530,7 @@ print("ok")`
 		return fmt.Errorf("runtimebin: Python 库装上了但用不起来: %s", truncate(strings.TrimSpace(out), 600))
 	}
 	// .ready 标记：它存在 = 上面每一步都过了。
-	return os.WriteFile(filepath.Join(m.VenvDir(), ".ready"), []byte(PythonVersion+"\n"), 0o644)
+	return os.WriteFile(filepath.Join(m.VenvDir(), ".ready"), []byte(pyVer+"\n"), 0o644)
 }
 
 /* ---------------------------------------------------------------- 环境 */

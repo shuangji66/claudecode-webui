@@ -75,10 +75,10 @@ type Config struct {
 	// （AppSecret / clientSecret），单独一份 0600 文件更容易收紧权限、也更容易
 	// 在界面上解释「删掉这个文件等于撤销所有绑定」。
 	BotsFile string
-	// BrowserDir 是内置浏览器运行时（固定版本 playwright 包 + 内核）的根目录
+	// BrowserDir 是内置浏览器运行时（playwright 包 + 内核，支持在线更新）的根目录
 	// （CCWEB_BROWSER_DIR）。MCP 子命令 `ccweb mcp-browser` 读同一份路径。
 	BrowserDir string
-	// OfficeDir 是内置 Office 运行时（固定版本 libreoffice-kit + 预编译引擎）的根目录
+	// OfficeDir 是内置 Office 运行时（libreoffice-kit + 预编译引擎，支持在线更新）的根目录
 	// （CCWEB_OFFICE_DIR）。MCP 子命令 `ccweb mcp-office` 读同一份路径。
 	OfficeDir string
 	// OfficePreviewDir 是右侧栏 Office 预览（引擎转出来的 PDF）的缓存目录

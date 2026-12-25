@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,13 +11,15 @@ import (
 	"ccweb/backend/internal/runtimebin"
 )
 
-// 未装配运行时管理时，四条路由都要 503（不能 panic，也不能 200 一个空对象）。
+// 未装配运行时管理时，六条路由都要 503（不能 panic，也不能 200 一个空对象）。
 func TestRuntimesRoutesWhenUnset(t *testing.T) {
 	s := &Server{d: Deps{}}
 	cases := []struct{ method, path string }{
 		{"GET", "/api/runtimes"},
 		{"POST", "/api/runtimes/install"},
 		{"POST", "/api/runtimes/cancel"},
+		{"POST", "/api/runtimes/check"},
+		{"POST", "/api/runtimes/update"},
 		{"DELETE", "/api/runtimes"},
 	}
 	for _, c := range cases {
@@ -27,6 +30,10 @@ func TestRuntimesRoutesWhenUnset(t *testing.T) {
 			s.handleRuntimesStatus(w, r)
 		case c.method == "POST" && c.path == "/api/runtimes/install":
 			s.handleRuntimesInstall(w, r)
+		case c.method == "POST" && c.path == "/api/runtimes/check":
+			s.handleRuntimesCheck(w, r)
+		case c.method == "POST" && c.path == "/api/runtimes/update":
+			s.handleRuntimesUpdate(w, r)
 		case c.method == "POST":
 			s.handleRuntimesCancel(w, r)
 		default:
@@ -90,6 +97,8 @@ type fakeRuntimes struct {
 	installed []string
 	cancelled []string
 	removed   []string
+	checked   int
+	updated   []string
 }
 
 func (f *fakeRuntimes) Status() runtimebin.Status { return runtimebin.Status{} }
@@ -104,6 +113,11 @@ func (f *fakeRuntimes) Cancel(target string) error {
 func (f *fakeRuntimes) Remove(target string) error    { f.removed = append(f.removed, target); return nil }
 func (f *fakeRuntimes) PruneStale() ([]string, error) { return nil, nil }
 func (f *fakeRuntimes) VenvInstalled() bool           { return false }
+func (f *fakeRuntimes) CheckUpdates(context.Context)  { f.checked++ }
+func (f *fakeRuntimes) StartUpdate(target string) error {
+	f.updated = append(f.updated, target)
+	return nil
+}
 
 // 安装接口要按 body 的 target 分派：不解析 body 就会静默装错（或装全）。
 func TestRuntimesInstallTarget(t *testing.T) {
@@ -170,5 +184,36 @@ func TestRuntimesBadBody(t *testing.T) {
 	}
 	if len(f.installed) != 0 {
 		t.Fatalf("坏请求体不该触发安装，得到 %v", f.installed)
+	}
+}
+
+// 检查更新与更新路由按 target 分派；没有可更新版本时映射 409。
+func TestRuntimesCheckAndUpdateRoutes(t *testing.T) {
+	f := &fakeRuntimes{}
+	s := &Server{d: Deps{Runtimes: f}}
+	w := httptest.NewRecorder()
+	s.handleRuntimesCheck(w, httptest.NewRequest("POST", "/api/runtimes/check", nil))
+	if w.Code != http.StatusOK || f.checked != 1 {
+		t.Fatalf("check 应 200 且调用一次: code=%d checked=%d body=%s", w.Code, f.checked, w.Body.String())
+	}
+	for _, target := range []string{"node", "python"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/api/runtimes/update", strings.NewReader(`{"target":"`+target+`"}`))
+		s.handleRuntimesUpdate(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("update %s 应为 200，得到 %d：%s", target, w.Code, w.Body.String())
+		}
+	}
+	if len(f.updated) != 2 || f.updated[0] != "node" || f.updated[1] != "python" {
+		t.Fatalf("update target 应逐个透传，得到 %v", f.updated)
+	}
+}
+
+// ErrNoUpdate 映射 409。
+func TestWriteRuntimesErrorNoUpdate(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeRuntimesError(w, runtimebin.ErrNoUpdate)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("没有可更新版本应为 409，得到 %d", w.Code)
 	}
 }

@@ -10,10 +10,12 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"ccweb/backend/internal/runtimebin"
 )
@@ -31,6 +33,8 @@ func writeRuntimesError(w http.ResponseWriter, err error) {
 		writeErr(w, "未知的安装目标（可选 node / python / libs）", http.StatusBadRequest)
 	case errors.Is(err, runtimebin.ErrBadSource):
 		writeErr(w, "未知的下载源", http.StatusBadRequest)
+	case errors.Is(err, runtimebin.ErrNoUpdate):
+		writeErr(w, "没有可更新的版本：请先检查更新，或当前已经是最新版本", http.StatusConflict)
 	case errors.Is(err, runtimebin.ErrChecksum):
 		writeErr(w, "下载内容与官方摘要不一致，已丢弃；可能是镜像被换包或网络截断，换一个源重试", http.StatusBadGateway)
 	default:
@@ -98,6 +102,43 @@ func (s *Server) handleRuntimesCancel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.d.Runtimes.Cancel(body.Target); err != nil {
+		writeRuntimesError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Runtimes.Status())
+}
+
+// handleRuntimesCheck 检查 Node.js（26.x）与 Python（3.14.x）的在线最新版。
+//
+// 两个目标并发查、各自把失败写进自己 Status.CheckError；接口本身仍回 200 + 状态，
+// 界面按行展示「检查更新失败」而另一个能查到的照样可更新。
+func (s *Server) handleRuntimesCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRuntimes(w) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	s.d.Runtimes.CheckUpdates(ctx)
+	writeJSON(w, s.d.Runtimes.Status())
+}
+
+// handleRuntimesUpdate 按最近一次「检查更新」的结果启动更新（后台任务，进度靠轮询）。
+//
+// 只接受 node / python；更新成功后后端自动删掉旧版本目录（不需要前端再清）。
+func (s *Server) handleRuntimesUpdate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRuntimes(w) {
+		return
+	}
+	var body struct {
+		Target string `json:"target"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if err := s.d.Runtimes.StartUpdate(body.Target); err != nil {
 		writeRuntimesError(w, err)
 		return
 	}

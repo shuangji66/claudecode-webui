@@ -1675,6 +1675,12 @@ export interface BrowserStatus {
   testing: boolean;
   /** 当前版本运行时的磁盘占用（未安装为 0）。 */
   size_bytes?: number;
+  /** 最近一次检查更新在 npm 源上发现的最新 playwright 版本（还没查过时为空）。 */
+  latest?: string;
+  /** 当前已装版本比 latest 旧（只在已安装时成立）。 */
+  update_available?: boolean;
+  /** 最近一次检查更新失败的原因（不影响其它字段）。 */
+  check_error?: string;
 }
 
 /**
@@ -1710,6 +1716,12 @@ export interface OfficeStatus {
   running: boolean;
   /** 当前版本占用的字节数（0 表示没装）。 */
   size_bytes: number;
+  /** 最近一次检查更新在 npm 源上发现的最新 libreoffice-kit 版本。 */
+  latest?: string;
+  /** 当前已装版本比 latest 旧（只在已安装时成立）。 */
+  update_available?: boolean;
+  /** 最近一次检查更新失败的原因。 */
+  check_error?: string;
   /**
    * 托管的 Python 库（生成 docx/xlsx/pptx 用）。
    *
@@ -1740,6 +1752,12 @@ export interface OfficeFonts {
   /** 最近一次安装失败的原因。 */
   error?: string;
   size_bytes: number;
+  /** 最近一次检查更新在 Debian 索引里发现的最新版本。 */
+  latest?: string;
+  /** 当前已装版本比 latest 旧（只在已安装时成立）。 */
+  update_available?: boolean;
+  /** 最近一次检查更新失败的原因。 */
+  check_error?: string;
 }
 
 /** 托管 Python 库的快照（`OfficeStatus.python`）。 */
@@ -1778,6 +1796,12 @@ export interface SandboxStatus {
   note: string;
   /** 找到的 bwrap 可执行文件大小（未找到为 0）。 */
   size_bytes?: number;
+  /** 最近一次检查更新在 Debian 索引里发现的最新 bubblewrap 版本。 */
+  latest?: string;
+  /** 托管那份比 latest 旧（只在可用且托管时成立）。 */
+  update_available?: boolean;
+  /** 最近一次检查更新失败的原因。 */
+  check_error?: string;
 }
 
 /**
@@ -1836,6 +1860,12 @@ export interface RuntimeNode {
   size_bytes: number;
   /** 当前钉死版本没装、但磁盘上还留着旧托管版本时的旧版本号（升级 ccweb 之后）。 */
   outdated_version: string;
+  /** 最近一次检查更新在 26.x 线里发现的最新版本（还没查过时为空）。 */
+  latest?: string;
+  /** 当前已装版本比 latest 旧（只在已安装时成立）。 */
+  update_available?: boolean;
+  /** 最近一次检查更新失败的原因（不影响其它字段）。 */
+  check_error?: string;
 }
 
 export interface RuntimePython {
@@ -1853,7 +1883,16 @@ export interface RuntimePython {
   venv_size_bytes?: number;
   /** 与 RuntimeNode.outdated_version 同义：磁盘上只有旧托管解释器。 */
   outdated_version: string;
+  /** 最近一次检查更新在 3.14.x 线里发现的最新版本。 */
+  latest?: string;
+  /** 当前已装版本比 latest 旧（只在已安装时成立）。 */
+  update_available?: boolean;
+  /** 最近一次检查更新失败的原因。 */
+  check_error?: string;
 }
+
+/** 可在线更新的运行时（只覆盖 Node.js / Python；版本线固定 26.x / 3.14.x）。 */
+export type RuntimeUpdateTarget = "node" | "python";
 
 /** IM 机器人（BOT 页）：钉钉 / 飞书 / QQ 官方机器人。 */
 /** 机器人收到消息时，新对话用的默认设置。 */

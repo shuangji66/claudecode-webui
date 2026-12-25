@@ -24,15 +24,17 @@ import (
 //
 // 用镜像而不是官方 CDN：国内直连 deb.debian.org 常常几十 KB/s，而国内镜像
 // （USTC / 清华）实测能到 MB/s。bwrap 只有 47KB，但同一条路以后还要装别的。
-const debBaseURL = "https://mirrors.ustc.edu.cn/debian"
+// 是变量而不是常量：单测要把它指向 httptest 服务来验证在线检查 / 更新链路。
+var debBaseURL = "https://mirrors.ustc.edu.cn/debian"
 
-// bwrapVersion 是钉住的 bubblewrap 版本（Debian bookworm 的 0.8.0）。
+// bwrapVersion 是默认的 bubblewrap 版本（Debian bookworm 的 0.8.0），
+// 也是新装或状态丢失时的回退；更新过之后生效版本由 state.json 决定。
 //
-// 钉版本的理由与 browserbin.PlaywrightVersion 一致：它是产品承诺，不是「跟着
-// latest 走」——新版可能依赖更新的 glibc / libcap，而 NAS 上是 Debian 12。
+// 默认版本与摘要钉死是为了在无索引 / 离线情况下仍能装出已验证的一份；
+// 在线检查更新会按 Debian Packages 索引解析最新版并用索引里的 SHA256 校验。
 const bwrapVersion = "0.8.0-2+deb12u1"
 
-// debSHA256 是各架构 deb 的 SHA-256（取自 Debian 官方 Packages 索引）。
+// debSHA256 是各架构默认版本 deb 的 SHA-256（取自 Debian 官方 Packages 索引）。
 //
 // **必须校验**：与 claudebin 的 `dist.integrity` 同一条口径——镜像都是第三方，
 // 「能下载」不等于「可信」，而这个包解出来的是一个会被 claude 用来隔离命令的
@@ -89,17 +91,41 @@ func (m *Manager) Install(ctx context.Context) (Status, error) {
 		m.mu.Unlock()
 	}()
 
-	if err := m.install(ctx, m.client); err != nil {
+	src, sha, err := m.activeDebArtifact()
+	if err != nil {
+		return m.Probe(ctx), err
+	}
+	if err := m.installDeb(ctx, m.client, src, sha); err != nil {
 		return m.Probe(ctx), err
 	}
 	return m.Probe(ctx), nil
 }
 
-func (m *Manager) install(ctx context.Context, client *http.Client) error {
+// activeDebArtifact 返回当前生效版本的下载地址与摘要：
+// 更新过版本用状态里记的 Filename/SHA256；否则用钉死的默认版本。
+func (m *Manager) activeDebArtifact() (string, string, error) {
+	arch, err := archName()
+	if err != nil {
+		return "", "", err
+	}
+	m.stateMu.RLock()
+	ver, filename, sha := m.st.PackageVersion, m.st.Filename, m.st.SHA256
+	m.stateMu.RUnlock()
+	if ver != "" && filename != "" && sha != "" {
+		return debBaseURL + "/" + strings.TrimLeft(filename, "/"), sha, nil
+	}
 	src, err := debURL()
 	if err != nil {
-		return err
+		return "", "", err
 	}
+	want := debSHA256[arch]
+	if want == "" {
+		return "", "", fmt.Errorf("%w: 没有 bubblewrap %s/%s 的摘要", ErrUnsupported, bwrapVersion, arch)
+	}
+	return src, want, nil
+}
+
+func (m *Manager) installDeb(ctx context.Context, client *http.Client, src, wantSHA string) error {
 	if client == nil {
 		// 兜底也不能是裸 client：Manager 总是带着代理感知的那个 client，
 		// 走到这里只可能是单测里手工构造的 Manager。
@@ -127,14 +153,11 @@ func (m *Manager) install(ctx context.Context, client *http.Client) error {
 	if err := download(ctx, client, src, io.MultiWriter(tmp, h)); err != nil {
 		return err
 	}
-	arch, err := archName()
-	if err != nil {
-		return err
+	if wantSHA == "" {
+		return errors.New("sandboxbin: 缺少软件包摘要，拒绝安装")
 	}
-	if want := debSHA256[arch]; want != "" {
-		if got := hex.EncodeToString(h.Sum(nil)); got != want {
-			return fmt.Errorf("sandboxbin: 软件包校验失败（%s），镜像可能已被替换", got[:16])
-		}
+	if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA {
+		return fmt.Errorf("sandboxbin: 软件包校验失败（%s），镜像可能已被替换", got[:16])
 	}
 
 	bin, err := extractBwrap(ctx, tmpPath)

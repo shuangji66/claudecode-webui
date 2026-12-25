@@ -12,9 +12,9 @@
 //	<root>/playwright/<版本>/runner.mjs
 //	<root>/playwright/<版本>/browsers/chromium-<build>/
 //
-// 固定版本：升级只改下面三个常量，`browsers/<build>` 由 playwright 自己的
-// browsers.json 决定（1.66.1 → chromium 1260）。不跟随 latest：
-// 「今天能跑」与「三个月后还能跑同一份页面」是两件事。
+// 默认版本（PlaywrightVersion）只作为新装与状态丢失时的回退；用户在「设置 → 运行时」
+// 里检查更新并切换后，生效版本持久化在 <root>/state.json，内核 build / 浏览器版本
+// 从已安装包的 playwright-core/browsers.json 动态读取（读不到才回退 Kernels）。
 //
 // **为什么只有 Chromium**：playwright 的 Firefox 是打过补丁的 build，链接系统
 // libnss3/libdbus-glib，而 NAS 上的 Debian 12 两条都不满足（实测 2026-11）：
@@ -26,6 +26,7 @@ package browserbin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,7 +44,8 @@ import (
 	"ccweb/backend/internal/netproxy"
 )
 
-// PlaywrightVersion 是固定的 playwright 包版本，同时决定下面两个内核的 build 号。
+// PlaywrightVersion 是默认 playwright 包版本（新装 / 状态丢失时的回退）；
+// 当前生效版本见 state.json，升级不写死在这里。
 const PlaywrightVersion = "1.66.1"
 
 // RunnerName 是随包释放到运行时目录里的驱动脚本名（go:embed，见 install.go）。
@@ -65,7 +67,10 @@ type Kernel struct {
 	Dir string `json:"-"`
 }
 
-// Kernels 是支持的内核清单，顺序即界面展示顺序。第一个是默认内核。
+// Kernels 是默认内核清单，顺序即界面展示顺序。第一个是默认内核。
+//
+// 实际生效版本的 build / browserVersion 从安装包自带的 playwright-core/browsers.json
+// 读取（见 kernelsAt）；这张表只在空目录、尚未安装或 browsers.json 读不到时兜底。
 //
 // 现在是单元素切片而不是「一个常量」：下载、自检、状态、界面都按列表走，
 // 以后要加回 Firefox（或换成别的内核）只改这张表。
@@ -169,6 +174,10 @@ type Status struct {
 	Error string `json:"error"`
 	// Source 是当前选择的 npm 源。
 	Source string `json:"source"`
+	// Latest / UpdateAvailable / CheckError：在线检查 playwright 最新版的结果。
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	CheckError      string `json:"check_error,omitempty"`
 	// StaleVersions 列出磁盘上**别的** playwright 版本目录（升级 ccweb 之后留下的）。
 	//
 	// 运行时按版本分目录（`playwright/<版本>/`），所以升级二进制之后当前版本那份
@@ -194,6 +203,12 @@ type Manager struct {
 	source string
 
 	client *http.Client
+
+	// statePath 持久化生效版本与最近一次检查结果（<root>/state.json）。
+	statePath string
+	writeMu   sync.Mutex
+	stateMu   sync.RWMutex
+	st        browserState
 
 	mu  sync.Mutex
 	job *installJob
@@ -256,9 +271,11 @@ func Open(dir string) (*Manager, error) {
 		return nil, fmt.Errorf("browserbin: 创建运行时目录: %w", err)
 	}
 	m := &Manager{
-		dir:    dir,
-		source: SourceNpmmirror,
+		dir:       dir,
+		source:    SourceNpmmirror,
+		statePath: filepath.Join(dir, "state.json"),
 	}
+	m.loadState()
 	m.loadChecks()
 	// 代理回调每次现读设置：用户可能在安装过程中改代理。
 	//
@@ -280,22 +297,82 @@ func Open(dir string) (*Manager, error) {
 // Dir 返回运行时根目录。
 func (m *Manager) Dir() string { return m.dir }
 
-// runtimeDir 是固定版本运行时的目录。
+// runtimeDirFor 是某个版本运行时的目录。
+func (m *Manager) runtimeDirFor(version string) string {
+	return filepath.Join(m.dir, "playwright", version)
+}
+
+func (m *Manager) nodeModulesDirFor(version string) string {
+	return filepath.Join(m.runtimeDirFor(version), "node_modules")
+}
+
+func (m *Manager) browsersDirFor(version string) string {
+	return filepath.Join(m.runtimeDirFor(version), "browsers")
+}
+
+// runtimeDir 是当前生效版本运行时的目录。
 func (m *Manager) runtimeDir() string {
-	return filepath.Join(m.dir, "playwright", PlaywrightVersion)
+	return m.runtimeDirFor(m.playwrightVersion())
 }
 
 func (m *Manager) nodeModulesDir() string {
-	return filepath.Join(m.runtimeDir(), "node_modules")
+	return m.nodeModulesDirFor(m.playwrightVersion())
 }
 
 func (m *Manager) browsersDir() string {
-	return filepath.Join(m.runtimeDir(), "browsers")
+	return m.browsersDirFor(m.playwrightVersion())
 }
 
-// RunnerPath 返回释放到磁盘上的 runner 脚本路径。
+// runnerPathFor 返回某个版本目录里的 runner 脚本路径。
+func (m *Manager) runnerPathFor(version string) string {
+	return filepath.Join(m.runtimeDirFor(version), RunnerName)
+}
+
+// RunnerPath 返回释放到磁盘上的 runner 脚本路径（当前生效版本）。
 func (m *Manager) RunnerPath() string {
-	return filepath.Join(m.runtimeDir(), RunnerName)
+	return m.runnerPathFor(m.playwrightVersion())
+}
+
+// kernelsFor 从某个版本的内核清单读当前版本内核；等价于读取该版本运行时目录。
+func (m *Manager) kernelsFor(version string) []Kernel {
+	return m.kernelsAt(m.runtimeDirFor(version))
+}
+
+// kernelsAt 从给定运行时目录下的 playwright-core/browsers.json 读内核 build 与
+// 浏览器版本；读不到（或格式变了）时回退静态 Kernels，保证空目录状态也能展示内核清单。
+func (m *Manager) kernelsAt(runtimeDir string) []Kernel {
+	out := append([]Kernel(nil), Kernels...)
+	b, err := os.ReadFile(filepath.Join(runtimeDir, "node_modules", "playwright-core", "browsers.json"))
+	if err != nil {
+		return out
+	}
+	var meta struct {
+		Browsers []struct {
+			Name           string `json:"name"`
+			Revision       string `json:"revision"`
+			BrowserVersion string `json:"browserVersion"`
+		} `json:"browsers"`
+	}
+	if err := json.Unmarshal(b, &meta); err != nil {
+		return out
+	}
+	for i := range out {
+		name := out[i].Install
+		if name == "" {
+			name = out[i].ID
+		}
+		for _, br := range meta.Browsers {
+			if br.Name != name || br.Revision == "" {
+				continue
+			}
+			out[i].Build = br.Revision
+			if br.BrowserVersion != "" {
+				out[i].Version = br.BrowserVersion
+			}
+			break
+		}
+	}
+	return out
 }
 
 // NodePath 解析 node 可执行文件。
@@ -353,27 +430,45 @@ func (m *Manager) NodeVersion() string {
 	return m.nodeVersion
 }
 
-// KernelInstalled 报告某个内核的目录是否已经就位。
-func (m *Manager) KernelInstalled(k Kernel) bool {
+func (m *Manager) kernelInstalledIn(browsersDir string, k Kernel) bool {
 	dir := k.Dir
 	if dir == "" {
 		dir = k.ID
 	}
-	st, err := os.Stat(filepath.Join(m.browsersDir(), dir+"-"+k.Build))
+	st, err := os.Stat(filepath.Join(browsersDir, dir+"-"+k.Build))
 	return err == nil && st.IsDir()
 }
 
-// Ready 报告运行时是否完整（runner 脚本 + 全部内核）。
-func (m *Manager) Ready() bool {
-	if st, err := os.Stat(m.RunnerPath()); err != nil || st.IsDir() {
+func (m *Manager) kernelInstalledFor(version string, k Kernel) bool {
+	return m.kernelInstalledIn(m.browsersDirFor(version), k)
+}
+
+// KernelInstalled 报告某个内核的目录是否已经就位（按当前生效版本判断）。
+func (m *Manager) KernelInstalled(k Kernel) bool {
+	return m.kernelInstalledFor(m.playwrightVersion(), k)
+}
+
+// readyAt 判断给定运行时目录是否完整（runner + 它自己的全部内核）。
+func (m *Manager) readyAt(runtimeDir string) bool {
+	if st, err := os.Stat(filepath.Join(runtimeDir, RunnerName)); err != nil || st.IsDir() {
 		return false
 	}
-	for _, k := range Kernels {
-		if !m.KernelInstalled(k) {
+	browsersDir := filepath.Join(runtimeDir, "browsers")
+	for _, k := range m.kernelsAt(runtimeDir) {
+		if !m.kernelInstalledIn(browsersDir, k) {
 			return false
 		}
 	}
 	return true
+}
+
+func (m *Manager) readyFor(version string) bool {
+	return m.readyAt(m.runtimeDirFor(version))
+}
+
+// Ready 报告运行时是否完整（runner 脚本 + 当前版本全部内核）。
+func (m *Manager) Ready() bool {
+	return m.readyFor(m.playwrightVersion())
 }
 
 // Runner 返回启动驱动程序所需的命令、参数与环境。
@@ -401,13 +496,14 @@ func (m *Manager) Runner() (string, []string, []string, error) {
 // （Firefox 拿到不可写 HOME 时只报一句 "Could not find profile folder"，实测），
 // 而 claude 的 HOME 恰好可能是只读挂载或属于别人的。同时也不该让浏览器把
 // ~/.mozilla、~/.cache 写进 claude 的状态目录。
-func (m *Manager) browserEnv() []string {
-	home := filepath.Join(m.runtimeDir(), "home")
-	tmp := filepath.Join(m.runtimeDir(), "tmp")
+func (m *Manager) browserEnvFor(version string) []string {
+	rt := m.runtimeDirFor(version)
+	home := filepath.Join(rt, "home")
+	tmp := filepath.Join(rt, "tmp")
 	_ = os.MkdirAll(home, 0o755)
 	_ = os.MkdirAll(tmp, 0o755)
 	env := append(os.Environ(),
-		"PLAYWRIGHT_BROWSERS_PATH="+m.browsersDir(),
+		"PLAYWRIGHT_BROWSERS_PATH="+m.browsersDirFor(version),
 		// 运行时是我们自己装的，别让 playwright 再去检查/下载内核。
 		"PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1",
 		"HOME="+home,
@@ -416,21 +512,27 @@ func (m *Manager) browserEnv() []string {
 	return envpath.Ensure(env)
 }
 
+func (m *Manager) browserEnv() []string {
+	return m.browserEnvFor(m.playwrightVersion())
+}
+
 // ErrNotInstalled 表示运行时还没装。
 var ErrNotInstalled = errors.New("browserbin: 浏览器运行时未安装")
 
-// staleVersions 列出 `playwright/` 下除当前版本之外的目录（升序，便于稳定显示）。
+// staleVersions 列出 `playwright/` 下除当前生效版本之外的目录（升序，便于稳定显示）。
 //
-// 判定「是别的版本」只看目录名不等于 PlaywrightVersion：不校验里面有没有
+// 判定「是别的版本」只看目录名不等于当前生效版本：不校验里面有没有
 // node_modules —— 装了一半被取消的那份同样该报出来（它一样占地方、一样该清）。
+// 以 `.` 开头的目录（安装暂存、切换备份）不是用户版本，跳过。
 func (m *Manager) staleVersions() []string {
+	active := m.playwrightVersion()
 	entries, err := os.ReadDir(filepath.Join(m.dir, "playwright"))
 	if err != nil {
 		return nil
 	}
 	var out []string
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == PlaywrightVersion || e.Name() == ".tmp" {
+		if !e.IsDir() || e.Name() == active || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		out = append(out, e.Name())
@@ -466,11 +568,16 @@ func (m *Manager) PruneStale() ([]string, error) {
 // Status 返回当前快照。
 func (m *Manager) Status() Status {
 	node, _ := m.NodePath()
+	version := m.playwrightVersion()
+	kernels := m.kernelsFor(version)
+	latest, checkErr := m.updateInfo()
 	st := Status{
 		Root:       m.dir,
-		Playwright: PlaywrightVersion,
+		Playwright: version,
 		NodePath:   node,
-		Kernels:    make([]KernelStatus, 0, len(Kernels)),
+		Latest:     latest,
+		CheckError: checkErr,
+		Kernels:    make([]KernelStatus, 0, len(kernels)),
 	}
 	if node != "" {
 		st.NodeVersion = m.NodeVersion()
@@ -478,8 +585,8 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	checks := m.checks
 	m.mu.Unlock()
-	for _, k := range Kernels {
-		ks := KernelStatus{Kernel: k, Installed: m.KernelInstalled(k)}
+	for _, k := range kernels {
+		ks := KernelStatus{Kernel: k, Installed: m.kernelInstalledFor(version, k)}
 		if ks.Installed {
 			if chk, ok := checks[k.ID]; ok {
 				ks.Available = chk.ok
@@ -493,7 +600,8 @@ func (m *Manager) Status() Status {
 		st.Kernels = append(st.Kernels, ks)
 	}
 	st.StaleVersions = m.staleVersions()
-	st.Installed = m.Ready()
+	st.Installed = m.readyFor(version)
+	st.UpdateAvailable = st.Installed && latest != "" && comparePlaywrightVersion(latest, version) > 0
 	if !st.Installed {
 		st.Phase = ""
 	} else {

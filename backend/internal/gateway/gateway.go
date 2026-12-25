@@ -532,11 +532,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/browser", s.authed(s.handleBrowserRemove))
 	// 清理升级后留下的旧版本目录（当前版本保留）。
 	s.mux.HandleFunc("POST /api/browser/prune", s.authed(s.handleBrowserPrune))
+	// 在线检查 / 更新 playwright 及其内核（成功后自动删旧版本目录）。
+	s.mux.HandleFunc("POST /api/browser/check", s.authed(s.handleBrowserCheck))
+	s.mux.HandleFunc("POST /api/browser/update", s.authed(s.handleBrowserUpdate))
 	// 托管语言运行时（Node.js + Python）：内置浏览器、Office 引擎与模型生成
 	// 文档用的 Python 库都靠它，不再依赖系统 PATH 里碰巧存在的那一份。
 	s.mux.HandleFunc("GET /api/runtimes", s.authed(s.handleRuntimesStatus))
 	s.mux.HandleFunc("POST /api/runtimes/install", s.authed(s.handleRuntimesInstall))
 	s.mux.HandleFunc("POST /api/runtimes/cancel", s.authed(s.handleRuntimesCancel))
+	// 在线更新：检查镜像最新版，更新成功后自动删旧版本（Node.js 26.x / Python 3.14.x
+	// 限定版本线；其余运行时各自在自己的路由下检查 / 更新）。
+	s.mux.HandleFunc("POST /api/runtimes/check", s.authed(s.handleRuntimesCheck))
+	s.mux.HandleFunc("POST /api/runtimes/update", s.authed(s.handleRuntimesUpdate))
 	s.mux.HandleFunc("DELETE /api/runtimes", s.authed(s.handleRuntimesRemove))
 	// 内置 Office：libreoffice-kit 运行时（渲染 / 转格式 / 重算公式）。
 	// 与浏览器那组同一形态，只是**装好之后才注册 MCP 服务**（见 office_api.go）。
@@ -544,11 +551,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/office/install", s.authed(s.handleOfficeInstall))
 	s.mux.HandleFunc("POST /api/office/cancel", s.authed(s.handleOfficeCancel))
 	s.mux.HandleFunc("POST /api/office/prune", s.authed(s.handleOfficePrune))
+	// 在线检查 / 更新 libreoffice-kit 与当前平台引擎（成功后自动删旧版本目录）。
+	s.mux.HandleFunc("POST /api/office/check", s.authed(s.handleOfficeCheck))
+	s.mux.HandleFunc("POST /api/office/update", s.authed(s.handleOfficeUpdate))
 	// 中文字体是独立的一项运行时（与引擎同属 officebin 的状态里，但安装流程完全拆开）：
 	// 单独装 / 取消 / 删，不因为补装 57MB 字体就把 260MB 引擎重下一遍。
 	s.mux.HandleFunc("POST /api/office/fonts/install", s.authed(s.handleOfficeFontsInstall))
 	s.mux.HandleFunc("POST /api/office/fonts/cancel", s.authed(s.handleOfficeFontsCancel))
 	s.mux.HandleFunc("DELETE /api/office/fonts", s.authed(s.handleOfficeFontsRemove))
+	// 字体同样可在线检查更新 / 更新（成功后自动删旧字体目录）。
+	s.mux.HandleFunc("POST /api/office/fonts/check", s.authed(s.handleOfficeFontsCheck))
+	s.mux.HandleFunc("POST /api/office/fonts/update", s.authed(s.handleOfficeFontsUpdate))
 	s.mux.HandleFunc("DELETE /api/office", s.authed(s.handleOfficeRemove))
 	// 右侧栏 Office 预览：把工作区里的 Word / 演示文档用引擎转成 PDF。
 	// 与 `/api/fs/raw`（图片/PDF 原件）、`/api/fs/blob`（Office 原始字节）并列的
@@ -561,6 +574,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sandbox", s.authed(s.handleSandboxStatus))
 	s.mux.HandleFunc("POST /api/sandbox/install", s.authed(s.handleSandboxInstall))
 	s.mux.HandleFunc("DELETE /api/sandbox", s.authed(s.handleSandboxRemove))
+	s.mux.HandleFunc("POST /api/sandbox/check", s.authed(s.handleSandboxCheck))
+	s.mux.HandleFunc("POST /api/sandbox/update", s.authed(s.handleSandboxUpdate))
 	s.mux.HandleFunc("POST /api/sandbox/config", s.authed(s.handleApplySandbox))
 	s.mux.HandleFunc("GET /api/plugins", s.authed(s.handleListPlugins))
 	s.mux.HandleFunc("GET /api/plugins/available", s.authed(s.handleAvailablePlugins))

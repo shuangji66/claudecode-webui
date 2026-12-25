@@ -179,6 +179,8 @@ func runMCPOffice() int {
 		rt.SetPyPackages(rp)
 		mgr.SetRuntimes(runtimeAdapter{rt})
 	}
+	// 同主进程：Open 只加载目录，自检要等托管运行时接上之后再做。
+	mgr.Warmup()
 	r := &officeRunner{mgr: mgr, runtimes: rt, ctx: ctx}
 
 	// 回收上次留下的临时产物：render / convert / recalculate 的目录**故意不当场删**

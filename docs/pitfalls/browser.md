@@ -14,25 +14,27 @@
   ——旧路径不存在、界面报「找不到 node」，而环境里明明有一个能用的。这也符合第 3 节
   第 2 条「禁止硬编码 `/var/apps`」。找不到就是真的没有：安装按钮会直接报错，
   而不是下载完才失败。
-- **版本是钉死的**：`browserbin.PlaywrightVersion` 决定内核 build（1.66.1 → chromium build 1260 / 161.0.8219.4），
-  `Kernels` 里的 `Version` 是给界面看的内核版本号。升级只改这两个常量，
-  `browserbin_test.go` 会钉住它们——它们是产品承诺，不是「跟着 npm latest 走」。
-  **没有任何「检查更新」**：已装好时那颗「重新安装」只按当前锁定的版本重下一份
-  （内核损坏、自检起不来时用），不要把它的文案写成「升级」；升级 ccweb 改了钉死
-  版本之后那颗「更新」装的也是当前锁定的这一版，不是去 registry 查最新版。
-- **运行时按版本分目录，所以升级二进制之后是「需要更新」而不是「未安装」**：
-  `runtimeDir()` = `playwright/<PlaywrightVersion>`，换常量之后当前版本目录是空的、
-  `Ready()` 为 false。界面必须能把这件事和「从来没装过」区分开——否则用户会以为
-  自己记错了（旧版本明明在盘上）。`Status.StaleVersions` 报出 `playwright/` 下
-  **除当前版本之外**的目录（`.tmp` 不算），摘要据此说「需要更新」；升级提示已经
-  **合进对话页顶部的「托管运行时需要更新」横幅**（`useAppStore.loadRuntimesStatus`
+- **默认版本常量 + 在线更新**：`browserbin.PlaywrightVersion`（当前默认 1.66.1）只作为
+  新装与状态丢失时的回退；生效版本持久化在 `<root>/state.json`，`POST /api/browser/check`
+  查当前 npm 源的 `/playwright/latest`，`POST /api/browser/update` 按最近一次检查结果
+  安装到独立版本目录、原子换入并自动清掉旧版本目录。内核 build / 浏览器版本不再写死：
+  从安装包自带的 `playwright-core/browsers.json` 动态读取（`kernelsAt`），读不到才回退
+  静态 `Kernels`。`browserbin_test.go` 的 `TestPinnedVersions` 钉住默认常量本身；
+  `update_test.go` 钉住动态内核、状态持久化、检查更新与旧版本清理。
+- **更新先装暂存目录再换入**：安装到 `playwright/.stage`，验证 `runner` + 该版本全部内核
+  就绪后才与 `playwright/<版本>` 原子换位（同版本重装先挪到 `.old` 备份，失败恢复）；
+  `.stage` / `.old` 都以 `.` 开头，`staleVersions` 不把它们当用户版本。失败/取消只清暂存，
+  不影响正在生效的旧版本。
+- **旧版本目录仍要能说清**：运行时按版本分目录（`playwright/<版本>/`），所以升级 ccweb 改了
+  默认常量之后当前版本那份是空的、`Ready()` 为 false；界面必须把这件事和「从来没装过」
+  区分开（旧版本明明在盘上）。`Status.StaleVersions` 报出 `playwright/` 下**除当前生效
+  版本之外**的目录（`.tmp` / `.stage` 等点开头的目录不算），摘要据此说「需要更新」；
+  升级提示已经**合进对话页顶部的「托管运行时需要更新」横幅**（`useAppStore.loadRuntimesStatus`
   同时拉 `/api/runtimes`、`/api/browser`、`/api/office`，`stale` 判定统一在
-  `applyRuntimeNotice`），卡片里不再重复挂一条升级说明，装好当前版本之后才给
-  一颗 `POST /api/browser/prune` 的「清理旧版本」并提示旧目录占空间。
-  两条约束：① **清理旧版本只在当前版本装好之后才给按钮**——先装新的再清旧的，
-  否则中间那段时间浏览器完全不可用；② `PruneStale` 与 `Remove` 是两个动作
+  `applyRuntimeNotice`）。手动「清理旧版本」只在当前版本装好之后才给按钮——先装新的再
+  清旧的，否则中间那段时间浏览器完全不可用；`PruneStale` 与 `Remove` 是两个动作
   （前者只删别的版本、后者删整个 `playwright/`），混成一个的话「升级后清旧目录」
-  的人会先把能用的那份删掉。
+  的人会先把能用的那份删掉。在线更新成功后由后端自动调 `pruneOldVersions`，无需再点。
 - **只装 headless shell，不装完整 Chromium**：本功能只跑 `headless: true`，playwright 在
   无头下用的就是 `chromium-headless-shell`。两者解压后分别是 261MB 与 393MB，装完整版
   那份永远用不到（1.65.2 实测整个运行时 **306MB**，不是 677MB）。ffmpeg 是安装流程的固定产物，

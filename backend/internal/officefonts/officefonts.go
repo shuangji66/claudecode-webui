@@ -30,6 +30,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,11 +38,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"ccweb/backend/internal/atomicfile"
+	"ccweb/backend/internal/debindex"
 	"ccweb/backend/internal/netproxy"
 )
 
@@ -66,17 +70,16 @@ func currentProxy() string {
 	return proxySource()
 }
 
-// PackageVersion 是钉住的 fonts-noto-cjk 包版本（Debian trixie）。
-//
-// 与引擎版本同一条口径：这是产品承诺的一部分，不跟着 latest 走——字形与 cmap
-// 变化会直接改变「同一份文档渲染出来长什么样」。升级时 debSHA256 一起改。
+// PackageVersion 是默认 fonts-noto-cjk 包版本（Debian trixie），也是新装 / 状态
+// 丢失时的回退；在线检查更新后生效版本由 fonts-state.json 决定。
+// 默认版本升级时 debSHA256 一起改。
 const PackageVersion = "20240730+repack1-1"
 
-// debURL 是软件包地址。与 sandboxbin 同一套镜像口径（国内直连官方 CDN 太慢），
+// debURL 是默认版本软件包地址。与 sandboxbin 同一套镜像口径（国内直连官方 CDN 太慢），
 // 但用清华源：实测 fonts-noto-cjk 从 USTC 拉是 1MB/s 上下，从清华更快。
 const debURL = "https://mirrors.tuna.tsinghua.edu.cn/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_" + PackageVersion + "_all.deb"
 
-// debSHA256 是这个包的 SHA-256（实测下载后计算）。
+// debSHA256 是默认版本包的 SHA-256（实测下载后计算）。
 //
 // **必须校验**：镜像都是第三方，而这个包解出来的字体会被 LibreOffice 拿去排版并
 // 写进用户看到的 PDF。换包/截断/镜像返回 HTML 错误页都在这里失败，而不是等到
@@ -90,9 +93,13 @@ const maxDebBytes = 200 << 20
 // （curl 默认有 UA 所以看不出问题，而 Go 的 client 不发时请求头里就没有这一项）。
 const userAgent = "ccweb-office-fonts"
 
-// debBaseURL 与 sandboxbin 分开写：那边装的是可执行文件（USTC 镜像），这边是
-// 字体（清华镜像）。合成一个常量会逼着两边用同一个源。
-var debBaseURL = ""
+// fontMirrorBase 是字体 deb 与 Debian 索引的下载根（清华源）。与 sandboxbin 分开：
+// 那边装的是可执行文件（USTC 镜像），这边是字体。
+// 是变量而不是常量：单测要把它指向 httptest 服务来验证在线检查链路。
+var fontMirrorBase = "https://mirrors.tuna.tsinghua.edu.cn/debian"
+
+// ErrNoUpdate 表示没有可更新的字体版本（还没检查过，或已是最新）。
+var ErrNoUpdate = errors.New("officefonts: 没有可更新的版本")
 
 var (
 	// ErrUnsupported 表示这平台不装中文字体。
@@ -128,6 +135,17 @@ var Files = []FontFile{
 	{Src: "usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", Face: 2, Name: "NotoSansCJKsc-Bold.otf", Family: "Noto Sans CJK SC"},
 }
 
+// fontState 持久化生效版本（更新后可能不是默认 PackageVersion）与最近一次检查结果。
+type fontState struct {
+	Version        string `json:"version,omitempty"`
+	Filename       string `json:"filename,omitempty"`
+	SHA256         string `json:"sha256,omitempty"`
+	Latest         string `json:"latest,omitempty"`
+	LatestFilename string `json:"latest_filename,omitempty"`
+	LatestSHA256   string `json:"latest_sha256,omitempty"`
+	CheckError     string `json:"check_error,omitempty"`
+}
+
 // Manager 管理一份托管字体目录。并发安全。
 type Manager struct {
 	dir string
@@ -136,6 +154,11 @@ type Manager struct {
 	busy bool
 	// lastErr 是最近一次安装失败的原因（给状态接口用；成功时清空）。
 	lastErr string
+
+	statePath string
+	writeMu   sync.Mutex
+	stateMu   sync.RWMutex
+	st        fontState
 }
 
 // Open 打开（必要时创建）字体根目录。
@@ -146,14 +169,32 @@ func Open(dir string) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("officefonts: 创建字体目录: %w", err)
 	}
-	return &Manager{dir: dir}, nil
+	m := &Manager{dir: dir, statePath: filepath.Join(dir, "fonts-state.json")}
+	m.loadState()
+	return m, nil
 }
 
 // Dir 返回字体根目录。
 func (m *Manager) Dir() string { return m.dir }
 
+// activeVersion 是当前生效的字体版本（未更新过时为默认 PackageVersion）。
+func (m *Manager) activeVersion() string {
+	m.stateMu.RLock()
+	v := m.st.Version
+	m.stateMu.RUnlock()
+	if v == "" {
+		return PackageVersion
+	}
+	return v
+}
+
 // FontDir 是**当前版本**字体所在的目录（传给引擎 `--font-directory` 的那个）。
-func (m *Manager) FontDir() string { return filepath.Join(m.dir, "fonts", PackageVersion) }
+func (m *Manager) FontDir() string { return m.FontDirFor(m.activeVersion()) }
+
+// FontDirFor 是某个版本的字体目录。
+func (m *Manager) FontDirFor(version string) string {
+	return filepath.Join(m.dir, "fonts", version)
+}
 
 // FontDirs 返回要传给引擎的目录列表（当前版本存在时只有一个）。
 //
@@ -208,7 +249,7 @@ func (m *Manager) Key() string {
 		return ""
 	}
 	// 版本号里已经含日期与打包号，足够区分「换了字体」。
-	return PackageVersion
+	return m.activeVersion()
 }
 
 // FontsStatus 是 officebin.FontProvider 要的那一问（避免两个包的类型互相绑死：
@@ -218,6 +259,15 @@ func (m *Manager) FontsStatus() (version string, installed, running bool, lastEr
 	return st.Version, st.Installed, st.Running, st.Error, st.SizeBytes
 }
 
+// UpdateInfo 给 officebin 拼字体那一行的「可更新到 X / 检查失败」状态。
+func (m *Manager) UpdateInfo() (latest string, updateAvailable bool, checkError string) {
+	m.stateMu.RLock()
+	latest, checkErr := m.st.Latest, m.st.CheckError
+	m.stateMu.RUnlock()
+	active := m.activeVersion()
+	return latest, m.Installed() && latest != "" && debindex.CompareVersions(latest, active) > 0, checkErr
+}
+
 // Status 返回当前快照。
 func (m *Manager) Status() Status {
 	m.mu.Lock()
@@ -225,7 +275,7 @@ func (m *Manager) Status() Status {
 	m.mu.Unlock()
 	st := Status{
 		Dir:       m.dir,
-		Version:   PackageVersion,
+		Version:   m.activeVersion(),
 		Installed: m.Installed(),
 		Running:   busy,
 		Error:     lastErr,
@@ -255,6 +305,10 @@ func (m *Manager) Remove() error {
 	if err := os.RemoveAll(filepath.Join(m.dir, "fonts")); err != nil {
 		return fmt.Errorf("officefonts: 删除字体: %w", err)
 	}
+	m.stateMu.Lock()
+	m.st = fontState{}
+	m.stateMu.Unlock()
+	m.persistState()
 	return nil
 }
 
@@ -278,43 +332,118 @@ func (m *Manager) Install(ctx context.Context) error {
 		m.mu.Unlock()
 	}()
 
-	if err := m.install(ctx); err != nil {
-		m.mu.Lock()
-		m.lastErr = err.Error()
-		m.mu.Unlock()
+	ver := m.activeVersion()
+	src, sha, err := m.activeArtifact(ver)
+	if err != nil {
+		m.setLastErr(err)
+		return err
+	}
+	if err := m.installVersion(ctx, ver, src, sha); err != nil {
+		m.setLastErr(err)
 		return err
 	}
 	return nil
 }
 
-func (m *Manager) install(ctx context.Context) error {
+// InstallLatest 更新到最近一次检查到的最新版本，成功后删掉旧字体目录。
+func (m *Manager) InstallLatest(ctx context.Context) error {
+	m.mu.Lock()
+	if m.busy {
+		m.mu.Unlock()
+		return errors.New("officefonts: 已有字体安装在进行")
+	}
+	m.busy = true
+	m.lastErr = ""
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.busy = false
+		m.mu.Unlock()
+	}()
+
+	m.stateMu.RLock()
+	active := m.st.Version
+	if active == "" {
+		active = PackageVersion
+	}
+	latest, filename, sha := m.st.Latest, m.st.LatestFilename, m.st.LatestSHA256
+	m.stateMu.RUnlock()
+	if latest == "" || filename == "" || sha == "" ||
+		debindex.CompareVersions(latest, active) <= 0 {
+		return ErrNoUpdate
+	}
+	src := fontMirrorBase + "/" + strings.TrimLeft(filename, "/")
+	if err := m.installVersion(ctx, latest, src, sha); err != nil {
+		m.setLastErr(err)
+		return err
+	}
+	m.stateMu.Lock()
+	m.st.Version = latest
+	m.st.Filename = filename
+	m.st.SHA256 = sha
+	m.stateMu.Unlock()
+	m.pruneFontVersions(latest)
+	m.persistState()
+	return nil
+}
+
+func (m *Manager) setLastErr(err error) {
+	m.mu.Lock()
+	m.lastErr = err.Error()
+	m.mu.Unlock()
+}
+
+func (m *Manager) persistState() {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	m.stateMu.RLock()
+	st := m.st
+	m.stateMu.RUnlock()
+	_ = atomicfile.WriteJSON(m.statePath, st, atomicfile.Options{Perm: 0o600, MkdirPerm: 0o755})
+}
+
+func (m *Manager) loadState() {
+	var st fontState
+	if b, err := os.ReadFile(m.statePath); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	m.stateMu.Lock()
+	m.st = st
+	m.stateMu.Unlock()
+}
+
+// activeArtifact 返回当前生效版本的下载地址与摘要。
+func (m *Manager) activeArtifact(version string) (string, string, error) {
+	m.stateMu.RLock()
+	ver, filename, sha := m.st.Version, m.st.Filename, m.st.SHA256
+	m.stateMu.RUnlock()
+	if ver != "" && ver == version && filename != "" && sha != "" {
+		return fontMirrorBase + "/" + strings.TrimLeft(filename, "/"), sha, nil
+	}
+	return debURL, debSHA256, nil
+}
+
+func (m *Manager) installVersion(ctx context.Context, version, src, wantSHA string) error {
 	if err := os.MkdirAll(filepath.Join(m.dir, "fonts"), 0o755); err != nil {
 		return fmt.Errorf("officefonts: 创建目录: %w", err)
 	}
-	// 先落到临时目录，全部成功之后再整体 rename 过去：中途失败不会留下
-	// 「四款里装了三款」这种看起来能用的半成品（缺一款 Bold 时 LibreOffice
-	// 会静默合成伪粗体，症状与「字体没装」完全不同，很难查）。
 	stage, err := os.MkdirTemp(m.dir, ".fonts-*")
 	if err != nil {
 		return fmt.Errorf("officefonts: 创建临时目录: %w", err)
 	}
 	defer os.RemoveAll(stage)
 
-	deb, err := m.download(ctx)
+	deb, err := m.download(ctx, src, wantSHA)
 	if err != nil {
 		return err
 	}
 	if err := extractFonts(ctx, deb, stage); err != nil {
 		return err
 	}
-	// 装完核对字族名：TTC 的 face 下标写错、或上游换了 face 顺序时，
-	// 引擎会静默选到日文变体，而肉眼看「字都在」——只有这一步能挡住。
 	if err := verifyFamilies(stage); err != nil {
 		return err
 	}
-
-	dst := m.FontDir()
-	// 目标目录已存在时先删：rename 到一个已存在的**非空**目录会 ENOTEMPTY。
+	dst := m.FontDirFor(version)
 	if err := os.RemoveAll(dst); err != nil {
 		return fmt.Errorf("officefonts: 清理旧字体: %w", err)
 	}
@@ -324,10 +453,64 @@ func (m *Manager) install(ctx context.Context) error {
 	return nil
 }
 
+// pruneFontVersions 删掉 fonts/ 下除当前版本之外的旧字体目录。
+func (m *Manager) pruneFontVersions(keep string) {
+	base := filepath.Join(m.dir, "fonts")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == keep || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(base, e.Name()))
+	}
+}
+
+// normalizeDebVersion 去掉 Debian 版本的 epoch 前缀（`1:20240730+...` → `20240730+...`）。
+func normalizeDebVersion(v string) string {
+	if i := strings.IndexByte(v, ':'); i >= 0 && i < 4 {
+		return v[i+1:]
+	}
+	return v
+}
+
+// CheckUpdate 查 Debian trixie 索引里 fonts-noto-cjk 的最新版本。
+func (m *Manager) CheckUpdate(ctx context.Context) {
+	arch := ""
+	switch runtime.GOARCH {
+	case "amd64":
+		arch = "amd64"
+	case "arm64":
+		arch = "arm64"
+	default:
+		m.stateMu.Lock()
+		m.st.CheckError = "当前平台没有可用的中文字体包"
+		m.stateMu.Unlock()
+		m.persistState()
+		return
+	}
+	indexURL := fontMirrorBase + "/dists/trixie/main/binary-" + arch + "/Packages.gz"
+	client := &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{Proxy: netproxy.Func(currentProxy())}}
+	pkg, err := debindex.Fetch(ctx, client, indexURL, userAgent, "fonts-noto-cjk")
+	m.stateMu.Lock()
+	if err != nil {
+		m.st.CheckError = err.Error()
+	} else {
+		m.st.CheckError = ""
+		m.st.Latest = normalizeDebVersion(pkg.Version)
+		m.st.LatestFilename = pkg.Filename
+		m.st.LatestSHA256 = pkg.SHA256
+	}
+	m.stateMu.Unlock()
+	m.persistState()
+}
+
 // download 拉 deb 并校验摘要，返回字节。
-func (m *Manager) download(ctx context.Context) ([]byte, error) {
+func (m *Manager) download(ctx context.Context, src, wantSHA string) ([]byte, error) {
 	client := &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: netproxy.Func(currentProxy())}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, debURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
 	if err != nil {
 		return nil, fmt.Errorf("officefonts: %w", err)
 	}
@@ -349,7 +532,10 @@ func (m *Manager) download(ctx context.Context) ([]byte, error) {
 	if n > maxDebBytes {
 		return nil, fmt.Errorf("officefonts: 软件包超过 %d MB，已中止", maxDebBytes>>20)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != debSHA256 {
+	if wantSHA == "" {
+		return nil, errors.New("officefonts: 缺少软件包摘要，拒绝安装")
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA {
 		return nil, fmt.Errorf("officefonts: 软件包校验失败（%s），镜像可能已被替换", got[:16])
 	}
 	return buf.Bytes(), nil

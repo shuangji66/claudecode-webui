@@ -10,14 +10,14 @@ import (
 	"ccweb/backend/internal/sandboxbin"
 )
 
-// 命令沙箱依赖（bubblewrap）的三条路由：探测 / 安装 / 删除托管那份。
+// 命令沙箱依赖（bubblewrap）的路由：探测 / 安装 / 删除托管那份 / 检查更新 / 更新。
 //
 // 开关本身是设置项（PUT /api/settings 的 sandbox_enabled），这里只回答
 // 「这台机器上装没装、能不能跑」「帮我装一个」「删掉托管那份」。分开的理由是：
 // 装了没装属于环境事实，与用户的选择是两码事——界面上「开关」与「依赖」必须能
 // 各说各话，否则「沙箱开着但起不来」这种状态在界面上无处可表达。
 //
-// 三条都挂 s.authed：它们会 spawn 系统命令、往数据目录写/删可执行文件。
+// 全部挂 s.authed：它们会 spawn 系统命令、往数据目录写/删可执行文件。
 
 // handleSandboxStatus 返回 bwrap 的探测结果。
 func (s *Server) handleSandboxStatus(w http.ResponseWriter, r *http.Request) {
@@ -80,4 +80,39 @@ func (s *Server) handleSandboxRemove(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	writeJSON(w, s.d.Sandbox.Probe(ctx))
+}
+
+// handleSandboxCheck 查 Debian 索引里 bubblewrap 的最新版本。
+func (s *Server) handleSandboxCheck(w http.ResponseWriter, r *http.Request) {
+	if s.d.Sandbox == nil {
+		writeErr(w, "命令沙箱未启用", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	s.d.Sandbox.CheckUpdate(ctx)
+	writeJSON(w, s.d.Sandbox.Probe(ctx))
+}
+
+// handleSandboxUpdate 把托管的 bubblewrap 更新到最近一次检查到的版本。
+func (s *Server) handleSandboxUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.d.Sandbox == nil {
+		writeErr(w, "命令沙箱未启用", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	st, err := s.d.Sandbox.Update(ctx)
+	if err != nil {
+		switch {
+		case errors.Is(err, sandboxbin.ErrBusy):
+			writeErr(w, "已有安装任务在进行，请等它结束", http.StatusConflict)
+		case errors.Is(err, sandboxbin.ErrNoUpdate):
+			writeErr(w, "没有可更新的版本：请先检查更新，或已经是最新版本", http.StatusConflict)
+		default:
+			writeErr(w, err.Error(), http.StatusBadGateway)
+		}
+		return
+	}
+	writeJSON(w, st)
 }

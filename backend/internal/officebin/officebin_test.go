@@ -288,6 +288,9 @@ func (f fakeFonts) Remove() error {
 func (f fakeFonts) FontsStatus() (string, bool, bool, string, int64) {
 	return "test", len(f.dirs) > 0, false, "", 0
 }
+func (f fakeFonts) UpdateInfo() (string, bool, string)  { return "", false, "" }
+func (f fakeFonts) CheckUpdate(context.Context)         {}
+func (f fakeFonts) InstallLatest(context.Context) error { return nil }
 
 // 只装字体是独立的后台任务：POST 返回的那份快照里 running 必须已经是 true，
 // 否则前端不会开始轮询（一直停在「未安装」直到刷新）。

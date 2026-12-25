@@ -306,6 +306,9 @@ func main() {
 		os.Exit(1)
 	}
 	officeMgr.SetFonts(fontsMgr)
+	// 自检必须在 runtimebin（以及字体）都接上之后再做：Open 里提前探测会走 PATH
+	// 找不到托管 node，把引擎缓存成 unavailable（运行时页会一直挂着「引擎起不来」）。
+	officeMgr.Warmup()
 
 	// 右侧栏的 Office 预览：把 Word / 演示文档用同一个引擎转成 PDF。
 	// 缓存目录与运行时目录分开（见 config.OfficePreviewDir）：那边是「装什么引擎」，
