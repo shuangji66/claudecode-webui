@@ -54,6 +54,7 @@ import { LocalScopePanel } from "./LocalScopePanel";
 interface Props {
   cwd: string;
   active: boolean;
+  sessionId?: string | null;
 }
 
 type Mode = "changes" | "history" | "worktrees" | "prs";
@@ -100,10 +101,11 @@ function LineCounts({ counts }: { counts: GitLineCounts | undefined }) {
 interface PropsWithWorktree {
   cwd: string;
   active: boolean;
+  sessionId?: string | null;
 }
 
 /** Git 面板外壳：负责「当前查看的工作树目录」覆盖；切到别的对话/cwd 时自动复位主目录。 */
-export function GitPanel({ cwd, active }: Props) {
+export function GitPanel({ cwd, active, sessionId }: Props) {
   const [worktreeView, setWorktreeView] = useState<string | null>(null);
   useEffect(() => {
     setWorktreeView(null);
@@ -112,13 +114,14 @@ export function GitPanel({ cwd, active }: Props) {
     <GitPanelBody
       cwd={cwd}
       active={active}
+      sessionId={sessionId}
       viewWorktree={worktreeView}
       onViewWorktree={setWorktreeView}
     />
   );
 }
 
-function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWorktree & {
+function GitPanelBody({ cwd, active, sessionId, viewWorktree, onViewWorktree }: PropsWithWorktree & {
   viewWorktree: string | null;
   onViewWorktree: (path: string | null) => void;
 }) {
@@ -741,7 +744,7 @@ function GitPanelBody({ cwd, active, viewWorktree, onViewWorktree }: PropsWithWo
           />
         </div>
       ) : mode === "prs" && forgeEnabled ? (
-        <PullRequestsPanel cwd={repoRoot || cwd} active={active} />
+        <PullRequestsPanel cwd={repoRoot || cwd} active={active} sessionId={sessionId} />
       ) : diff || diffLoading || diffError ? (
         <div className="flex min-h-0 flex-1 flex-col">
           {diffLoading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取差异…", "Loading diff…")}</p>}

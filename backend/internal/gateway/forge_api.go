@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -215,8 +214,9 @@ func (s *Server) handleForgeWebTerminal(w http.ResponseWriter, r *http.Request) 
 /* ---------------------------------------------------------------- PR 查询与操作 */
 
 type forgeTrackReq struct {
-	URL string `json:"url"`
-	Cwd string `json:"cwd"`
+	URL       string `json:"url"`
+	Cwd       string `json:"cwd"`
+	SessionID string `json:"session_id"`
 }
 
 // handleForgePulls 返回某个工作目录下「已绑定的变更请求」快照列表 + 登录提示状态。
@@ -236,17 +236,22 @@ func (s *Server) handleForgePulls(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	forcePulls := q.Get("refresh") == "1"
-	manualURLs := append(parseCSVURLs(q.Get("urls")), s.loadForgeBindings(cwd)...)
-	sort.Strings(manualURLs)
-	refs := make([]forge.PRRef, 0)
-	seen := map[string]bool{}
-	for _, u := range manualURLs {
-		ref, perr := forge.ParsePRURL(u)
-		if perr != nil || seen[ref.Key()] {
-			continue
+	sid := strings.TrimSpace(q.Get("session_id"))
+	if len(sid) > 64 {
+		sid = ""
+	}
+	f := s.readForgeBindingsFile()
+	manualURLs := parseCSVURLs(q.Get("urls"))
+	// 历史对话首次打开且还没有会话绑定记录时，后台从转录尾部补一次（不阻塞本次响应）。
+	if sid != "" {
+		if _, exists := f.Sessions[sid]; !exists {
+			s.scheduleBackfillSessionForgeBindings(sid)
 		}
+	}
+	refs := s.collectForgePullRefs(f, sid, cwd, manualURLs)
+	seen := map[string]bool{}
+	for _, ref := range refs {
 		seen[ref.Key()] = true
-		refs = append(refs, ref)
 	}
 
 	// 自动发现当前分支对应的 PR（启用状态与 CLI 安装都满足时才查）
@@ -264,13 +269,8 @@ func (s *Server) handleForgePulls(w http.ResponseWriter, r *http.Request) {
 			if derr != nil {
 				discoveryErr = derr.Error()
 			} else {
-				_, dismissedKeys := s.readForgeBindings()
-				dismissSet := map[string]bool{}
-				for _, dk := range dismissedKeys {
-					dismissSet[dk] = true
-				}
 				for _, ref := range found {
-					if dismissSet[cwd+"|"+ref.URL] {
+					if isForgeDismissed(f, sid, cwd, ref.URL) {
 						continue
 					}
 					if !seen[ref.Key()] {
@@ -374,9 +374,27 @@ func (s *Server) handleForgeTrack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	sid := strings.TrimSpace(req.SessionID)
+	if len(sid) > 64 {
+		sid = ""
+	}
 	tracked, dismissed := s.readForgeBindings()
 	key := cwd + "|" + ref.URL
-	// 幂等写入：dismissed 里去掉、tracked 里加入
+	if sid != "" {
+		// 会话维度操作：同时清掉旧版全局 dismissed 中该 cwd 的这条记录（手动添加优先），
+		// 但不往全局 tracked 里写，避免同仓库其它对话被强加这条 PR。
+		nd := []string{}
+		for _, k := range dismissed {
+			if k != key {
+				nd = append(nd, k)
+			}
+		}
+		_ = s.saveForgeBindings(tracked, nd)
+		_, _ = s.mergeSessionBindings(sid, []forge.Binding{{URL: ref.URL, Origin: forge.OriginTracked}}, "", true)
+		s.broadcastForgeBindingsChanged(sid)
+		writeJSON(w, map[string]any{"ok": true, "ref": ref})
+		return
+	}
 	nd := []string{}
 	for _, k := range dismissed {
 		if k != key {
@@ -411,6 +429,17 @@ func (s *Server) handleForgeDismiss(w http.ResponseWriter, r *http.Request) {
 	ref, err := forge.ParsePRURL(req.URL)
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	if len(sid) > 64 {
+		sid = ""
+	}
+	if sid != "" {
+		// 只隐藏当前对话里的这条绑定，不影响同一目录下其他对话
+		_, _ = s.mergeSessionBindings(sid, nil, ref.URL, false)
+		s.broadcastForgeBindingsChanged(sid)
+		writeJSON(w, map[string]any{"ok": true})
 		return
 	}
 	tracked, dismissed := s.readForgeBindings()
@@ -650,48 +679,3 @@ func parseCSVURLs(raw string) []string {
 	return out
 }
 
-// forge-bindings.json 落盘格式：键是 "<cwd>|<canonicalURL>"，这样同一 URL 在不同工作区各自隐藏。
-var forgeBindMu sync.Mutex
-
-func (s *Server) forgeBindPath() string {
-	return filepath.Join(s.d.Cfg.DataDir, "forge-bindings.json")
-}
-
-func (s *Server) readForgeBindings() (tracked, dismissed []string) {
-	forgeBindMu.Lock()
-	defer forgeBindMu.Unlock()
-	b, err := os.ReadFile(s.forgeBindPath())
-	if err != nil {
-		return nil, nil
-	}
-	var v struct {
-		Tracked   []string `json:"tracked"`
-		Dismissed []string `json:"dismissed"`
-	}
-	if json.Unmarshal(b, &v) != nil {
-		return nil, nil
-	}
-	return v.Tracked, v.Dismissed
-}
-
-func (s *Server) saveForgeBindings(tracked, dismissed []string) error {
-	forgeBindMu.Lock()
-	defer forgeBindMu.Unlock()
-	b, err := json.MarshalIndent(map[string]any{"tracked": tracked, "dismissed": dismissed}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(s.forgeBindPath(), b, 0o600)
-}
-
-func (s *Server) loadForgeBindings(cwd string) []string {
-	tracked, _ := s.readForgeBindings()
-	prefix := cwd + "|"
-	var out []string
-	for _, k := range tracked {
-		if strings.HasPrefix(k, prefix) {
-			out = append(out, strings.TrimPrefix(k, prefix))
-		}
-	}
-	return out
-}

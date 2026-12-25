@@ -2274,7 +2274,13 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                             onQuoted={closeOnJump}
                           />
                         )}
-                        {tab.kind === "git" && <GitPanel cwd={surface.cwd} active={on} />}
+                        {tab.kind === "git" && (
+                          <GitPanel
+                            cwd={surface.cwd}
+                            active={on}
+                            sessionId={key.startsWith("s:") ? key.slice(2) : activeSession}
+                          />
+                        )}
                         {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}
                         {tab.kind === "browser" && (
                           // 地址由这一层持有（标签上那份），面板自己管前进后退与 iframe。

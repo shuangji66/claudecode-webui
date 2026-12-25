@@ -279,6 +279,7 @@ func (s *Server) captureTurnContent(id, path string, budget *turnBudget) turnCon
 // ObserveTurnFrame 观察一条 CLI 原始帧：assistant 消息里的文件工具调用在真正
 // 执行之前先把目标文件复制下来（见本文件头的说明）。
 func (s *Server) ObserveTurnFrame(sid, cliType string, raw json.RawMessage) {
+	s.ObserveForgeFrame(sid, cliType, raw)
 	if sid == "" || len(raw) == 0 {
 		return
 	}

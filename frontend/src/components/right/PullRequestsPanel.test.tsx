@@ -97,3 +97,34 @@ describe("PullRequestsPanel 缓存", () => {
     second.unmount();
   });
 });
+
+describe("PullRequestsPanel 正文与会话绑定", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearForgePullsCacheForTest();
+    useAppStore.setState({
+      settings: { ...(useAppStore.getState().settings as object), github_enabled: true, gitlab_enabled: false } as never,
+    });
+    vi.mocked(forge.fetchForgePulls).mockResolvedValue({ repo: null, pulls: [snap], discovery_error: "" });
+  });
+
+  it("概览渲染 PR Markdown 正文，diff 页按文件分组显示", async () => {
+    vi.mocked(forge.fetchForgePulls).mockResolvedValue({
+      repo: null,
+      pulls: [{ ...snap, body: "修复 **重试逻辑** 的边界条件" }],
+      discovery_error: "",
+    });
+    vi.mocked(forge.fetchPRDiff).mockResolvedValue({
+      diff: "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n",
+    });
+    render(<PullRequestsPanel cwd="/repo" sessionId="sess-1" active />);
+    await screen.findByText("修复登录重试");
+    expect(forge.fetchForgePulls).toHaveBeenCalledWith("/repo", false, "sess-1");
+    fireEvent.click(screen.getByText("修复登录重试"));
+    // Markdown 加粗渲染成 <strong>
+    await screen.findByText("重试逻辑");
+    fireEvent.click(screen.getByRole("button", { name: "代码差异" }));
+    await screen.findByText("src/a.ts");
+    expect(screen.getByText("new")).toBeTruthy();
+  });
+});

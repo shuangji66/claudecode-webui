@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
 import { errText } from "../../lib/errors";
-import { parseUnifiedDiff } from "../../lib/workspace";
+import { PRDiffView } from "./PRDiffView";
+import { Markdown } from "../common/Markdown";
 import {
   dismissForgePR,
   forgePRMerge,
@@ -22,6 +23,7 @@ import {
   openPRDetail,
   refreshPRDetail,
   setPRDetailTab,
+  pullsScopeKey,
   setPullsListLocal,
   usePullsBucket,
 } from "../../lib/forgePulls";
@@ -30,17 +32,19 @@ import {
 interface Props {
   cwd: string;
   active: boolean;
+  sessionId?: string | null;
   onQuoted?: () => void;
 }
 
-export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
+export function PullRequestsPanel({ cwd, active, sessionId = "", onQuoted }: Props) {
   const t = useT();
   const settings = useAppStore((s) => s.settings);
   const requestQuote = useAppStore((s) => s.requestQuote);
+  const scope = pullsScopeKey(cwd, sessionId);
 
-  // 数据来自模块级缓存（按 cwd 分桶）：切到「变更 / 历史 / 工作树」再切回 PR/MR 时立即渲染上次的
+  // 数据来自模块级缓存（按 cwd + sessionId 分桶）：切到「变更 / 历史 / 工作树」再切回 PR/MR 时立即渲染上次的
   // 列表、详情、diff 与评论，不再白等一轮 gh pr view。
-  const bucket = usePullsBucket(cwd);
+  const bucket = usePullsBucket(scope);
   const { pulls, discoveryError, loading, detail, detailTab, diffText, diffLoading, comments, commentsLoading } = bucket;
   const [error, setError] = useState("");
   const [trackInput, setTrackInput] = useState("");
@@ -56,13 +60,13 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
     async (force = false) => {
       if (!settings?.github_enabled && !settings?.gitlab_enabled) return;
       try {
-        await loadPullsList(cwd, { force, quiet: true });
+        await loadPullsList(scope, { force, quiet: true });
         setError("");
       } catch (e) {
         setError(errText(e));
       }
     },
-    [cwd, settings?.github_enabled, settings?.gitlab_enabled],
+    [scope, settings?.github_enabled, settings?.gitlab_enabled],
   );
 
   useEffect(() => {
@@ -73,20 +77,20 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
   useEffect(() => {
     if (!active) return;
     // 首次无任何缓存数据时显示 loading；有缓存时直接展示缓存，后台静默补新。
-    void loadPullsList(cwd, { force: false, quiet: false }).catch((e) => setError(errText(e)));
+    void loadPullsList(scope, { force: false, quiet: false }).catch((e) => setError(errText(e)));
     // 只在面板可见时按 45s 慢速刷新远端状态（严格不做 fetch、不后台空跑）。
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       void refresh(true);
     }, 45000);
     return () => window.clearInterval(timer);
-  }, [active, cwd, refresh]);
+  }, [active, scope, refresh]);
 
   const openDetail = async (snap: PRSnapshot, tab: "overview" | "diff" | "comments" = "overview") => {
     setError("");
     setMergeMethod(snap.merge_methods?.[0] || "squash");
     try {
-      await openPRDetail(cwd, snap, tab);
+      await openPRDetail(scope, snap, tab);
     } catch (e) {
       setError(errText(e));
     }
@@ -95,7 +99,7 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
   const reloadDetailFromServer = async () => {
     setError("");
     try {
-      await refreshPRDetail(cwd);
+      await refreshPRDetail(scope);
     } catch (e) {
       setError(errText(e));
     }
@@ -106,7 +110,7 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
     if (!url) return;
     setError("");
     try {
-      await trackForgePR(cwd, url);
+      await trackForgePR(cwd, url, sessionId || "");
       setTrackInput("");
       setTrackOpen(false);
       await refresh(true);
@@ -118,9 +122,9 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
 
   const removeTrack = async (snap: PRSnapshot) => {
     try {
-      await dismissForgePR(cwd, snap.ref.url);
-      setPullsListLocal(cwd, pulls.filter((p) => p.ref.url !== snap.ref.url));
-      if (detail?.ref.url === snap.ref.url) closePRDetail(cwd);
+      await dismissForgePR(cwd, snap.ref.url, sessionId || "");
+      setPullsListLocal(scope, pulls.filter((p) => p.ref.url !== snap.ref.url));
+      if (detail?.ref.url === snap.ref.url) closePRDetail(scope);
     } catch (e) {
       setError(errText(e));
     }
@@ -250,7 +254,7 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
               key={id}
               type="button"
               onClick={() => {
-                setPRDetailTab(cwd, id);
+                setPRDetailTab(scope, id);
               }}
               className={`rounded-md px-2 py-1 text-[11px] ${detailTab === id ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"}`}
             >
@@ -273,7 +277,22 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
               <p className="mt-1 font-mono text-[10.5px] text-muted">
                 {detail.head_branch} → {detail.base_branch} · {detail.author || ""}
               </p>
+              {(detail.labels?.length ?? 0) > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {detail.labels!.map((label) => (
+                    <span key={label} className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
+
+            {detail.body && detail.body.trim() !== "" && (
+              <div className="rounded-lg border border-line bg-canvas p-2.5 text-[12px] leading-relaxed text-ink-2">
+                <Markdown text={detail.body} />
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-2 text-[11px]">
               <span className="rounded-md bg-panel-strong px-2 py-0.5">
@@ -389,26 +408,14 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
 
         {detailTab === "diff" && (
           <div className="dsh-scroll min-h-0 flex-1 overflow-auto">
-            {diffLoading && <p className="p-4 text-[11.5px] text-faint">{t("读取代码差异…", "Loading diff…")}</p>}
+            {diffLoading && !diffText && <p className="p-4 text-[11.5px] text-faint">{t("读取代码差异…", "Loading diff…")}</p>}
             {!diffLoading && !diffText && <p className="p-4 text-center text-[12px] text-muted">{t("没有差异", "No diff")}</p>}
-            {!diffLoading &&
-              parseUnifiedDiff(diffText)
-                .filter((l) => l.kind !== "meta")
-                .map((l, i) => (
-                  <div
-                    key={i}
-                    className={`flex px-2 font-mono text-[11px] leading-[1.6] ${
-                      l.kind === "add"
-                        ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300"
-                        : l.kind === "del"
-                          ? "bg-rose-50 text-rose-800 dark:bg-rose-950/30 dark:text-rose-300"
-                          : "text-ink-2"
-                    }`}
-                  >
-                    <span className="mr-2 w-8 shrink-0 select-none text-right opacity-50">{l.newNo ?? l.oldNo ?? ""}</span>
-                    <span className={`pr-2 ${wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre"}`}>{l.text || " "}</span>
-                  </div>
-                ))}
+            {diffText && (
+              <>
+                {diffLoading && <p className="px-3 py-1 text-[10.5px] text-faint">{t("正在更新差异…", "Refreshing diff…")}</p>}
+                <PRDiffView diff={diffText} wrap={wrap} />
+              </>
+            )}
           </div>
         )}
 
@@ -489,9 +496,11 @@ export function PullRequestsPanel({ cwd, active, onQuoted }: Props) {
         )}
         {!loading && pulls.length === 0 && !error && (
           <div className="px-3 py-8 text-center text-[12px] text-muted">
-            <p>{t("当前分支没有已关联的变更请求", "No change requests linked to this branch yet")}</p>
+            <p>{t("还没有关联的变更请求", "No change requests linked yet")}</p>
             <p className="mt-1.5 text-[11px] leading-relaxed text-faint">
-              {t("当模型执行 gh pr create / git push 或有同分支 PR 时会自动出现，也可点右上角 + 粘贴链接。", "Appears automatically once a PR/MR exists for the current branch, or add one manually with +.")}
+              {sessionId
+                ? t("当模型在本对话执行 gh pr create / gh pr view / git push 时会自动绑定，也可点右上角 + 粘贴链接。", "Appears automatically when the model runs gh pr create / gh pr view / git push in this conversation, or add a URL with +.")
+                : t("当模型执行 gh pr create / git push 或有同分支 PR 时会自动出现，也可点右上角 + 粘贴链接。", "Appears automatically once a PR/MR exists for the current branch, or add one manually with +.")}
             </p>
           </div>
         )}

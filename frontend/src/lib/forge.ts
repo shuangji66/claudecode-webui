@@ -264,25 +264,29 @@ export function forgeOpenWebLoginTerminal(
 export function fetchForgePulls(
   cwd: string,
   refresh = false,
+  sessionId = "",
 ): Promise<{
   repo: { forge: string; host: string; owner: string; name: string } | null;
   pulls: PRSnapshot[];
   discovery_error: string;
 }> {
-  return apiFetch(`/api/forge/pulls?cwd=${encodeURIComponent(cwd)}${refresh ? "&refresh=1" : ""}`);
+  const q = new URLSearchParams({ cwd });
+  if (refresh) q.set("refresh", "1");
+  if (sessionId) q.set("session_id", sessionId);
+  return apiFetch(`/api/forge/pulls?${q.toString()}`);
 }
 
-export function trackForgePR(cwd: string, url: string): Promise<{ ok: boolean; ref: PRRef }> {
+export function trackForgePR(cwd: string, url: string, sessionId = ""): Promise<{ ok: boolean; ref: PRRef }> {
   return apiFetch("/api/forge/pulls/track", {
     method: "POST",
-    body: JSON.stringify({ cwd, url }),
+    body: JSON.stringify({ cwd, url, session_id: sessionId }),
   });
 }
 
-export function dismissForgePR(cwd: string, url: string): Promise<{ ok: boolean }> {
+export function dismissForgePR(cwd: string, url: string, sessionId = ""): Promise<{ ok: boolean }> {
   return apiFetch("/api/forge/pulls/dismiss", {
     method: "POST",
-    body: JSON.stringify({ cwd, url }),
+    body: JSON.stringify({ cwd, url, session_id: sessionId }),
   });
 }
 

@@ -118,6 +118,7 @@ import { normalizeSessionMode, sessionModePref, type SessionMode } from "../lib/
 import { dropKey, moveKey, purgeSessionBuckets, type SessionBuckets } from "../lib/sessionBuckets";
 import { adoptDraftRightTabsScope, dropRightTabsScope, rekeyRightTabsScope } from "../lib/rightTabs";
 import { dropTimelineEntry, rekeyTimelineEntry, useTimelineStore } from "./useTimelineStore";
+import { invalidatePullsListForSession } from "../lib/forgePulls";
 import {
   __resetLiveState,
   forgetLocalWork,
@@ -5673,6 +5674,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
       case "timeline.changed": {
         if (sid) void useTimelineStore.getState().load(sid);
+        return;
+      }
+      case "forge.bindings.changed": {
+        const conv = sid || ev.sid || "";
+        if (conv) invalidatePullsListForSession(conv);
         return;
       }
       case "terminal.open": {
