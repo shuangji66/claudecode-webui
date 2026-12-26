@@ -7,7 +7,7 @@
 //
 // 状态不复用「完成」：它没有「运行」这回事（只是登记一次声明），文案用「已声明」。
 import type { ToolItem } from "../../lib/model";
-import { presentedFilesOf } from "../../lib/deliveries";
+import { presentedFilesOf, resolvedPresentedFilesOf } from "../../lib/deliveries";
 import { baseName } from "../../lib/filePath";
 import { useT } from "../../lib/i18n";
 import { FileIcon } from "../common/FileIcon";
@@ -36,7 +36,7 @@ export function presentTitle(item: ToolItem, t: (zh: string, en?: string) => str
 /** 正文：逐文件一行（路径可点、说明跟在后面）。 */
 export function PresentFilesBody({ item }: { item: ToolItem }) {
   const t = useT();
-  const files = presentedFilesOf(item);
+  const files = resolvedPresentedFilesOf(item);
 
   if (files.length === 0) {
     return (

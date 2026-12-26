@@ -29,7 +29,7 @@ export const PRESENT_FILES_TOOL = "mcp__ccweb__present_files";
 
 /** 本轮交付的一个文件。 */
 export interface DeliveredFile {
-  /** 工具入参给的原始路径（可能是相对路径）。 */
+  /** 归一后的绝对路径（优先取回执里的后端绝对路径）：供打开 / 下载 / 行内引用按 cwd 折算。 */
   path: string;
   /** 卡片上显示的写法：工作区内折成相对路径，工作区外保持绝对路径。 */
   display: string;
@@ -63,6 +63,57 @@ export function presentedFilesOf(item: ToolItem): Array<{ path: string; descript
   return out;
 }
 
+/**
+ * 从工具回执里读出后端实际落定的绝对路径。
+ *
+ * 为什么不能只拿「入参相对路径 + 会话 cwd」拼：MCP 子进程的 cwd 才是后端校验时用的基准
+ * （`mcpccweb.go` 的 `os.Getwd()`），它会随会话里 `cd` / 子目录操作偏离 `conversations.json`
+ * 记的启动目录；也有「Bash 子 shell 里 cd、MCP 进程 cwd 不变」的情况。这两种情况下按会话
+ * cwd 拼出来的路径会少一层或多一层项目目录，点开 400、下载 404。
+ * 回执（`presentFiles` 输出的逐行 `绝对路径 — 说明`）是后端 `Stat` 成功后的真实路径。
+ */
+function resolvedPathsFromResult(result: string | undefined): Array<{ path: string; description: string }> {
+  if (!result) return [];
+  const lines = result.split("\n");
+  const head = lines.findIndex((line) => line.startsWith("已声明以下文件为本轮交付"));
+  if (head < 0) return [];
+  const out: Array<{ path: string; description: string }> = [];
+  for (let i = head + 1; i < lines.length; i += 1) {
+    const line = (lines[i] ?? "").trim();
+    if (!line) continue;
+    const sep = line.indexOf(" — ");
+    if (sep < 0) out.push({ path: line, description: "" });
+    else out.push({ path: line.slice(0, sep).trim(), description: line.slice(sep + 3).trim() });
+  }
+  return out;
+}
+
+/**
+ * 本次声明的文件清单，路径尽量解析成后端确认过的绝对路径。
+ * 入参是相对路径时按回执配对（后缀 + 说明匹配，每条回执只消费一次）；
+ * 老回执或测试夹具没有逐行路径时退回入参原值。
+ */
+export function resolvedPresentedFilesOf(item: ToolItem): Array<{ path: string; description: string }> {
+  const files = presentedFilesOf(item);
+  const resolved = resolvedPathsFromResult(item.result);
+  if (resolved.length === 0 || files.length === 0) return files;
+  const used = new Set<number>();
+  return files.map((file) => {
+    for (let i = 0; i < resolved.length; i += 1) {
+      if (used.has(i)) continue;
+      const r = resolved[i]!;
+      const matched = file.path.startsWith("/")
+        ? r.path === file.path
+        : r.path.endsWith(`/${file.path}`);
+      if (matched) {
+        used.add(i);
+        return { path: r.path, description: file.description };
+      }
+    }
+    return file;
+  });
+}
+
 /** 这条条目是不是一次交付声明（按工具名判——入参形状由那条工具独占）。 */
 export function isPresentFilesTool(item: Item): item is ToolItem {
   return item.kind === "tool" && item.name === PRESENT_FILES_TOOL;
@@ -81,18 +132,19 @@ export function turnDeliveries(items: Item[], cwd: string): TurnDeliveries | nul
     if (!isPresentFilesTool(item)) continue;
     // 还没返回或失败：这次声明没落地（后端会拒掉不存在的路径），不算交付。
     if (item.result === undefined || item.isError === true) continue;
-    for (const file of presentedFilesOf(item)) {
+    for (const file of resolvedPresentedFilesOf(item)) {
+      const abs = absolutePath(file.path, cwd) || file.path;
       // 归并键用绝对路径：同一轮里声明两次同一份文件（或一次绝对、一次相对）只留一行。
-      const key = absolutePath(file.path, cwd) || file.path;
-      const prev = byPath.get(key);
+      const prev = byPath.get(abs);
       if (prev) {
         // 说明取最后一条非空的：模型后来补的描述更完整。
         if (file.description !== "") prev.description = file.description;
         continue;
       }
-      byPath.set(key, {
-        path: file.path,
-        display: relativeToWorkspace(file.path, cwd),
+      byPath.set(abs, {
+        // path 存解析后的写法（优先回执绝对路径）：下游打开 / 下载 / 行内引用都拿它按 cwd 折算。
+        path: abs,
+        display: relativeToWorkspace(abs, cwd),
         description: file.description,
       });
     }

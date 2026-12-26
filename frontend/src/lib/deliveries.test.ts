@@ -91,4 +91,31 @@ describe("turnDeliveries", () => {
       { path: "ok.png", description: "" },
     ]);
   });
+
+  it("相对入参按回执里的后端绝对路径落定（MCP 子进程 cwd 不是会话 cwd 时不丢目录层）", () => {
+    // 会话启动在 /w，但模型 cd 进 /w/pet3 后 MCP 实际 cwd 是 /w/pet3，
+    // 模型给的相对路径 docs/README.md 落在 /w/pet3/docs/README.md，不在 /w/docs/README.md。
+    const files = turnDeliveries(
+      [
+        present(
+          [{ path: "docs/README.md", description: "说明 — 含破折号" }],
+          {
+            input: { files: [{ path: "docs/README.md", description: "说明 — 含破折号" }] },
+            result:
+              "已声明以下文件为本轮交付（界面在轮末的「交付」卡里列出）：\n/w/pet3/docs/README.md — 说明 — 含破折号",
+          },
+        ),
+        assistant(),
+      ],
+      "/w",
+    )!;
+    expect(files.files).toEqual([
+      { path: "/w/pet3/docs/README.md", display: "pet3/docs/README.md", description: "说明 — 含破折号" },
+    ]);
+  });
+
+  it("回执没有逐行路径时退回入参 + cwd（兼容旧夹具）", () => {
+    const files = turnDeliveries([present([{ path: "out/a.pdf" }], { result: "已声明以下文件为本轮交付" })], CWD)!;
+    expect(files.files[0]).toMatchObject({ path: `${CWD}/out/a.pdf`, display: "out/a.pdf" });
+  });
 });

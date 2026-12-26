@@ -890,6 +890,11 @@
     - 服务名是 `ccweb`（原来叫 `ccweb-schedule`，启动时 `EnsureCcwebMCP` 把旧名
       `Delete` 掉）。**改名时前后端要一起动**：`lib/deliveries.PRESENT_FILES_TOOL`
       与 `ToolCardHost` 的注册表键都写死了 `mcp__ccweb__present_files`。
+    - **相对入参优先按回执里的绝对路径落定**（`lib/deliveries.resolvedPresentedFilesOf`）：
+      后端 `presentFiles` 按 MCP 子进程自己的 cwd 校验，它可能与 `conversations.json` 里的
+      会话 cwd 不同（模型在项目子目录里工作时）。只拿「入参相对路径 + 会话 cwd」拼会少一层
+      项目目录，导致右侧栏预览 400、下载 404；`turnDeliveries` 与 `PresentFilesBody`
+      统一从回执逐行路径解析，解析不到再退回入参 + cwd。
 
 43. **Bash 卡「有没有输出」按四条判据走，顺序不能换**（`lib/bashOutput`，唯一入口）。
     `tool_use_result` 的 `stdout` / `stderr` 是机读事实；`result` 那串文本是**界面

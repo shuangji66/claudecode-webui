@@ -144,6 +144,34 @@ describe("DeliveredFilesCard", () => {
     await waitFor(() => expect(showToast).toHaveBeenCalledWith("下载失败：HTTP 403"));
   });
 
+  it("模型给相对路径但回执落在外层子目录时，预览与下载都走回执解析出的完整路径", async () => {
+    const open = vi.fn();
+    const resolved: TurnDeliveries = {
+      files: [
+        {
+          path: "/vol1/root/proj/README.md",
+          display: "proj/README.md",
+          description: "项目文档",
+        },
+      ],
+      total: 1,
+      cwd: "/vol1/root",
+    };
+    render(
+      <ToolOpenFileContext.Provider value={open}>
+        <DeliveredFilesCard deliveries={resolved} />
+      </ToolOpenFileContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "在右侧栏预览 proj/README.md" }));
+    expect(open).toHaveBeenCalledWith("proj/README.md");
+
+    fireEvent.click(screen.getByRole("button", { name: "下载 proj/README.md" }));
+    await waitFor(() => expect(downloadFromUrl).toHaveBeenCalledTimes(1));
+    const [url] = downloadFromUrl.mock.calls[0] as unknown as [string, string];
+    expect(url).toContain(`cwd=${encodeURIComponent("/vol1/root")}`);
+    expect(url).toContain(`path=${encodeURIComponent("proj/README.md")}`);
+  });
+
   // 布局：宽容器两列并排；**移动端（窄容器）一行一个卡片**（容器查询，跟着卡片
   // 实际宽度走，不是视口断点）。两颗图标按钮**始终在卡片右侧**、与文件名同一行，
   // 不折到下一行——一行一个卡片之后整行都是这一份文件，横向放得下。
