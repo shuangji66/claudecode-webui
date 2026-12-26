@@ -444,7 +444,15 @@ func (m *Manager) ForkWithModel(oldID, cwd string, ref ModelRef, permissionMode,
 		}
 		// resumeID 填新 id：分叉出来的对话就是「这份已复制好的转录」的恢复，
 		// 走与打开旧对话完全相同的路径（不让 CLI 再做一次 fork）。
-		return m.createWith(abs, id, id, ref, permissionMode, mode, false)
+		info, err := m.createWith(abs, id, id, ref, permissionMode, mode, false)
+		if err != nil {
+			// 会话池满 / 握手失败时进程没起来，刚克隆出来的 <newID>.jsonl 若不清理，
+			// 会被 history.List 当成一条正常历史对话列进侧栏（幽灵分叉）。
+			// 这里的文件是本次 cloneLines 用 O_EXCL 新建的，删掉它安全。
+			m.cleanupForkTranscript(id)
+			return Info{}, err
+		}
+		return info, nil
 	})
 }
 
@@ -457,6 +465,17 @@ func (m *Manager) cloneForFork(oldID, newID string, atSeq int) error {
 		return fmt.Errorf("manager: 复制转录: %w", err)
 	}
 	return nil
+}
+
+// cleanupForkTranscript 清理分叉失败时刚克隆出来但没能起进程的新会话转录。
+func (m *Manager) cleanupForkTranscript(newID string) {
+	if m.cfg.HistoryDir == "" || newID == "" {
+		return
+	}
+	if err := history.DeleteTranscript(m.cfg.HistoryDir, newID); err != nil && !errors.Is(err, history.ErrTranscriptNotFound) {
+		// 仅清理失败，保留主错误返回给调用方；下次重试新 UUID 不会撞同一份文件。
+		return
+	}
 }
 
 // Info 按 id 返回会话描述。

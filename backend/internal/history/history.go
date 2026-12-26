@@ -49,10 +49,11 @@ type transcriptLine struct {
 // 单行超过 limit 时只丢弃这一行、继续读后面的行。原先用 bufio.Scanner：
 // 一条带 base64 图片的 tool_result 或一次大文件 Read 就能让某行超过 8MB，
 // Scanner 直接返回 ErrTooLong，整次回放变成 500 —— 明明只有一行读不了。
-func scanLines(r io.Reader, limit int, fn func(line []byte) bool) error {
+func scanLines(r io.Reader, limit int, fn func(row int, line []byte) bool) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var buf []byte
 	dropping := false
+	row := 0
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if len(chunk) > 0 {
@@ -69,7 +70,9 @@ func scanLines(r io.Reader, limit int, fn func(line []byte) bool) error {
 		switch {
 		case err == nil:
 			line := bytes.TrimRight(buf, "\r\n")
-			if !dropping && len(line) > 0 && !fn(line) {
+			cur := row
+			row++
+			if !dropping && len(line) > 0 && !fn(cur, line) {
 				return nil
 			}
 			buf = nil
@@ -78,7 +81,7 @@ func scanLines(r io.Reader, limit int, fn func(line []byte) bool) error {
 			// 这一行还没读完，继续。
 		case errors.Is(err, io.EOF):
 			if !dropping && len(buf) > 0 {
-				_ = fn(bytes.TrimRight(buf, "\r\n"))
+				_ = fn(row, bytes.TrimRight(buf, "\r\n"))
 			}
 			return nil
 		default:
@@ -338,12 +341,9 @@ func LocateRows(projectsDir, id string, keys []string) (map[string]int, error) {
 		}
 	}
 	out := make(map[string]int, len(want))
-	physical := 0
 	// 只认 `uuid` 一个字段：这里不需要走 `scanTranscript` 那套过滤（被过滤掉的行
 	// 同样有 uuid，而我们要的正是**所有**行的物理编号）。
-	err = scanLines(f, 8<<20, func(line []byte) bool {
-		row := physical
-		physical++
+	err = scanLines(f, 8<<20, func(row int, line []byte) bool {
 		var meta struct {
 			UUID string `json:"uuid"`
 		}

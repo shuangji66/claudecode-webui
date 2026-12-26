@@ -21,6 +21,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"ccweb/backend/internal/conversation"
@@ -36,6 +37,8 @@ type usageTracker struct {
 	// lastSaved / lastSent 用来去重：状态没变就不写盘、不广播。
 	lastSaved string
 	lastSent  string
+	// publishMu 串行化这一条会话投影的「去重标记更新 + 落盘 + 广播」段（与 usageStateMu 不嵌套）。
+	publishMu sync.Mutex
 }
 
 // usagePending 是当前流式请求合并后的 usage 字段。
@@ -354,25 +357,35 @@ func (s *Server) usageTrackerEnsure(sid string) *usageTracker {
 }
 
 // publishUsageState 把变更后的投影落盘并推给所有设备（单行系统事件）。
+//
+// 必须整段持 `usagePublishMu` 串行执行：调用方是各持 `usageStateMu` 结算后再出来调用的
+// 多个并发 goroutine，若把 `tr.lastSaved`/`tr.lastSent` 放在锁外读写，`go test -race` 会报
+// 数据竞争，且旧状态可能后落盘覆盖新状态。`UpdatedAt` 也取单调递增（至少比上一次大 1ms），
+// 保证同毫秒的两次结算不会让前端 `newerUsage` 把后一次当旧消息丢弃。
 func (s *Server) publishUsageState(sid string, tr *usageTracker, state history.UsageState) {
-	now := time.Now().UnixMilli()
-	state.UpdatedAt = now
-	state.DecodeMs = 0
-	state.DecodeTokens = 0
+	if tr == nil {
+		return
+	}
+	tr.publishMu.Lock()
+	defer tr.publishMu.Unlock()
+
 	s.usageStateMu.Lock()
+	lastAt := state.UpdatedAt
+	if tr != nil && tr.state.UpdatedAt > lastAt {
+		lastAt = tr.state.UpdatedAt
+	}
+	now := time.Now().UnixMilli()
+	if now <= lastAt {
+		now = lastAt + 1
+	}
+	state.UpdatedAt = now
 	if tr != nil {
 		tr.state.UpdatedAt = now
 	}
 	s.usageStateMu.Unlock()
-	raw, err := json.Marshal(state)
-	if err != nil {
-		return
-	}
-	rawStr := string(raw)
-	if rawStr != tr.lastSaved {
-		tr.lastSaved = rawStr
-		s.saveUsageState(sid, raw)
-	}
+
+	state.DecodeMs = 0
+	state.DecodeTokens = 0
 	payload := state
 	if stats := s.sessionStatsOf(sid); stats != nil {
 		payload.DecodeMs = stats.DecodeMs
@@ -382,10 +395,21 @@ func (s *Server) publishUsageState(sid string, tr *usageTracker, state history.U
 	if err != nil {
 		return
 	}
-	if string(payloadJSON) == tr.lastSent {
+	rawStr := string(payloadJSON)
+	if rawStr == tr.lastSent {
 		return
 	}
-	tr.lastSent = string(payloadJSON)
+	tr.lastSent = rawStr
+	// 落盘内容不带 decode 字段（decode 由 session_stats 单独持久化），单独比对 lastSaved。
+	saveState := state
+	saveState.DecodeMs = 0
+	saveState.DecodeTokens = 0
+	if raw, mErr := json.Marshal(saveState); mErr == nil {
+		if sStr := string(raw); sStr != tr.lastSaved {
+			tr.lastSaved = sStr
+			s.saveUsageState(sid, raw)
+		}
+	}
 	s.BroadcastConversationUsage(sid, &payload)
 }
 

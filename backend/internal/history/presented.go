@@ -59,7 +59,7 @@ func LoadPresentedFilesAfter(projectsDir, id string, afterLine int) ([]Presented
 		uses    []presentedUse
 		results = map[string]presentedResult{}
 	)
-	err = scanLines(f, 16<<20, func(row []byte) bool {
+	err = scanLines(f, 16<<20, func(_ int, row []byte) bool {
 		line++
 		if line <= afterLine || len(row) == 0 {
 			return true

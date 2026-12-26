@@ -302,7 +302,7 @@ func summarize(path, project string) Session {
 	var cliCustom, cliAI string
 	// 时间戳与消息数要看整份转录：只读头部 5000 行会让长对话的「最近活跃」
 	// 停在第 5000 行那一刻，侧栏排序都会选错。
-	_ = scanLines(f, 4<<20, func(line []byte) bool {
+	_ = scanLines(f, 4<<20, func(_ int, line []byte) bool {
 		lines++
 		if lines > maxScanLines {
 			return false
@@ -482,7 +482,7 @@ func TitleMessages(projectsDir, id string, budget int) ([]string, string, bool, 
 	total := 0
 	lines := 0
 	truncated := false
-	err = scanLines(f, 4<<20, func(line []byte) bool {
+	err = scanLines(f, 4<<20, func(_ int, line []byte) bool {
 		// 与列表摘要取标题同一个上限：长对话不会因为「正文没到 4KB」而把整份
 		// 转录读一遍。标题只是尽力而为，前缀 + 当前消息已经足够。
 		lines++

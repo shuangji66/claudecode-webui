@@ -81,8 +81,13 @@ func (u *usageFold) observe(line []byte) {
 		return
 	}
 	var rec struct {
-		Type    string `json:"type"`
-		Message struct {
+		Type        string          `json:"type"`
+		IsSidechain bool            `json:"isSidechain"`
+		// 子代理 assistant 行：主转录里 parent_tool_use_id 指向主对话 Agent 工具的 tool_use id。
+		// 不挡掉的话，冷启动 fold 预热会把最后一条子代理的上下文占用当成主会话上下文占用，
+		// 并把子代理消耗重复加进会话累计（与实时流 observeUsageCLI 的过滤口径不一致）。
+		ParentToolUseID json.RawMessage `json:"parent_tool_use_id"`
+		Message     struct {
 			ID    string `json:"id"`
 			Usage *struct {
 				Input       int64 `json:"input_tokens"`
@@ -93,6 +98,9 @@ func (u *usageFold) observe(line []byte) {
 		} `json:"message"`
 	}
 	if json.Unmarshal(line, &rec) != nil || rec.Type != "assistant" || rec.Message.Usage == nil {
+		return
+	}
+	if rec.IsSidechain || rawStringNonEmpty(rec.ParentToolUseID) {
 		return
 	}
 	if id := rec.Message.ID; id != "" {
@@ -193,11 +201,20 @@ func LoadUsageState(projectsDir, id string) (*UsageState, map[string]struct{}, e
 	}
 	defer f.Close()
 	fold := newUsageFold()
-	if err := scanLines(f, 8<<20, func(line []byte) bool {
+	if err := scanLines(f, 8<<20, func(_ int, line []byte) bool {
 		fold.observe(line)
 		return true
 	}); err != nil {
 		return nil, nil, err
 	}
 	return fold.result(), fold.seen, nil
+}
+
+// rawStringNonEmpty 判断 JSON 原始字段是非空字符串（区分 `"..."` 与 `null` / 空串 / 缺省）。
+func rawStringNonEmpty(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var s string
+	return json.Unmarshal(raw, &s) == nil && s != ""
 }

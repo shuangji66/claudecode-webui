@@ -53,7 +53,7 @@ func LoadAnswerAfter(projectsDir, id string, afterLine int) (AnswerTail, error) 
 		blocks  []string
 		started bool
 	)
-	err = scanLines(f, 16<<20, func(row []byte) bool {
+	err = scanLines(f, 16<<20, func(_ int, row []byte) bool {
 		line++
 		if line <= afterLine {
 			return true

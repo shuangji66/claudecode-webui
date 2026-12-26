@@ -313,7 +313,7 @@ func subagentTotalTokens(path string) int {
 
 	seen := make(map[string]bool, 64)
 	total := 0
-	_ = scanLines(f, 8<<20, func(line []byte) bool {
+	_ = scanLines(f, 8<<20, func(_ int, line []byte) bool {
 		// 粗筛：绝大多数行是 user / attachment，先按两个子串跳过，
 		// 省掉整行 JSON 解码（实测这份 6.6MB 的转录里只有 220 行是 assistant）。
 		if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"usage"`)) {

@@ -64,7 +64,7 @@ func loadInterjections(projectDir, sessionID string) []string {
 	defer f.Close()
 	var out []string
 	seen := make(map[string]bool)
-	_ = scanLines(f, 64<<10, func(line []byte) bool {
+	_ = scanLines(f, 64<<10, func(_ int, line []byte) bool {
 		var rec interjectionRecord
 		if json.Unmarshal(line, &rec) != nil {
 			return true

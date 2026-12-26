@@ -352,9 +352,6 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	out := Transcript{ID: id, Lines: make([]json.RawMessage, 0, 128), Rows: make([]int, 0, 128)}
 	// win 累积窗口内容并守住行数 / 字节上限（见 window.go）。
 	win := newWindow(opts)
-	// physical 是**文件里的物理行号**（0 基，含被过滤掉的行）：`Rows` 要用它，
-	// 而 `out.Lines` 的下标是「回放序号」，两者不能混。
-	physical := 0
 	// turns 收整份轮清单：**不管这一轮的行有没有下发**。分页之后 `Lines` 只有尾部，
 	// 而清单必须完整——否则用户以为更早的对话不存在。
 	turns := newTurnCollector()
@@ -369,9 +366,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	// 那条 user 行里、落在哪一页是随机的。两头都只能从整份扫描里补
 	// （见 agentCalls 的注释）。
 	calls := &agentCalls{}
-	err := scanLines(r, 8<<20, func(line []byte) bool {
-		row := physical
-		physical++
+	err := scanLines(r, 8<<20, func(row int, line []byte) bool {
 		// 用量要在**所有过滤之前**喂：它按 message.id 去重、只看 assistant 行，
 		// 与「这一行会不会下发」无关。
 		usage.observe(line)
@@ -692,15 +687,8 @@ func TailInjections(projectsDir, id string, wantTurns int) ([]InjectionSet, erro
 		interjected[u] = true
 	}
 	sc := newInjectionScanner(0)
-	total := 0
-	err = scanLines(f, 8<<20, func(line []byte) bool {
-		// **行号必须在这一行处理完之前取**：用 `defer total++` 的话，回调返回时
-		// 计数器已经加过了，`total-1` 拿到的是「上一行」的行号——整份清单错位一格。
-		// 症状是每一行展开都拉到它**前一条**注入的正文（实测：MCP 说明那行显示的是
-		// 子代理清单、技能清单那行显示的是 MCP 说明，最后一行落到 `prompt_snapshot`
-		// 上、压根没有 `rendered`，于是显示「正文不可用」）。
-		row := total
-		total++
+	err = scanLines(f, 8<<20, func(row int, line []byte) bool {
+		// row 由 scanLines 按文件物理行号传入（丢弃的超长行同样占位）。
 		var meta struct {
 			Type                      string `json:"type"`
 			UUID                      string `json:"uuid"`
@@ -773,10 +761,8 @@ func LoadInjectionBody(projectsDir, id string, row int) (InjectionBody, error) {
 	defer f.Close()
 	var out InjectionBody
 	found := false
-	physical := 0
-	err = scanLines(f, 8<<20, func(line []byte) bool {
-		if physical != row {
-			physical++
+	err = scanLines(f, 8<<20, func(cur int, line []byte) bool {
+		if cur != row {
 			return true
 		}
 		found = true
