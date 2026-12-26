@@ -5,7 +5,7 @@ import type { TimelineAnnotation, TimelineStatus, TimelineTree } from "../../tra
 import { IconChevronDown, IconChevronRight, IconCheck } from "../common/Icons";
 import { TimelineProgress } from "./TimelineProgress";
 import { TimelineStatusPill } from "./TimelineStatusPill";
-import { PrioritySelect } from "./TimelineTaskDetail";
+import { PrioritySelect, TaskDetail } from "./TimelineTaskDetail";
 
 const STATUS_DOT: Record<TimelineStatus, string> = {
   pending: "bg-line-strong",
@@ -17,6 +17,7 @@ const STATUS_DOT: Record<TimelineStatus, string> = {
 };
 
 export function TaskRows({
+  sessionId,
   tree,
   collapsed,
   onToggle,
@@ -26,6 +27,7 @@ export function TaskRows({
   refresh,
   onChangePriority,
 }: {
+  sessionId: string;
   tree: TimelineTree;
   collapsed: Record<string, boolean>;
   onToggle: (id: string) => void;
@@ -41,6 +43,8 @@ export function TaskRows({
       {roots.map((node) => (
         <TaskRow
           key={node.task.id}
+          sessionId={sessionId}
+          tree={tree}
           node={node}
           depth={0}
           collapsed={collapsed}
@@ -57,6 +61,8 @@ export function TaskRows({
 }
 
 function TaskRow({
+  sessionId,
+  tree,
   node,
   depth,
   collapsed,
@@ -67,6 +73,8 @@ function TaskRow({
   refresh,
   onChangePriority,
 }: {
+  sessionId: string;
+  tree: TimelineTree;
   node: TimelineTaskNode;
   depth: number;
   collapsed: Record<string, boolean>;
@@ -166,11 +174,25 @@ function TaskRow({
           </div>
         </div>
       </div>
+      {selected ? (
+        <TaskDetail
+          sessionId={sessionId}
+          tree={tree}
+          task={task}
+          annotations={annotations.filter(
+            (ann) => ann.target.kind === "task" && ann.target.task === task.id,
+          )}
+          refresh={refresh}
+          onClose={() => onSelectTask(task.id)}
+        />
+      ) : null}
       {nested && !closed ? (
         <ul className="ml-3 border-l border-line/80 pl-1">
           {node.children.map((child) => (
             <TaskRow
               key={child.task.id}
+              sessionId={sessionId}
+              tree={tree}
               node={child}
               depth={depth + 1}
               collapsed={collapsed}

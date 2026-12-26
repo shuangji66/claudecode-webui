@@ -10,7 +10,6 @@ import { Select } from "../common/Select";
 import { TimelineProgress } from "./TimelineProgress";
 import { TimelineStatusPill } from "./TimelineStatusPill";
 import { PlanControls } from "./TimelineDiscussion";
-import { TaskDetail } from "./TimelineTaskDetail";
 import { ReportsView } from "./TimelineReports";
 import { TaskRows } from "./TimelineTaskRows";
 
@@ -65,15 +64,6 @@ export function TimelinePanel({
   }
   const annotations = entry?.annotations ?? [];
   const reports = entry?.reports ?? [];
-  const selectedTask = tree && selectedTaskId ? tree.tasks.find((task) => task.id === selectedTaskId) ?? null : null;
-  const taskAnnotations = selectedTask
-    ? annotations.filter(
-        (ann) =>
-          ann.target.kind === "task" &&
-          ann.target.tree === tree?.id &&
-          ann.target.task === selectedTask.id,
-      )
-    : [];
   const treeAnnotations = tree
     ? annotations.filter((ann) => ann.target.kind === "tree" && ann.target.tree === tree.id)
     : [];
@@ -240,6 +230,7 @@ export function TimelinePanel({
             </p>
           ) : (
             <TaskRows
+              sessionId={sessionId}
               tree={tree}
               collapsed={collapsed}
               onToggle={(id) => setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }))}
@@ -252,17 +243,6 @@ export function TimelinePanel({
               onChangePriority={changePriority}
             />
           )}
-
-          {selectedTask ? (
-            <TaskDetail
-              sessionId={sessionId}
-              tree={tree}
-              task={selectedTask}
-              annotations={taskAnnotations}
-              refresh={refresh}
-              onClose={() => setSelectedTaskId(null)}
-            />
-          ) : null}
         </div>
       ) : null}
     </div>
