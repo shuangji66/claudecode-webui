@@ -3,6 +3,7 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -136,6 +137,33 @@ func TestMkdirRejectsBadNames(t *testing.T) {
 	}
 	if _, err := Mkdir(root, "dup"); err == nil {
 		t.Fatal("同名目录应报错")
+	}
+}
+
+func TestMkdirPermissionDeniedExplains(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 无视权限位")
+	}
+	root := t.TempDir()
+	ro := filepath.Join(root, "ro")
+	if err := os.Mkdir(ro, 0o555); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	_, err := Mkdir(ro, "child")
+	if err == nil {
+		t.Fatal("不可写父目录应报错")
+	}
+	msg := err.Error()
+	// 指到父目录（能不能新增目录项取决于它），而不是还没建出来的 child。
+	if !strings.Contains(msg, ro) {
+		t.Fatalf("错误应指向父目录 %s: %v", ro, err)
+	}
+	if !strings.Contains(msg, "授权") {
+		t.Fatalf("错误应给出下一步（授权）: %v", err)
+	}
+	// 不能把裸 errno 原样透出去。
+	if strings.Contains(msg, "permission denied") {
+		t.Fatalf("不该原样透出 *os.PathError 文本: %v", err)
 	}
 }
 

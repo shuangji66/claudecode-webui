@@ -169,6 +169,13 @@ func Mkdir(parent, name string) (string, error) {
 		if errors.Is(err, os.ErrExist) {
 			return "", errors.New("project: 同名目录已存在")
 		}
+		// 权限不足时别把 `mkdir <path>: permission denied` 原样甩给界面：它不说
+		// 该怎么办。指到**父目录**（能不能新增目录项取决于它），并给出下一步——
+		// 弹窗里对同一个目录点「添加」就会走飞牛授权。不把原因说死：只读挂载、
+		// 不可变标志同样报 EACCES，而它们点「添加」也解决不了。
+		if errors.Is(err, os.ErrPermission) {
+			return "", fmt.Errorf("目录 %s 没有写权限：通常是飞牛里还没把它授权给本应用。可以先对这个目录点「添加」完成授权，或换一个可写的位置", abs)
+		}
 		return "", err
 	}
 	return child, nil
