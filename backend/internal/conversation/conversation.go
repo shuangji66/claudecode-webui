@@ -131,6 +131,9 @@ type WorktreeRecord struct {
 	BaseCommit string `json:"base_commit,omitempty"`
 	BaseRef    string `json:"base_ref,omitempty"`
 	SourceCwd  string `json:"source_cwd"`
+	// Auto 表示分支名是创建时自动生成的占位名（用户没填分支名）：
+	// 允许在自动标题出来后把它语义化改名一次；用户指定或已改过名的为 false。
+	Auto bool `json:"auto,omitempty"`
 }
 
 // maxUsageBytes 是单条用量快照的上限：它只有几个数字，正常不到 200 字节。
@@ -349,6 +352,32 @@ func (s *Store) SetWorktree(id string, wt *WorktreeRecord) error {
 		f.Records[id] = rec
 		return nil
 	})
+}
+
+// SetWorktreeBranch 在会话关联的工作树仍指向 path 且分支仍是 expectedBranch 时，
+// 原子更新其分支名；clearAuto 为真时同时把 Auto 清掉（避免后续标题再改一次）。
+// 前置条件不匹配（期间用户手动改过名 / 工作树已解绑）时返回 changed=false。
+func (s *Store) SetWorktreeBranch(id, path, expectedBranch, newBranch string, clearAuto bool) (bool, error) {
+	changed := false
+	err := s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok || rec.Worktree == nil {
+			return nil
+		}
+		wt := *rec.Worktree
+		if filepath.Clean(wt.Path) != filepath.Clean(path) || wt.Branch != expectedBranch {
+			return nil
+		}
+		wt.Branch = newBranch
+		if clearAuto {
+			wt.Auto = false
+		}
+		rec.Worktree = &wt
+		f.Records[id] = rec
+		changed = true
+		return nil
+	})
+	return changed, err
 }
 
 func (s *Store) NoteMessage(id string, at time.Time) error {

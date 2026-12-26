@@ -64,6 +64,19 @@ func (s *Server) BroadcastConversationTitle(id, title string) {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.title", Data: data})
 }
 
+// BroadcastConversationWorktree 推一条「某条对话关联工作树的分支名变了」
+// （自动占位名按标题语义化改名后用），与 conversation.title 同走单行推送、不触发全量重扫。
+func (s *Server) BroadcastConversationWorktree(id string, branch string) {
+	if s.d.Hub == nil || id == "" || branch == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]string{"id": id, "worktree_branch": branch})
+	if err != nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.worktree", Data: data})
+}
+
 // BroadcastConversationState 推一条「某条对话的进程状态变了」（busy / ready / starting / closed）。
 //
 // 与 `conversation.title` / `conversation.mode` 同一条理由：走 `conversations.changed`

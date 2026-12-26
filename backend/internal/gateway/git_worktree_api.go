@@ -241,6 +241,8 @@ func (s *Server) handleGitBranchRename(w http.ResponseWriter, r *http.Request) {
 		writeGitError(w, err)
 		return
 	}
+	// 同步关联该分支的对话元数据，并关掉 Auto（用户显式起的名字不再被自动改名覆盖）。
+	s.noteManualBranchRename(cwd, strings.TrimSpace(req.Branch), strings.TrimSpace(req.NewName))
 	writeJSON(w, map[string]any{"ok": true})
 }
 

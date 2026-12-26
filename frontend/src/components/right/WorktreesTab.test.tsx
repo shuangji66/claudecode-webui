@@ -7,7 +7,10 @@ import { askConfirm, askPrompt } from "../common/SystemDialogs";
 vi.mock("../common/SystemDialogs", () => ({
   askConfirm: vi.fn().mockResolvedValue(true),
   askPrompt: vi.fn(),
+  askWorktreeBranch: vi.fn(),
 }));
+
+import { askWorktreeBranch } from "../common/SystemDialogs";
 
 vi.mock("../../lib/forge", async (orig) => ({
   ...(await orig<typeof import("../../lib/forge")>()),
@@ -55,6 +58,7 @@ describe("WorktreesTab", () => {
     vi.mocked(forge.fetchGitWorktrees).mockResolvedValue(baseList);
     vi.mocked(forge.fetchGitBranchesManage).mockResolvedValue(branchList);
     vi.mocked(askConfirm).mockResolvedValue(true);
+    vi.mocked(askWorktreeBranch).mockReset();
   });
 
   it("列出主目录与工作树，点「查看」切换查看路径", async () => {
@@ -75,7 +79,7 @@ describe("WorktreesTab", () => {
     const onView = vi.fn();
     render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={onView} />);
     await screen.findAllByText("feat-a");
-    fireEvent.change(screen.getByPlaceholderText("新分支名（留空自动生成）"), { target: { value: "new-b" } });
+    fireEvent.change(screen.getByPlaceholderText("新分支名（留空自动生成 ccweb/…）"), { target: { value: "new-b" } });
     fireEvent.click(screen.getByRole("button", { name: "创建并查看" }));
     await waitFor(() =>
       expect(forge.createGitWorktree).toHaveBeenCalledWith(
@@ -197,5 +201,30 @@ describe("WorktreesTab 远程分支删除与清理", () => {
     fireEvent.click(screen.getByRole("button", { name: "清理失效" }));
     await waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(2));
     expect(forge.deleteGitRemoteBranch).not.toHaveBeenCalled();
+  });
+
+  it("分支已存在时弹改名重试框并按新分支名重发创建", async () => {
+    vi.mocked(forge.createGitWorktree)
+      .mockRejectedValueOnce(Object.assign(new Error("git: 分支已存在: feat-a"), { body: { code: "branch_exists" } }))
+      .mockResolvedValueOnce({ path: "/repo/.claude/worktrees/new-b", branch: "new-b", base_commit: "def" });
+    vi.mocked(askWorktreeBranch).mockResolvedValueOnce("new-b");
+    const onView = vi.fn();
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={onView} />);
+    await screen.findAllByText("feat-a");
+    fireEvent.change(screen.getByPlaceholderText("新分支名（留空自动生成 ccweb/…）"), { target: { value: "feat-a" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建并查看" }));
+    await waitFor(() => expect(forge.createGitWorktree).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(askWorktreeBranch).mock.calls[0]?.[0]?.message).toContain("feat-a");
+    expect(vi.mocked(forge.createGitWorktree).mock.calls[1]?.[1]).toMatchObject({ branch: "new-b" });
+    expect(onView).toHaveBeenCalledWith("/repo/.claude/worktrees/new-b");
+  });
+
+  it("非法分支名在本地就拦截，不发请求", async () => {
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
+    await screen.findAllByText("feat-a");
+    fireEvent.change(screen.getByPlaceholderText("新分支名（留空自动生成 ccweb/…）"), { target: { value: "bad name" } });
+    expect(screen.getByText("分支名不能包含空格")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "创建并查看" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(forge.createGitWorktree).not.toHaveBeenCalled();
   });
 });

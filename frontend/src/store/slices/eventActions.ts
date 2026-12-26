@@ -143,6 +143,19 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
           }));
           return;
         }
+        case "conversation.worktree": {
+          // 自动工作树分支被语义化改名（或手动改名同步）：就地改那一行的 worktree.branch。
+          const data = ev.data as { id?: string; worktree_branch?: string } | undefined;
+          const id = data?.id?.trim();
+          const branch = data?.worktree_branch?.trim();
+          if (!id || !branch) return;
+          set((s) => ({
+            conversations: s.conversations.map((c) =>
+              c.id === id && c.worktree ? { ...c, worktree: { ...c.worktree, branch } } : c,
+            ),
+          }));
+          return;
+        }
         case "conversation.mode": {
           // 后端把 CLI 报上来的权限模式并进了对话记录。与 `conversations.changed`
           // 分开：模式可能在模型自己 EnterPlanMode / ExitPlanMode 时变化，让所有连接

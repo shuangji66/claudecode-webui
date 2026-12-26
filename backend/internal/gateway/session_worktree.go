@@ -81,6 +81,7 @@ func (s *Server) syncWorktreeMetadata(sid, cwd string) {
 	}
 	_ = s.d.Conversations.SetWorktree(sid, &conversation.WorktreeRecord{
 		Path: cwd, Branch: st.Branch, SourceCwd: mainRoot,
+		Auto: isAutoPlaceholderBranch(st.Branch),
 	})
 }
 

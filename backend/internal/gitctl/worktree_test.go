@@ -145,3 +145,65 @@ func TestLocalDiffDoesNotFollowUntrackedSymlink(t *testing.T) {
 		}
 	}
 }
+
+func TestAddWorktreeAutoNameSeedAndDirCollision(t *testing.T) {
+	root := setupWorktreeRepo(t)
+	ctx := context.Background()
+
+	res, err := AddWorktree(ctx, root, CreateWorktreeOptions{AutoNameSeed: "15b93e8a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Branch != "ccweb/15b93e8a" {
+		t.Fatalf("auto branch = %q, want ccweb/15b93e8a", res.Branch)
+	}
+	if filepath.Base(res.Path) != "ccweb-15b93e8a" {
+		t.Fatalf("worktree dir = %q, want ccweb-15b93e8a", filepath.Base(res.Path))
+	}
+
+	// 同名分支已存在：自动命名自动加短后缀，不报 branch_exists。
+	res2, err := AddWorktree(ctx, root, CreateWorktreeOptions{AutoNameSeed: "15b93e8a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(res2.Branch, "ccweb/15b93e8a-") || res2.Branch == res.Branch {
+		t.Fatalf("second auto branch = %q", res2.Branch)
+	}
+
+	// 手动指定已存在的分支名：返回带 branch_exists code 的命名错误。
+	_, err = AddWorktree(ctx, root, CreateWorktreeOptions{Name: "ccweb/15b93e8a"})
+	ne := WorktreeNameErrorOf(err)
+	if ne == nil || ne.Code != WTCodeBranchExists {
+		t.Fatalf("expected branch_exists, got %v", err)
+	}
+
+	// 非法分支名：invalid_branch。
+	_, err = AddWorktree(ctx, root, CreateWorktreeOptions{Name: "bad name"})
+	if ne := WorktreeNameErrorOf(err); ne == nil || ne.Code != WTCodeInvalidBranch {
+		t.Fatalf("expected invalid_branch, got %v", err)
+	}
+}
+
+func TestRenameWorktreeBranchKeepsDirectory(t *testing.T) {
+	root := setupWorktreeRepo(t)
+	ctx := context.Background()
+
+	res, err := AddWorktree(ctx, root, CreateWorktreeOptions{AutoNameSeed: "abcd1234"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameWorktreeBranch(ctx, res.Path, res.Branch, "ccweb/fix-login"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ReadStatus(ctx, res.Path)
+	if err != nil || st.Branch != "ccweb/fix-login" {
+		t.Fatalf("branch after rename = %q err=%v", st.Branch, err)
+	}
+	if _, err := os.Stat(res.Path); err != nil {
+		t.Fatalf("directory moved? %v", err)
+	}
+	// 原分支已被换掉，再按旧名改会失败。
+	if err := RenameWorktreeBranch(ctx, res.Path, res.Branch, "ccweb/other"); err == nil {
+		t.Fatal("expected branch mismatch error")
+	}
+}

@@ -88,7 +88,7 @@
     确认的 `head_sha` 并由服务端复核（合并前服务端再拉快照比对 + `--match-head-commit` / `--sha` /
     `expected_head_sha`）；评审/评论外发只放行「提交评审与评论」（`/api/forge/pr/review`，全部带用户确认的
     `head_sha`、写入前拉实时快照复核、**绝不自动重试**、超时按结果未知提示用户先核对网页）；
-    托管工作树统一建在 `<主仓>/.claude/worktrees/<branch>`，写主仓 `info/exclude` 排除；
+    托管工作树统一建在 `<主仓>/.claude/worktrees/<分支名 / 换成 ->`（自动占位分支为 `ccweb/<会话ID前8位>`，目录对应 `ccweb-<前8位>`；标题生成后仅语义改名 `WorktreeRecord.Auto` 且仍为 `ccweb/<hex>` 占位的分支，**不搬目录**，用户手填或手动改过的分支不动），写主仓 `info/exclude` 排除；
     移除必须拒绝主目录与非托管目录，非强制模式由 git 拒绝脏工作树，且仍有存活会话在该目录
     运行时不移除。`github_enabled` / `gitlab_enabled` 在对应托管 CLI 未安装时禁止开启
     （前后端双拦截；删除托管 gh/glab 后开关自动回落关闭）。会话当前目录可能因

@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useT } from "../../lib/i18n";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
+import { branchInputError, WorktreeBranchForm } from "./WorktreeBranchDialog";
 
 export interface ConfirmOptions {
   title: string;
@@ -35,9 +36,18 @@ export interface PromptOptions {
   allowEmpty?: boolean;
 }
 
+export interface WorktreeBranchPromptOptions {
+  title: string;
+  /** 上次失败原因（branch_exists / dir_exists 等）；普通起名弹窗不传。 */
+  message?: string;
+  initial?: string;
+  confirmText?: string;
+}
+
 type Request =
   | { id: number; kind: "confirm"; options: ConfirmOptions; resolve: (value: boolean) => void }
-  | { id: number; kind: "prompt"; options: PromptOptions; resolve: (value: string | null) => void };
+  | { id: number; kind: "prompt"; options: PromptOptions; resolve: (value: string | null) => void }
+  | { id: number; kind: "worktree-branch"; options: WorktreeBranchPromptOptions; resolve: (value: string | null) => void };
 
 let enqueue: ((request: Request) => void) | null = null;
 let nextId = 1;
@@ -52,6 +62,15 @@ export function askConfirm(options: ConfirmOptions): Promise<boolean> {
 export function askPrompt(options: PromptOptions): Promise<string | null> {
   if (!enqueue) return Promise.resolve(null);
   return new Promise((resolve) => enqueue?.({ id: nextId++, kind: "prompt", options, resolve }));
+}
+
+/**
+ * 弹一个带 Git 规则实时校验与前缀开关的分支命名框；取消返回 null，「自动命名」或留空确定返回空串。
+ * 宿主未挂载时返回 null（取消），调用方保持原流程不崩。
+ */
+export function askWorktreeBranch(options: WorktreeBranchPromptOptions): Promise<string | null> {
+  if (!enqueue) return Promise.resolve(null);
+  return new Promise((resolve) => enqueue?.({ id: nextId++, kind: "worktree-branch", options, resolve }));
 }
 
 /** 挂在 App 根节点上；同一时刻只显示队首，关掉后自动显示下一个。 */
@@ -69,7 +88,7 @@ export function SystemDialogs() {
   const current = queue[0] ?? null;
 
   useEffect(() => {
-    if (current?.kind === "prompt") setValue(current.options.initial ?? "");
+    if (current?.kind === "prompt" || current?.kind === "worktree-branch") setValue(current.options.initial ?? "");
   }, [current]);
 
   const finish = useCallback(
@@ -86,10 +105,55 @@ export function SystemDialogs() {
   );
 
   if (!current) return null;
-  return current.kind === "confirm" ? (
-    <ConfirmDialog request={current} onFinish={finish} />
-  ) : (
-    <PromptDialog request={current} value={value} onValue={setValue} onFinish={finish} />
+  if (current.kind === "confirm") return <ConfirmDialog request={current} onFinish={finish} />;
+  if (current.kind === "worktree-branch") return <WorktreeBranchPromptDialog request={current} value={value} onValue={setValue} onFinish={finish} />;
+  return <PromptDialog request={current} value={value} onValue={setValue} onFinish={finish} />;
+}
+
+function WorktreeBranchPromptDialog({
+  request,
+  value,
+  onValue,
+  onFinish,
+}: {
+  request: Extract<Request, { kind: "worktree-branch" }>;
+  value: string;
+  onValue: (v: string) => void;
+  onFinish: (v: string | null) => void;
+}) {
+  const t = useT();
+  const { title, message, confirmText } = request.options;
+  const invalid = branchInputError(value, t) !== "";
+  const submit = () => {
+    if (invalid) return;
+    onFinish(value.trim());
+  };
+  return (
+    <Dialog
+      open
+      onClose={() => onFinish(null)}
+      label={title}
+      title={title}
+      size="sm"
+      bodyClassName="px-4 py-3"
+      footer={
+        <div className="flex items-center justify-between gap-2">
+          <Button variant="ghost" onClick={() => onFinish("")}>
+            {t("自动命名", "Auto name")}
+          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={() => onFinish(null)}>
+              {t("取消", "Cancel")}
+            </Button>
+            <Button variant="primary" disabled={invalid} onClick={submit}>
+              {confirmText ?? t("重试", "Retry")}
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <WorktreeBranchForm value={value} onChange={onValue} autoFocus retryMessage={message} onSubmit={submit} />
+    </Dialog>
   );
 }
 

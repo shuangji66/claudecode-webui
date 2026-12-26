@@ -140,6 +140,14 @@ func (s *Server) gitRootAllowed(cwd string) error {
 }
 
 func writeGitError(w http.ResponseWriter, err error) {
+	// 分支/目录冲突或非法分支名单独带 code 字段：前端据此弹出「改名重试」而不是只红条报错。
+	if ne := gitctl.WorktreeNameErrorOf(err); ne != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": ne.Message, "code": ne.Code, "branch": ne.Branch})
+		return
+	}
 	// 带上分类（认得出来时），界面才能给一句人话。原文仍然照发：认不出的错误
 	// 界面就落到原文上，那是唯一可看的线索——分类只是锦上添花，不能替代它。
 	if issue := gitctl.ClassifyError(err); issue != nil {

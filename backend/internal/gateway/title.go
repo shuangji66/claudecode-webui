@@ -119,8 +119,12 @@ func (s *Server) runTitleGeneration(ctx context.Context, job *titleJob, id strin
 
 	title, err := settings.GenerateTitle(ctx, p, model, messages, currentTitle)
 	if err != nil {
-		if ctx.Err() == nil && !errors.Is(err, settings.ErrTitleInputTooLarge) {
-			s.logTitleFailure(id, err)
+		if ctx.Err() == nil {
+			// 标题请求失败也尝试用首条消息给工作树分支起语义名（内部有 Auto 一次性门控）。
+			go s.maybeSemanticWorktreeBranch(id, "", text)
+			if !errors.Is(err, settings.ErrTitleInputTooLarge) {
+				s.logTitleFailure(id, err)
+			}
 		}
 		return
 	}
@@ -138,6 +142,7 @@ func (s *Server) runTitleGeneration(ctx context.Context, job *titleJob, id strin
 		return
 	}
 	if rec.Title == title {
+		go s.maybeSemanticWorktreeBranch(id, title, text)
 		return
 	}
 	changed, err := s.d.Conversations.SetAutoTitle(id, title)
@@ -149,6 +154,10 @@ func (s *Server) runTitleGeneration(ctx context.Context, job *titleJob, id strin
 		// 只改一行，别让每个连接重扫全部转录。
 		s.BroadcastConversationTitle(id, title)
 	}
+	// 自动工作树分支仍是占位名（ccweb/<8hex>）且会话还在该工作树里：按标题语义改名一次。
+	// 独立 goroutine + 独立 context：finishTitleJob 返回时会 cancel 掉标题 ctx，
+	// 复用它会把刚发出的 slug 请求一并取消。
+	go s.maybeSemanticWorktreeBranch(id, title, text)
 }
 
 // finishTitleJob 清掉当前 job 占位并释放 context。

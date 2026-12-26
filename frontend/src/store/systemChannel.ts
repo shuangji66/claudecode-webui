@@ -20,6 +20,7 @@ export function openSystemChannel(): void {
         ev.kind === "claude.update" ||
         ev.kind === "conversations.changed" ||
         ev.kind === "conversation.title" ||
+        ev.kind === "conversation.worktree" ||
         ev.kind === "conversation.mode" ||
         // 「用户的最后一句消息时间推进了」：别的设备 / IM 机器人 / 定时任务往已有
         // 对话里发消息时，侧栏那一行要立刻按新时间重排（折叠在「展开其余」里也要

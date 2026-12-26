@@ -4,6 +4,7 @@ import { useT } from "../../lib/i18n";
 import { fetchGitWorktrees, type WorktreeBase } from "../../lib/forge";
 import { IconChevronDown, IconGitBranch } from "../common/Icons";
 import { Menu, type MenuItem } from "../common/Menu";
+import { WorktreeBranchDialog } from "../common/WorktreeBranchDialog";
 
 /**
  * 新对话页上的「独立工作树」选项。
@@ -101,21 +102,19 @@ export function WorktreePicker({ disabled = false }: { disabled?: boolean }) {
             disabled={disabled}
             onClick={() => setNameOpen((v) => !v)}
             className="rounded-full bg-panel-strong px-2 py-1 text-[11px] text-muted hover:text-ink"
-            title={t("可选：指定新分支名称", "Optional: specify branch name")}
+            title={t("可选：指定新分支名称（默认自动命名）", "Optional: specify branch name (default auto)")}
           >
             {value.branch ? value.branch : t("自动命名", "Auto name")}
           </button>
-          {nameOpen && (
-            <input
-              autoFocus
-              type="text"
-              value={value.branch}
-              disabled={disabled}
-              placeholder={t("分支名（留空自动生成）", "Branch name (auto if empty)")}
-              onChange={(e) => setValue({ ...value, branch: e.target.value })}
-              className="w-[170px] rounded-md border border-line bg-canvas px-2 py-1 text-[11px] text-ink outline-none focus:border-brand/60"
-            />
-          )}
+          <WorktreeBranchDialog
+            open={nameOpen}
+            initial={value.branch}
+            onClose={() => setNameOpen(false)}
+            onSubmit={async (branch) => {
+              setValue({ ...value, branch });
+              return true;
+            }}
+          />
         </>
       )}
       <Menu

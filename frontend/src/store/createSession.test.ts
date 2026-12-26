@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   // 每次 `POST /api/session` 的请求体：会话模式要随它发给后端。
   bodies: [] as Array<Record<string, unknown>>,
   fail: false,
+  nextWorktreeError: null as string | null,
   // `/api/conversations` 的响应：默认只有那条有内容的旧对话。要观察「收空壳」
   // 时得把空壳也放进去——只在 setState 里给它不够，`refreshConversations` 会立刻用
   // 这里的响应把列表盖回去。
@@ -28,6 +29,12 @@ const h = vi.hoisted(() => ({
   listGate: null as null | Promise<void>,
 }));
 
+const askWorktreeBranchMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../components/common/SystemDialogs", () => ({
+  askWorktreeBranch: askWorktreeBranchMock,
+}));
+
 vi.mock("../lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/runtime")>();
   return {
@@ -37,6 +44,11 @@ vi.mock("../lib/runtime", async (importOriginal) => {
       if (path === "/api/session") {
         if (init?.body) h.bodies.push(JSON.parse(init.body) as Record<string, unknown>);
         if (h.fail) throw new Error("manager: claudebin: 未安装 claude");
+        const wt = h.nextWorktreeError;
+        if (wt) {
+          h.nextWorktreeError = null;
+          throw Object.assign(new Error(wt), { body: { code: "branch_exists" } });
+        }
         return created;
       }
       if (path.startsWith("/api/sessions")) return { sessions: [created] };
@@ -56,6 +68,8 @@ function reset() {
   h.calls.length = 0;
   h.bodies.length = 0;
   h.fail = false;
+  h.nextWorktreeError = null;
+  askWorktreeBranchMock.mockReset();
   h.list = null;
   h.listGate = null;
   localStorage.clear();
@@ -277,6 +291,33 @@ describe("materializeNewChat：发首条消息时才落地", () => {
     expect(s.activeId).toBeNull();
     expect(s.starting).toBe(false);
     expect(s.error).toContain("未安装 claude");
+  });
+
+  it("工作树分支已存在时弹改名重试：确认后用新分支名重发并落地", async () => {
+    await useAppStore.getState().createSession();
+    useAppStore.setState({ newChatWorktree: { branch: "ccweb/dup", from: "refs/heads/main" } });
+    h.nextWorktreeError = "git: 分支已存在: ccweb/dup";
+    askWorktreeBranchMock.mockResolvedValueOnce("ccweb/new-name");
+
+    const id = await useAppStore.getState().materializeNewChat();
+    expect(id).toBe("c2");
+    expect(sessionPosts()).toBe(2);
+    expect(h.bodies[0]?.worktree).toMatchObject({ branch: "ccweb/dup" });
+    expect(h.bodies[1]?.worktree).toMatchObject({ branch: "ccweb/new-name" });
+    expect(askWorktreeBranchMock).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().activeId).toBe("c2");
+  });
+
+  it("工作树分支冲突后用户取消改名：不落地、不发首条消息", async () => {
+    await useAppStore.getState().createSession();
+    useAppStore.setState({ newChatWorktree: { branch: "ccweb/dup", from: "refs/heads/main" } });
+    h.nextWorktreeError = "git: 分支已存在: ccweb/dup";
+    askWorktreeBranchMock.mockResolvedValueOnce(null);
+
+    const id = await useAppStore.getState().materializeNewChat();
+    expect(id).toBeNull();
+    expect(sessionPosts()).toBe(1);
+    expect(useAppStore.getState().activeId).toBeNull();
   });
 });
 

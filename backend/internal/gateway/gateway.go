@@ -178,6 +178,7 @@ type Server struct {
 	terminals *terminal.Manager
 	// pendingWorktrees 暂存「新建时刚预建好工作树、还没发过首条消息落 Record」的关联。
 	pendingWorktrees map[string]*conversation.WorktreeRecord
+	wtRenaming       map[string]bool
 	worktreeMu       sync.Mutex
 	// loginSem 限制同时进行的密码校验（PBKDF2）数量：限流器按来源计数，
 	// 同一来源并发打进来时仍可能有多个请求同时跑 PBKDF2 打满 CPU。

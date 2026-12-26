@@ -77,6 +77,8 @@ export type WireEventKind =
   | "conversation.agents"
   /** 系统通道：某条对话的标题变了（`{id, title}`）。 */
   | "conversation.title"
+  /** 系统通道：某条对话的工作树分支被语义化改名或手动重命名（`{id, worktree_branch}`）。 */
+  | "conversation.worktree"
   /** 系统通道：某条对话的权限档位变了（`{id, permission_mode}`）。 */
   | "conversation.mode"
   /**

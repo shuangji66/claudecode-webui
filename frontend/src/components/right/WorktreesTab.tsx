@@ -19,8 +19,9 @@ import {
   type RemoteBranchEntry,
   type WorktreeListResponse,
 } from "../../lib/forge";
-import { askConfirm, askPrompt } from "../common/SystemDialogs";
+import { askConfirm, askPrompt, askWorktreeBranch } from "../common/SystemDialogs";
 import { Button } from "../common/Button";
+import { branchNameProblem, branchNameProblemText, worktreeNameErrorCode } from "../../lib/branchName";
 import { Select } from "../common/Select";
 import { Menu, toggleAnchor, type MenuItem } from "../common/Menu";
 import { IconGitBranch, IconMore, IconPlus, IconRefresh, IconTrash } from "../common/Icons";
@@ -104,27 +105,50 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
     }
   };
 
+  const branchRuleError = branch.trim() ? branchNameProblemText(branchNameProblem(branch.trim())!, t) : "";
+
   const create = async () => {
     if (createMode === "existing" && !existingBranch) {
       setError(t("请选择一个尚未检出的本地分支", "Select a local branch that is not checked out"));
       return;
     }
+    if (createMode === "new" && branch.trim() && branchRuleError) {
+      setError(branchRuleError);
+      return;
+    }
     setCreating(true);
     setError("");
     setNotice("");
+    let branchName = branch.trim();
     try {
-      const res = await createGitWorktree(cwd, {
-        branch: createMode === "new" ? branch.trim() : "",
-        from: createMode === "new" ? from || "" : "",
-        fetch: createMode === "new" ? fetchRemote : false,
-        existingBranch: createMode === "existing" ? existingBranch : "",
-      });
-      setBranch("");
-      setExistingBranch("");
-      setNotice(t(`已创建工作树 ${res.branch}`, `Created worktree ${res.branch}`));
-      await reload();
-      onBranchChanged?.();
-      onViewWorktree(res.path);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const res = await createGitWorktree(cwd, {
+            branch: createMode === "new" ? branchName : "",
+            from: createMode === "new" ? from || "" : "",
+            fetch: createMode === "new" ? fetchRemote : false,
+            existingBranch: createMode === "existing" ? existingBranch : "",
+          });
+          setBranch("");
+          setExistingBranch("");
+          setNotice(t(`已创建工作树 ${res.branch}`, `Created worktree ${res.branch}`));
+          await reload();
+          onBranchChanged?.();
+          onViewWorktree(res.path);
+          return;
+        } catch (e) {
+          const code = createMode === "new" && attempt < 3 ? worktreeNameErrorCode(e) : null;
+          if (!code) throw e;
+          // 分支已存在 / 目录已存在 / 分支名被服务端判非法：直接弹改名重试框，不让用户重开表单。
+          const next = await askWorktreeBranch({
+            title: t("修改分支名后重试", "Rename branch and retry"),
+            message: errText(e),
+            initial: branchName,
+          });
+          if (next === null) return;
+          branchName = next;
+        }
+      }
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -455,9 +479,16 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
                 type="text"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
-                placeholder={t("新分支名（留空自动生成）", "New branch name (optional)")}
-                className="w-full rounded-md border border-line-strong bg-canvas px-2 py-1.5 text-[11.5px] text-ink outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && !branchRuleError) void create();
+                }}
+                aria-invalid={!!branchRuleError}
+                placeholder={t("新分支名（留空自动生成 ccweb/…）", "New branch name (auto ccweb/… if empty)")}
+                className={`w-full rounded-md border bg-canvas px-2 py-1.5 text-[11.5px] text-ink outline-none ${
+                  branchRuleError ? "border-danger/60" : "border-line-strong"
+                }`}
               />
+              {branchRuleError && <p className="text-[11px] text-danger">{branchRuleError}</p>}
               <div className="flex items-center gap-2">
                 <span className="shrink-0 text-[11px] text-muted">{t("基准", "Base")}</span>
                 <div className="min-w-0 flex-1">
@@ -510,7 +541,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
               size="sm"
               variant="primary"
               icon={<IconPlus size={12} />}
-              disabled={creating || (createMode === "existing" && !availableExisting.length)}
+              disabled={creating || (createMode === "existing" && !availableExisting.length) || (createMode === "new" && !!branchRuleError)}
               onClick={() => void create()}
             >
               {creating ? t("创建中…", "Creating…") : t("创建并查看", "Create & view")}

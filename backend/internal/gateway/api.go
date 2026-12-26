@@ -226,9 +226,23 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var createdWorktree *conversation.WorktreeRecord
+	// 带工作树新建时先定好会话 UUID：自动分支名取它的前 8 位（ccweb/<short8>），
+	// 工作树分支于是能直接追溯到对话 id；随后用 StartFreshWithModel 以同一个 id 起新会话
+	//（与 CreateWithModel 内部行为一致，都是 --session-id <uuid>，不破坏约定 16 的稳定 id）。
+	newSessionID := ""
 	if resume == "" && req.Worktree != nil {
+		id, idErr := manager.NewUUID()
+		if idErr != nil {
+			writeErr(w, "生成会话 id 失败: "+idErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		newSessionID = id
+		seed := ""
+		if strings.TrimSpace(req.Worktree.Branch) == "" {
+			seed = strings.SplitN(id, "-", 2)[0]
+		}
 		wtRes, werr := gitctl.AddWorktree(r.Context(), abs, gitctl.CreateWorktreeOptions{
-			Name: req.Worktree.Branch, From: req.Worktree.From,
+			Name: req.Worktree.Branch, From: req.Worktree.From, AutoNameSeed: seed,
 		})
 		if werr != nil {
 			writeGitError(w, werr)
@@ -242,12 +256,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		createdWorktree = &conversation.WorktreeRecord{
 			Path: wtRes.Path, Branch: wtRes.Branch, BaseCommit: wtRes.BaseCommit,
 			BaseRef: req.Worktree.From, SourceCwd: abs,
+			Auto: strings.TrimSpace(req.Worktree.Branch) == "",
 		}
 		abs = wtRes.Path
 	}
 
 	var info manager.Info
 	switch {
+	case resume == "" && newSessionID != "":
+		info, err = s.d.Manager.StartFreshWithModel(newSessionID, abs, ref, permissionMode, mode)
 	case resume == "":
 		info, err = s.d.Manager.CreateWithModel(abs, ref, permissionMode, mode)
 	case hasTranscript:
