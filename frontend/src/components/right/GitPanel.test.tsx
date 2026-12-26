@@ -915,6 +915,8 @@ describe("GitPanel push/sync", () => {
     await screen.findByRole("button", { name: "拉取" });
     expect(screen.queryByRole("button", { name: "推送到远端" })).toBeNull();
     expect(screen.queryByRole("button", { name: "同步（先拉取后推送）" })).toBeNull();
+    // 同步按钮隐藏时 ahead/behind 自己贴右
+    await waitFor(() => expect(screen.getByTitle("相对 origin/master").className).toContain("ml-auto"));
     unmount();
 
     useAppStore.setState((s) => ({ settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: true, gitlab_enabled: false } }));

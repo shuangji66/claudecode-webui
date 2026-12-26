@@ -925,7 +925,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
             )}
             {git?.upstream && !git?.detached && (
               <span
-                className="shrink-0 font-mono text-[10px] text-faint pointer-coarse:text-[11.5px]"
+                className={`shrink-0 font-mono text-[10px] text-faint pointer-coarse:text-[11.5px] ${forgeEnabled && !git?.detached && git?.branch ? "" : "ml-auto"}`}
                 title={t(`相对 ${git.upstream}`, `Relative to ${git.upstream}`)}
               >
                 <span className={git.ahead ? "text-ink-2" : undefined}>↑{git.ahead ?? 0}</span>{" "}
