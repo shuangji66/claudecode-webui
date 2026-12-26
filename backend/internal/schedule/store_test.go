@@ -1,7 +1,9 @@
 package schedule
 
 import (
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -70,5 +72,44 @@ func TestRekeyConversationNoopOnUnknownID(t *testing.T) {
 	}
 	if n := s.RekeyConversation("same", "same"); n != 0 {
 		t.Fatalf("同一 id 应当忽略，改了 %d 条", n)
+	}
+}
+
+// 多个独立 Store 实例（模拟主进程、面板与 MCP 子进程并发写同一文件）不互相覆盖。
+func TestScheduleStoreConcurrentInstancesDoNotLoseWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "schedules.json")
+	const writers = 6
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			s, err := Open(path)
+			if err != nil {
+				t.Errorf("open: %v", err)
+				return
+			}
+			for j := 0; j < 3; j++ {
+				_, err := s.Create(Task{
+					Name:   fmt.Sprintf("t-%d-%d", n, j),
+					Prompt: "p",
+					Rule:   Rule{Kind: "daily", Time: "09:00", Timezone: "UTC"},
+				})
+				if err != nil {
+					t.Errorf("create: %v", err)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.List()
+	if len(got) != writers*3 {
+		t.Fatalf("expected %d tasks persisted, got %d", writers*3, len(got))
 	}
 }

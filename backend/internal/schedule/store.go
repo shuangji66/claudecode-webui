@@ -245,6 +245,12 @@ func Open(path string) (*Store, error) {
 
 // reloadLocked 在文件被别的进程改过时重新加载。调用方必须持锁。
 func (s *Store) reloadLocked() error {
+	return s.reloadFromDiskLocked(false)
+}
+
+// reloadFromDiskLocked 读盘加载；force 为 false 时 mtime+size 未变则跳过重读（只读查询用），
+// force 为 true 时无条件重读（写锁内读-改-写用）。调用方必须持锁。
+func (s *Store) reloadFromDiskLocked(force bool) error {
 	st, err := os.Stat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.data = file{Version: 1}
@@ -254,7 +260,7 @@ func (s *Store) reloadLocked() error {
 	if err != nil {
 		return fmt.Errorf("schedule: 读取 %s 的状态: %w", s.path, err)
 	}
-	if st.ModTime().Equal(s.modTime) && st.Size() == s.size {
+	if !force && st.ModTime().Equal(s.modTime) && st.Size() == s.size {
 		return nil
 	}
 	raw, err := os.ReadFile(s.path)
@@ -317,9 +323,18 @@ func (s *Store) Get(id string) (Task, bool) {
 func (s *Store) Create(t Task) (Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadLocked(); err != nil {
+	var out Task
+	var outErr error
+	if err := s.withFileLock(func() error {
+		out, outErr = s.createLocked(t)
+		return outErr
+	}); err != nil {
 		return Task{}, err
 	}
+	return out, outErr
+}
+
+func (s *Store) createLocked(t Task) (Task, error) {
 	if len(s.data.Tasks) >= MaxTasks {
 		return Task{}, ErrTooMany
 	}
@@ -381,9 +396,17 @@ func (s *Store) RekeyConversation(oldID, newID string) int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadLocked(); err != nil {
+	changed := 0
+	if err := s.withFileLock(func() error {
+		changed = s.rekeyConversationLocked(oldID, newID)
+		return nil
+	}); err != nil {
 		return 0
 	}
+	return changed
+}
+
+func (s *Store) rekeyConversationLocked(oldID, newID string) int {
 	changed := 0
 	// 记下改过的下标：回滚只撤本次改动的那些，不能把原本就指向 newID 的任务
 	// 也一并改回 oldID。
@@ -412,9 +435,18 @@ func (s *Store) RekeyConversation(oldID, newID string) int {
 func (s *Store) update(id string, fn func(*Task) error, bump bool) (Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadLocked(); err != nil {
+	var out Task
+	var outErr error
+	if err := s.withFileLock(func() error {
+		out, outErr = s.updateLocked(id, fn, bump)
+		return outErr
+	}); err != nil {
 		return Task{}, err
 	}
+	return out, outErr
+}
+
+func (s *Store) updateLocked(id string, fn func(*Task) error, bump bool) (Task, error) {
 	for i := range s.data.Tasks {
 		if s.data.Tasks[i].ID != id {
 			continue
@@ -440,9 +472,18 @@ func (s *Store) update(id string, fn func(*Task) error, bump bool) (Task, error)
 func (s *Store) Delete(id string) (Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadLocked(); err != nil {
+	var out Task
+	var outErr error
+	if err := s.withFileLock(func() error {
+		out, outErr = s.deleteLocked(id)
+		return outErr
+	}); err != nil {
 		return Task{}, err
 	}
+	return out, outErr
+}
+
+func (s *Store) deleteLocked(id string) (Task, error) {
 	for i := range s.data.Tasks {
 		if s.data.Tasks[i].ID != id {
 			continue

@@ -114,6 +114,13 @@ type Store struct {
 	ttl time.Duration
 	// now 可注入，测试用。
 	now func() time.Time
+	// memIdx / memIdxLoaded 缓存内存索引：attachstore 只被主进程一个实例访问，
+	// 不必每次 Unref/Put 都全量 ReadFile+Unmarshal index.json（几万条时锁内解析很慢）。
+	// 所有读改写都在 s.mu 内完成：loadLocked 返回深拷贝，saveLocked 成功后才更新 memIdx。
+	memIdx       *indexFile
+	memIdxLoaded bool
+	memIdxMod    int64
+	memIdxSize   int64
 }
 
 // New 建一个存储，数据落在 dir 下（通常是 `<CCWEB_DATA_DIR>/attachments`）。
@@ -162,10 +169,12 @@ func (s *Store) Put(key, name, mediaType string, data []byte) (string, error) {
 	// 先写字节再记索引：中途崩掉时最多留下一份没人引用的字节（不会自动清，
 	// 会在设置 → 附件里显示出来，由用户删），
 	// 反过来则会出现「索引说有、磁盘上没有」的取不回状态。
-	if err := s.writeBlob(path, data); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writeBlobLocked(path, data); err != nil {
 		return "", err
 	}
-	if err := s.commitEntry(id, key, name, mediaType, int64(len(data))); err != nil {
+	if err := s.commitEntryLocked(id, key, name, mediaType, int64(len(data))); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -175,6 +184,11 @@ func (s *Store) Put(key, name, mediaType string, data []byte) (string, error) {
 func (s *Store) commitEntry(id, key, name, mediaType string, size int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.commitEntryLocked(id, key, name, mediaType, size)
+}
+
+// commitEntryLocked 是 commitEntry 的不持锁版本，供 Put / PutStream 在持锁临界区内调用。
+func (s *Store) commitEntryLocked(id, key, name, mediaType string, size int64) error {
 	idx, err := s.loadLocked()
 	if err != nil {
 		return err
@@ -267,28 +281,42 @@ func (s *Store) PutStream(key, name, mediaType string, r io.Reader) (string, int
 	if err != nil {
 		return "", 0, err
 	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return "", 0, fmt.Errorf("attachstore: 设置权限: %w", err)
+	}
+	// 在索引临界区内确保 blob 已就位：防止并发 Unref 在「这里 stat 看到文件、那边已删索引、
+	// 我们随后提交引用」的窗口之后把文件删掉（索引有、磁盘无）。
+	s.mu.Lock()
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			s.mu.Unlock()
 			return "", 0, fmt.Errorf("attachstore: 建目录 %s: %w", filepath.Dir(path), err)
 		}
-		if err := os.Chmod(tmpName, 0o600); err != nil {
-			return "", 0, fmt.Errorf("attachstore: 设置权限: %w", err)
-		}
-		if err := os.Rename(tmpName, path); err != nil {
-			return "", 0, fmt.Errorf("attachstore: 落盘 %s: %w", path, err)
-		}
-		if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil && !errors.Is(err, atomicfile.ErrDirSync) {
-			return "", 0, err
+		// 先 link 占位再 rename 兜底：link 在同一文件系统内原子，若目标已存在返回 EEXIST 忽略即可。
+		if err := os.Link(tmpName, path); err != nil {
+			if !os.IsExist(err) {
+				s.mu.Unlock()
+				return "", 0, fmt.Errorf("attachstore: 落盘 %s: %w", path, err)
+			}
 		}
 	}
-	if err := s.commitEntry(id, key, name, mediaType, size); err != nil {
+	if err := s.commitEntryLocked(id, key, name, mediaType, size); err != nil {
+		s.mu.Unlock()
 		return "", 0, err
 	}
+	s.mu.Unlock()
 	return id, size, nil
 }
 
 // writeBlob 把字节落到内容地址上；已经存在就跳过（内容寻址，内容一定相同）。
 func (s *Store) writeBlob(path string, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeBlobLocked(path, data)
+}
+
+// writeBlobLocked 在 s.mu 保护下确保字节落盘（调用方需持锁）。
+func (s *Store) writeBlobLocked(path string, data []byte) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -656,6 +684,7 @@ func (s *Store) Delete(ids []string) (int, error) {
 		return 0, nil
 	}
 	var removed []string
+	var cleanup func()
 	err := func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -673,13 +702,18 @@ func (s *Store) Delete(ids []string) (int, error) {
 		if len(removed) == 0 {
 			return nil
 		}
-		return s.saveLocked(idx)
+		if err := s.saveLocked(idx); err != nil {
+			return err
+		}
+		cleanup = s.stageRemoveObjects(removed)
+		return nil
 	}()
 	if err != nil {
 		return 0, err
 	}
-	// 删字节在锁外（见 DropKey 的说明：os.Remove 是 I/O，不能持锁做）。
-	s.removeObjects(removed)
+	if cleanup != nil {
+		cleanup()
+	}
 	return len(removed), nil
 }
 
@@ -691,7 +725,7 @@ func (s *Store) Unref(key, id string) error {
 	if key == "" || id == "" {
 		return nil
 	}
-	var orphan bool
+	var cleanup func()
 	err := func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -708,17 +742,18 @@ func (s *Store) Unref(key, id string) error {
 			idx.Entries[id] = entry
 			return s.saveLocked(idx)
 		}
-		// 最后一个引用消失：索引与字节一起删。先删索引再删字节——反过来时崩在中间
-		// 会留下「索引有、磁盘无」，取回路径就会报 ErrNotFound 而不是走 GC。
+		// 最后一个引用消失：索引先落盘，字节在锁内 rename 到 trash、锁外再删。
 		delete(idx.Entries, id)
-		orphan = true
-		return s.saveLocked(idx)
+		if err := s.saveLocked(idx); err != nil {
+			return err
+		}
+		cleanup = s.stageRemoveObjects([]string{id})
+		return nil
 	}()
-	if err != nil || !orphan {
+	if err != nil || cleanup == nil {
 		return err
 	}
-	// 删字节是 I/O，放到锁外（见 DropKey 的说明）。
-	s.removeObjects([]string{id})
+	cleanup()
 	return nil
 }
 
@@ -762,7 +797,7 @@ func (s *Store) DropKey(key string) error {
 	if key == "" {
 		return nil
 	}
-	var orphans []string
+	var cleanup func()
 	err := func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -770,6 +805,7 @@ func (s *Store) DropKey(key string) error {
 		if err != nil {
 			return err
 		}
+		var orphans []string
 		changed := false
 		for id, entry := range idx.Entries {
 			if !entry.Refs[key] {
@@ -787,12 +823,18 @@ func (s *Store) DropKey(key string) error {
 		if !changed {
 			return nil
 		}
-		return s.saveLocked(idx)
+		if err := s.saveLocked(idx); err != nil {
+			return err
+		}
+		cleanup = s.stageRemoveObjects(orphans)
+		return nil
 	}()
 	if err != nil {
 		return err
 	}
-	s.removeObjects(orphans)
+	if cleanup != nil {
+		cleanup()
+	}
 	return nil
 }
 
@@ -807,16 +849,48 @@ func (s *Store) DropKey(key string) error {
 //
 // 删失败只忽略：索引里已经没有它们了——留下的是几个没人引用的孤儿文件，
 // 比「因为删不掉而让整个接口报错」轻得多（用户已经点过删除了）。
-func (s *Store) removeObjects(ids []string) {
-	for _, id := range ids {
-		if path, err := s.objectPath(id); err == nil {
-			_ = os.Remove(path)
+// stageRemoveObjects 在**持 s.mu 期间**调用：把待删 blob 与别名目录原子挪进
+// `<root>/.trash-<rand>/`，释放正式路径名，返回一个在锁外执行的清理函数。
+//
+// 为什么先 rename 到 trash：如果只在锁内删索引、放锁后再 Remove 原路径，另一个并发的
+// Put/PutStream 可能恰好在两者之间 stat 到旧文件还在而跳过写盘、提交了引用，随后被这次
+// 迟到的 Remove 把文件删掉（TOCTOU 竞态）。rename 一旦在锁内完成，旧路径名立即释放，
+// 后续 Put 要么在锁内看到它已不存在而重新写入，要么看到已提交的新引用，两条路都安全。
+func (s *Store) stageRemoveObjects(ids []string) func() {
+	if len(ids) == 0 {
+		return func() {}
+	}
+	trashDir := filepath.Join(s.root, fmt.Sprintf(".trash-%d-%d", s.now().UnixNano(), len(ids)))
+	moved := make([]string, 0, len(ids))
+	ensureTrash := func() bool {
+		if _, err := os.Stat(trashDir); errors.Is(err, os.ErrNotExist) {
+			_ = os.MkdirAll(trashDir, 0o700)
 		}
-		// 可读别名整个目录删（见上面的说明）。
+		return true
+	}
+	for i, id := range ids {
+		if path, err := s.objectPath(id); err == nil {
+			if _, err := os.Lstat(path); err == nil && ensureTrash() {
+				dst := filepath.Join(trashDir, fmt.Sprintf("b%d", i))
+				if err := os.Rename(path, dst); err == nil {
+					moved = append(moved, dst)
+				}
+			}
+		}
 		if dir, err := s.readableDir(id); err == nil {
-			_ = os.RemoveAll(dir)
+			if _, err := os.Lstat(dir); err == nil && ensureTrash() {
+				dst := filepath.Join(trashDir, fmt.Sprintf("d%d", i))
+				if err := os.Rename(dir, dst); err == nil {
+					moved = append(moved, dst)
+				}
+			}
 		}
 	}
+	if len(moved) == 0 {
+		_ = os.Remove(trashDir)
+		return func() {}
+	}
+	return func() { _ = os.RemoveAll(trashDir) }
 }
 
 // readableDir 返回一份字节的可读别名目录：`<root>/files/<前2位>/<sha>`。
@@ -838,6 +912,7 @@ func (s *Store) readableDir(id string) (string, error) {
 // 不回来（清了浏览器数据、换了设备），这条引用就永远没人来 Unref。没有这一步，
 // 数据目录只增不减。
 func (s *Store) Sweep() (int, error) {
+	var cleanupSweep func()
 	if s.ttl <= 0 {
 		return 0, nil
 	}
@@ -866,13 +941,18 @@ func (s *Store) Sweep() (int, error) {
 		if len(orphans) == 0 {
 			return nil
 		}
-		return s.saveLocked(idx)
+		if err := s.saveLocked(idx); err != nil {
+			return err
+		}
+		cleanupSweep = s.stageRemoveObjects(orphans)
+		return nil
 	}()
 	if err != nil {
 		return 0, err
 	}
-	// 删字节放到锁外（见 DropKey 的说明）。
-	s.removeObjects(orphans)
+	if cleanupSweep != nil {
+		cleanupSweep()
+	}
 	// 索引外的孤儿字节：索引损坏过、或历史上某次 removeObjects 与 Put 撞在
 	// 一起（内容寻址的 ABA）都会留下「磁盘有、索引没有」的 blob。只按 idx.Entries
 	// 遍历的回收**永远看不到它们**，于是它们会永久占着数据目录。
@@ -993,6 +1073,7 @@ func (s *Store) Stats() (count int, bytes int64, err error) {
 //
 // 这个判据只依赖索引，不读磁盘、不猜内容，所以不会误伤。
 func (s *Store) DeleteOrphans() (count int, bytes int64, err error) {
+	var cleanup func()
 	var orphans []string
 	err = func() error {
 		s.mu.Lock()
@@ -1012,13 +1093,18 @@ func (s *Store) DeleteOrphans() (count int, bytes int64, err error) {
 		if len(orphans) == 0 {
 			return nil
 		}
-		return s.saveLocked(idx)
+		if err := s.saveLocked(idx); err != nil {
+			return err
+		}
+		cleanup = s.stageRemoveObjects(orphans)
+		return nil
 	}()
 	if err != nil {
 		return 0, 0, err
 	}
-	// 删字节在锁外（见 DropKey 的说明：os.Remove 是 I/O，不能持锁做）。
-	s.removeObjects(orphans)
+	if cleanup != nil {
+		cleanup()
+	}
 	return len(orphans), bytes, nil
 }
 
@@ -1105,16 +1191,26 @@ func HasSentRef(entry indexEntry) bool {
 
 // loadLocked 读索引；文件不存在时返回空表。调用方必须持锁。
 func (s *Store) loadLocked() (*indexFile, error) {
+	// 指纹校验：文件 mtime/size 没变就用内存副本，不重解析；外部手改 index.json
+	// （如测试模拟损坏）时也能立即感知重读。
+	if s.memIdxLoaded {
+		if st, err := os.Stat(s.index); err == nil &&
+			st.ModTime().UnixNano() == s.memIdxMod && st.Size() == s.memIdxSize {
+			return cloneIndexFile(s.memIdx), nil
+		}
+	}
 	idx := &indexFile{Version: indexVersion, Entries: map[string]indexEntry{}}
 	data, err := os.ReadFile(s.index)
 	if errors.Is(err, os.ErrNotExist) {
-		return idx, nil
+		s.recordMemIdxLocked(idx)
+		return cloneIndexFile(s.memIdx), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("attachstore: 读取索引 %s: %w", s.index, err)
 	}
 	if len(data) == 0 {
-		return idx, nil
+		s.recordMemIdxLocked(idx)
+		return cloneIndexFile(s.memIdx), nil
 	}
 	if err := json.Unmarshal(data, idx); err != nil {
 		// 索引坏了仍让功能继续（返回空表而不是错误，因为「读不出索引」比「没有附件」
@@ -1128,12 +1224,40 @@ func (s *Store) loadLocked() (*indexFile, error) {
 		// idx.Entries，索引里没有的条目永远不在清理范围内。孤儿字节现在由
 		// `sweepOrphanObjects` 按目录扫描兜底（见 Sweep）。
 		s.quarantineIndexLocked()
-		return &indexFile{Version: indexVersion, Entries: map[string]indexEntry{}}, nil
+		idx = &indexFile{Version: indexVersion, Entries: map[string]indexEntry{}}
+		s.recordMemIdxLocked(idx)
+		return cloneIndexFile(s.memIdx), nil
 	}
 	if idx.Entries == nil {
 		idx.Entries = map[string]indexEntry{}
 	}
-	return idx, nil
+	s.recordMemIdxLocked(idx)
+	return cloneIndexFile(s.memIdx), nil
+}
+
+// recordMemIdxLocked 更新内存索引缓存与对应磁盘文件指纹。
+func (s *Store) recordMemIdxLocked(idx *indexFile) {
+	s.memIdx = cloneIndexFile(idx)
+	s.memIdxLoaded = true
+	s.memIdxMod, s.memIdxSize = 0, -1
+	if st, err := os.Stat(s.index); err == nil {
+		s.memIdxMod = st.ModTime().UnixNano()
+		s.memIdxSize = st.Size()
+	}
+}
+
+// cloneIndexFile 深拷贝索引（Refs map 单独拷），避免持有索引的一方修改共享内存。
+func cloneIndexFile(in *indexFile) *indexFile {
+	out := &indexFile{Version: indexVersion, Entries: make(map[string]indexEntry, len(in.Entries))}
+	for id, e := range in.Entries {
+		refs := make(map[string]bool, len(e.Refs))
+		for k, v := range e.Refs {
+			refs[k] = v
+		}
+		e.Refs = refs
+		out.Entries[id] = e
+	}
+	return out
 }
 
 // quarantineIndexLocked 把解析失败的索引改名留档，避免下一次写盘把它覆盖掉。
@@ -1159,5 +1283,6 @@ func (s *Store) saveLocked(idx *indexFile) error {
 	if err := atomicfile.WriteJSON(s.index, idx, atomicfile.Options{Perm: 0o600}); err != nil {
 		return fmt.Errorf("attachstore: 写入索引 %s: %w", s.index, err)
 	}
+	s.recordMemIdxLocked(idx)
 	return nil
 }
