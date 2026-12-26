@@ -37,9 +37,9 @@ type sessionForgeBindings struct {
 }
 
 type forgeBindingsFile struct {
-	Tracked   []string                         `json:"tracked"`
-	Dismissed []string                         `json:"dismissed"`
-	Sessions  map[string]sessionForgeBindings  `json:"sessions,omitempty"`
+	Tracked   []string                        `json:"tracked"`
+	Dismissed []string                        `json:"dismissed"`
+	Sessions  map[string]sessionForgeBindings `json:"sessions,omitempty"`
 }
 
 var forgeBindMu sync.Mutex
@@ -290,8 +290,8 @@ type bashCmdEntry struct {
 }
 
 var forgeObserveState = struct {
-	mu      sync.Mutex
-	pending map[string]map[string]bashCmdEntry // sid -> toolUseID -> entry
+	mu       sync.Mutex
+	pending  map[string]map[string]bashCmdEntry // sid -> toolUseID -> entry
 	inflight map[string]bool                    // sid|branch 正在后台查推送分支
 }{pending: map[string]map[string]bashCmdEntry{}, inflight: map[string]bool{}}
 

@@ -5,10 +5,10 @@
 package bot
 
 import (
-	"net"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"

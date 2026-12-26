@@ -1,0 +1,106 @@
+# 基本 CI：后端（gofmt / go vet / go test）、前端（类型检查 / vitest）、
+# 以及一次完整的 `make dev` 构建（前端 → 内嵌 → 单二进制）。
+#
+# 本地验收仍然是 `make test` / `make vet` / `make test-frontend`；
+# 这里把同一条路在干净的 runner 上再走一遍，防止「本机能过、别人机器不过」。
+# 注意：runner 的时区是 UTC、git 默认分支可能是 main——测试里不要依赖
+# 本机的 Asia/Shanghai 或 master。
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          # go.mod 没有 go.sum（零第三方依赖），缓存键只能挂在 go.mod 上。
+          cache-dependency-path: backend/go.mod
+
+      - name: gofmt
+        working-directory: backend
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件需要 gofmt："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: backend
+        run: go vet ./...
+
+      - name: go test
+        working-directory: backend
+        # 与 Makefile 的 test-backend 保持同一个超时上限。
+        run: go test -timeout 120s ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          # 本地开发是 26.x（LTS）；vitest 5 / jsdom 31 要求 ≥22.22。
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: npm ci
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: type-check
+        working-directory: frontend
+        run: npm run type-check
+
+      - name: vitest
+        working-directory: frontend
+        run: npx vitest run
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # 先按 lockfile 装死，再 `make dev`：Makefile 里的 `npm install` 在
+      # node_modules 已满足 package.json 时不会再升级，构建才是可复现的。
+      - name: npm ci
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      # 端到端验证构建链：vite build → 拷入 embed → go build 出单二进制。
+      - name: make dev
+        run: make dev
+
+      - name: 产物存在
+        # 只查文件，不真跑：不带参数启动会去 bind socket、等信号，在 CI 里只会挂住。
+        run: test -s ./bin/ccweb && ls -lh ./bin/ccweb

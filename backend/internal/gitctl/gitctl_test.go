@@ -366,7 +366,10 @@ func TestLogPaginationAndBranchFilter(t *testing.T) {
 		t.Skip("没有 git")
 	}
 	dir := t.TempDir()
-	runGitTest(t, dir, "init", "-q")
+	// 分支名必须显式指定：`git init` 的初始分支取 `init.defaultBranch`，
+	// 没配过 git 的机器（CI runner）给的是 master、配过的可能是 main，
+	// 而下面几处断言写死了 master。
+	runGitTest(t, dir, "init", "-q", "-b", "master")
 	runGitTest(t, dir, "config", "user.email", "test@example.com")
 	runGitTest(t, dir, "config", "user.name", "Test")
 	commit := func(name string) {

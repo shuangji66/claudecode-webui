@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { SchedulePage } from "./SchedulePage";
 import { useAppStore } from "../../store/useAppStore";
 import { useScheduleStore, type ScheduleDraft } from "../../store/useScheduleStore";
+import { browserTimeZone } from "../../lib/scheduleRule";
 import type { ScheduleTask } from "../../transport/types";
 
 const task: ScheduleTask = {
@@ -86,7 +87,9 @@ describe("SchedulePage", () => {
     // 点标签文字与右侧时区：都不该打开面板。
     fireEvent.click(within(dialog).getByText("时间"));
     expect(screen.queryAllByRole("button", { name: "09" })).toHaveLength(0);
-    fireEvent.click(within(dialog).getByText("Asia/Shanghai"));
+    // 新建任务的时区取自**运行环境的浏览器时区**（`browserTimeZone()`），
+    // 写死 Asia/Shanghai 的话在 UTC 的 CI runner 上取不到这个文本。
+    fireEvent.click(within(dialog).getByText(browserTimeZone() || "服务器时区"));
     expect(screen.queryAllByRole("button", { name: "09" })).toHaveLength(0);
   });
 
