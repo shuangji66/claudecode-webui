@@ -399,6 +399,15 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 
 ## 5. 与社区项目的关系
 
+**本机对照用的 DSH 源码就在工作区根目录下的 `dsh/`**（`deepseek-ai/deepseek-harness`
+完整 git 仓库）。它写在 `.gitignore` 的 `/dsh/` 里，所以**不带路径的 Grep / Glob / `rg`
+搜不到它**——「参考 DSH」「看看 DSH 怎么做的」时，直接把搜索路径显式指向 `dsh`
+（Grep / Glob 传 `path: "dsh"`，Bash 用 `rg ... dsh/` 或 `ls dsh/packages/...`）。
+**不要去 `/tmp` 找旧 checkout / 解压包，也不要跑去上级目录 `../dsh`**
+（那只是 npm 装的 `@deepseek-ai/*` 依赖目录，不是完整 monorepo 源码仓库）。
+`DSH-better-sidebar` 插件源码不在工作区里（`../dsh` 里也只有 DSH 本体、没有它）；
+确需对照时浅拉一份临时目录、用完即删，不要长期丢在 `/tmp`。
+
 参考过 `sugyan/claude-code-webui`（MIT）与 `wbopan/cui`（Apache-2.0）的**设计意图**
 （消息分类、工具卡片分级展示、审批面板层级）。两者都是 React 且已归档，
 协议版本也停留在旧格式（`patterns: ["Bash(ls:*)"]`），因此**没有复用其代码**；
