@@ -167,7 +167,16 @@ src/
   lib/heroDots.ts      新对话页背景人像点阵：base64 位图 → 圆点（覆盖率 8 档，纯函数）
   lib/heroDots.data.ts 点阵数据（**生成物**，由 scripts/README.md 的步骤从一张立绘转出）
   assets/claude-code.svg 品牌图标：左侧栏 / 鉴权页品牌标记 + 浏览器标签页图标（index.html 的 favicon）
-  store/useAppStore.ts zustand 全局状态（只做状态搬运）
+  store/useAppStore.ts zustand 全局状态入口（**仍是唯一一个 store 实例**，只装配 slices、绑定跨模块句柄、再导出兼容符号；`useAppStore` 的名字与全部 action/字段不变，不要在别处另建 store）
+  store/appTypes.ts    AppState 接口与 SettingsPatch / InfoResponse / ConnInfo 等公共类型（经 useAppStore 再导出）
+  store/slices/        useAppStore 的 action 分片工厂（ui / settings / workspace / sessionLifecycle / conversation / prompt / event 七组，签名都是 `(set, get)`、挂在同一个 store 上）
+  store/sessionRuntime.ts 跨模块共享的模块级内存表与计数器容器（eventSeq / appliedSeq / hydrated / 在途 promise Map 等，不进 state）；**改模块级状态必须同步进 useAppStore 的 `__resetSyncState`**
+  store/wsRegistry.ts  会话 WS 客户端 Map（`clients` / `sysChanBox`）与连接表测试钩子
+  store/streamBatch.ts 流式增量按帧合并队列（只合 `content_block_delta`，其余帧先 flush）
+  store/sessionSync.ts WS 重连水位 / epoch / 补发窗口 / 转录重读与 `purgeSession` 的模块级清理
+  store/liveReconcileStore.ts 「本机以为在跑、后端没了」的 HTTP 核对收口（对应 lib/liveReconcile 的 store 接线）
+  store/historyAttach.ts 磁盘补读：子代理累计用量、实时行号回填、`/goal` 尾行与启动注入轮询
+  store/ 其余小组件   appStorage（activeId/草稿标记 localStorage 读写）、sessionMisc（审批草稿清理 / 单行补丁记账）、newChatModeSync（新对话页模式收敛）、promptEcho（echo 载荷解析）、runtimeNotice（托管运行时横幅合成）、systemChannel（系统通道 WS）
   store/liveState.ts   按会话存的过程态：沉默计时 / 「CLI 在本地干活」（压缩中、hook）。
                        **不进 zustand state**——每条流式帧都会写它，进了 state 就是每条帧
                        多一轮无关渲染；读它的 TurnTimer 自己每秒 tick，模块级 Map 足够
