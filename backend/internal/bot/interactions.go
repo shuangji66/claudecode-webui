@@ -340,6 +340,41 @@ func (s *Supervisor) handleTextInteraction(b Bot, in Inbound) bool {
 	return true
 }
 
+// finishPendingCardVerdict 把指定审批的卡片就地更新成「已在别处结束」的结论（不阻塞主流程）。
+func (s *Supervisor) finishPendingCardVerdict(requestID, verdict string) {
+	s.finishPendingCard(requestID, verdict)
+}
+
+// removeSessionCards 清掉某会话还没处理完的卡片与文字交互（会话关闭时用），返回卡片 key 列表供异步更新。
+func (s *Supervisor) removeSessionCards(sessionID string) []string {
+	if sessionID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	var reqIDs []string
+	for id, pc := range s.cards {
+		if pc.sessionID == sessionID {
+			reqIDs = append(reqIDs, id)
+		}
+	}
+	for key, list := range s.interactions {
+		kept := list[:0]
+		for _, it := range list {
+			if it != nil && it.sessionID == sessionID {
+				continue
+			}
+			kept = append(kept, it)
+		}
+		if len(kept) == 0 {
+			delete(s.interactions, key)
+		} else {
+			s.interactions[key] = kept
+		}
+	}
+	s.mu.Unlock()
+	return reqIDs
+}
+
 // finishPendingCard 在文字回复处理完审批 / 提问后，把已经发出的卡片就地更新成结论
 // （摘掉还能再点的按钮）；没有发过卡片（文字提示路径）时是 no-op。
 func (s *Supervisor) finishPendingCard(requestID, verdict string) {

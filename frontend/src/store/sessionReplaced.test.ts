@@ -102,3 +102,31 @@ describe("session.replaced（/clear 换 id）", () => {
     expect(useAppStore.getState().activeId).toBe(OLD);
   });
 });
+
+  it("清空时丢弃流式队列中残留增量，flush 后不重建旧桶气泡", async () => {
+    const { streamQueue } = await import("./streamBatch");
+    streamQueue.set(OLD, [{
+      kind: "cli",
+      seq: 999,
+      data: { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "幽灵残片" } } },
+    } as never]);
+    useAppStore.getState().applyEvent(OLD, { kind: "session.replaced", data: { from: OLD, to: NEW } });
+    await new Promise((r) => setTimeout(r, 50));
+    const items = useAppStore.getState().items[OLD];
+    const texts = JSON.stringify(items ?? []);
+    expect(texts).not.toContain("幽灵残片");
+  });
+
+  it("序号早于已处理实时帧的迟到快照不覆盖当前 ready 状态", async () => {
+    useAppStore.setState({ states: { [OLD]: "ready" } });
+    // 模拟客户端已知最大序号 = 10，而快照 seq=3 且还带着旧 busy 状态。
+    const { eventSeq } = await import("./sessionRuntime");
+    eventSeq.set(OLD, 10);
+    useAppStore.getState().applyEvent(OLD, {
+      kind: "session.snapshot",
+      seq: 3,
+      data: { info: { state: "busy", mode: "default" }, seq: 3 },
+    });
+    expect(useAppStore.getState().states[OLD]).toBe("ready");
+    eventSeq.delete(OLD);
+  });

@@ -203,7 +203,12 @@ type Supervisor struct {
 	// 入队即返回：同一聊天内保持顺序（避免并发建对话/写绑定），跨聊天并发。
 	inboxMu sync.Mutex
 	inbox   map[string]*inboxQueue
+	// inboxStopped 记录最近一次 stopBot 的时间：停用前排入 inbox、停用后才轮到消费的
+	// 消息按入队时间比对直接丢弃（不影响单测直接调用 handleInbound 的路径）。
+	inboxStopped map[string]time.Time
 }
+
+const maxInboxPerChat = 64
 
 type inboxQueue struct {
 	mu      sync.Mutex
@@ -212,8 +217,9 @@ type inboxQueue struct {
 }
 
 type inboundJob struct {
-	b  Bot
-	in Inbound
+	b      Bot
+	in     Inbound
+	atUnix int64
 }
 
 // enqueueInbound 把一条入站消息放进它所属聊天的串行队列（不阻塞调用方）。
@@ -226,7 +232,11 @@ func (s *Supervisor) enqueueInbound(b Bot, in Inbound) {
 		s.inbox[key] = q
 	}
 	q.mu.Lock()
-	q.items = append(q.items, inboundJob{b: b, in: in})
+	if len(q.items) >= maxInboxPerChat {
+		// 队列积压达到上限时丢弃最旧的一条，防开放群刷屏导致内存无限增长与无限延迟。
+		q.items = q.items[1:]
+	}
+	q.items = append(q.items, inboundJob{b: b, in: in, atUnix: time.Now().UnixMilli()})
 	start := !q.running
 	if start {
 		q.running = true
@@ -255,7 +265,7 @@ func (s *Supervisor) enqueueInbound(b Bot, in Inbound) {
 			q.items = q.items[1:]
 			q.mu.Unlock()
 			s.inboxMu.Unlock()
-			s.handleInbound(job.b, job.in)
+			s.handleInboundAt(job.b, job.in, job.atUnix)
 		}
 	}()
 }
@@ -464,6 +474,29 @@ func (s *Supervisor) SetPermissionNotifier(n PermissionNotifier) {
 	s.mu.Lock()
 	s.notifier = n
 	s.mu.Unlock()
+}
+
+// OnPermissionResolved 清理指定审批在 IM 侧的残留：删除按钮卡片与文字审批状态。
+//
+// 用户在 Web 端批准/拒绝、CLI 撤回审批或中断整轮时会广播 permission.resolved；
+// 此前只有 Web 端撤卡，IM 卡片按钮还亮着、文字审批状态残留满 30 分钟——用户随后说
+// 「好」「取消」会被当成审批回复吞掉，根本到不了模型。
+func (s *Supervisor) OnPermissionResolved(requestID string) {
+	if requestID == "" {
+		return
+	}
+	s.removeTextInteractionByRequest(requestID)
+	// 异步更新卡片去掉按钮（UpdateCard 走外部网络，不能阻塞会话事件回调）。
+	go s.finishPendingCard(requestID, "已在其他端处理或已失效")
+}
+
+// OnSessionClosed 清理某会话结束时仍挂着的 IM 审批卡片与文字交互。
+func (s *Supervisor) OnSessionClosed(sessionID string) {
+	ids := s.removeSessionCards(sessionID)
+	for _, id := range ids {
+		id := id
+		go s.finishPendingCard(id, "会话已结束，审批已失效")
+	}
 }
 
 // OnSessionTurnEnd 是 Deliverer 的回合结束回调实现：会话正常结束一轮时读答案并发回去。
@@ -1202,7 +1235,26 @@ func (s *Supervisor) stopBot(id string) {
 	delete(s.cancel, id)
 	delete(s.refs, id)
 	delete(s.running, id)
+	if s.inboxStopped == nil {
+		s.inboxStopped = make(map[string]time.Time)
+	}
+	s.inboxStopped[id] = time.Now()
 	s.mu.Unlock()
+	// 清掉这个机器人还没消费的入站队列：否则停用/删除后后台仍继续投递、烧模型 token。
+	s.inboxMu.Lock()
+	for key, q := range s.inbox {
+		q.mu.Lock()
+		filtered := q.items[:0]
+		for _, job := range q.items {
+			if job.b.ID != id {
+				filtered = append(filtered, job)
+			}
+		}
+		q.items = filtered
+		q.mu.Unlock()
+		_ = key
+	}
+	s.inboxMu.Unlock()
 	if c != nil {
 		c()
 	}
@@ -1230,6 +1282,7 @@ func (s *Supervisor) startBot(b Bot) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel[b.ID] = cancel
 	s.refs[b.ID] = ref
+	delete(s.inboxStopped, b.ID)
 	s.mu.Unlock()
 
 	s.store.SetState(b.ID, StateConnecting, "")
@@ -1336,6 +1389,19 @@ func isFatalAuth(err error) bool {
 // **任何聊天都会投递**，不再有「未绑定就丢弃」：用户在平台上把机器人拉进群的那一刻
 // 就开始生效，chat id 由事件带进来。绑定只用来覆盖工作区（「这个群写到另一个项目」）。
 func (s *Supervisor) handleInbound(b Bot, in Inbound) {
+	s.handleInboundAt(b, in, 0)
+}
+
+func (s *Supervisor) handleInboundAt(b Bot, in Inbound, enqueueAtMs int64) {
+	// 连接是在启动时用当时的 Bot 快照拉起来的；这期间用户可能在 BOT 页改了名称 /
+	// 默认设置 / 用户身份授权。从 store 取最新的一份，别用旧快照回复。
+	// 若这条消息在 stopBot 之前就已排进队列（b 传入的仍是连接时的快照），直接丢弃不投递。
+	s.mu.Lock()
+	stoppedAt := s.inboxStopped[b.ID]
+	s.mu.Unlock()
+	if !stoppedAt.IsZero() && enqueueAtMs > 0 && enqueueAtMs <= stoppedAt.UnixMilli() {
+		return
+	}
 	// 连接是在启动时用当时的 Bot 快照拉起来的；这期间用户可能在 BOT 页改了名称 /
 	// 默认设置 / 用户身份授权。从 store 取最新的一份，别用旧快照回复。
 	if fresh, ok := s.store.Get(b.ID); ok {

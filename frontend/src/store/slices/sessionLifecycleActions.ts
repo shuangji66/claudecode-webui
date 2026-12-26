@@ -4,7 +4,7 @@ import type { AppState, StoreSet } from "../appTypes";
 import { token, writeActiveId, writeDraftNewChat } from "../appStorage";
 import type { HistoryPage } from "../appTypes";
 import { refreshSubagentUsage } from "../historyAttach";
-import { reconcileLive, sessionLiveOnServer } from "../liveReconcileStore";
+import { reconcileLive, sessionLiveOnServer , withTimeout } from "../liveReconcileStore";
 import { resolveNewChatMode } from "../newChatModeSync";
 import { dropAskDrafts, upsertConversation } from "../sessionMisc";
 import { historyPromises, hydrated, restartPromises, resumePromises, runtimeBoxes, runtimeCounters, spawnPromises } from "../sessionRuntime";
@@ -498,7 +498,8 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
           // 那时接上去才能看到这一轮的实时流，否则界面只有磁盘上的历史。
           const transcript = loadTranscript();
           historyPromises.set(id, transcript);
-          await transcript;
+          // 超时兜底：半开 TCP / NAS 休眠挂起 fetch 时，20s 后强制结束本次回放并撤回 settling 标记。
+          await withTimeout(transcript, 20_000, "加载对话历史");
           /**
            * 这条对话现在有没有进程。
            *

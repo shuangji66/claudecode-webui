@@ -408,6 +408,7 @@ func main() {
 			// 没打开这条对话的标签页收不到）。显式发 0：会话已从 manager 摘掉，
 			// 让它自己去查只会查不到而当作「不知道」。
 			srv.BroadcastSessionAttention(sid, 0)
+			srv.HandleBotPermissionLifecycle(ev.Kind, sid, ev.Data)
 		case session.KindPermission, session.KindPermissionResolved:
 			// 审批请求到达时 CLI 正停在 can_use_tool 上等回包：此刻拍下文件工具
 			// 目标的内容一定是改前状态（不依赖 assistant 帧与执行之间的时间差）。
@@ -431,6 +432,9 @@ func main() {
 			// IM 侧：这条会话是从某个聊天投出去的，就把审批也通知到那边
 			// （群聊只发一句话的提醒，单聊按机器人配置决定发不发按钮，见 bot.Supervisor）。
 			// **只在「新出现一条审批」时发**：resolved 不是需要人做的事。
+			if ev.Kind == session.KindPermissionResolved {
+				srv.HandleBotPermissionLifecycle(ev.Kind, sid, ev.Data)
+			}
 			if ev.Kind == session.KindPermission {
 				if n, ok := gateway.BotPermissionNotice(sid, ev.Data); ok {
 					go func() {

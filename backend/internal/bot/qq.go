@@ -464,6 +464,7 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 			Username     string `json:"username"`
 		} `json:"author"`
 		Attachments []qqAttachment `json:"attachments"`
+		MessageType int            `json:"message_type"`
 		MsgElements []qqElement    `json:"msg_elements"`
 	}
 	if err := json.Unmarshal(d, &ev); err != nil || ev.ID == "" {
@@ -493,7 +494,12 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 	default:
 		return Inbound{}, false
 	}
-	in.Media = qqAppendUniqueMedia(qqMediaOf(ev.Attachments), qqContentMedia(ev.Content))
+	// 只有 QQ 合并转发聊天记录（message_type=102）的正文才会包含平台生成的 [附件N] URL 行；
+	// 普通文本里伪造该格式不能触发附件下载（防 SSRF）。
+	in.Media = qqMediaOf(ev.Attachments)
+	if ev.MessageType == 102 {
+		in.Media = qqAppendUniqueMedia(in.Media, qqContentMedia(ev.Content))
+	}
 	// 引用：把被引用的正文与附件一并带上（只认第一层，不递归展开更早的引用——
 	// 那会让上下文无限膨胀，而且用户引用的就是那一条）。
 	if len(ev.MsgElements) > 0 {
@@ -535,7 +541,9 @@ func qqQuoteOf(elements []qqElement) (string, []Media) {
 			texts = append(texts, s)
 		}
 		media = qqAppendUniqueMedia(media, qqMediaOf(el.Attachments))
-		media = qqAppendUniqueMedia(media, qqContentMedia(el.Content))
+		if el.MessageType == 102 {
+			media = qqAppendUniqueMedia(media, qqContentMedia(el.Content))
+		}
 		// 嵌套一层（引用里还带引用）：文字带上，附件也带上，但不再往下钻。
 		if len(el.MsgElements) > 0 {
 			nestedText, nestedMedia := qqQuoteOf(el.MsgElements)

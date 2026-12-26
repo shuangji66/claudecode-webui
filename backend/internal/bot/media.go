@@ -22,9 +22,12 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -76,7 +79,117 @@ func NormalizeInboundLimits(l InboundLimits) InboundLimits {
 // 超时给 30 秒（与 dsh 的 `media.timeoutMs` 默认 30s 同一条）：这些是平台给的临时
 // 链接，正常几 MB 的图几秒就下来了；超过 30 秒基本是链接失效或网络问题，继续等只
 // 会把整条消息卡住（supervisor 那边投递的上下文是 90 秒，取媒体的时间要从里面扣）。
-var inboundHTTP = &http.Client{Timeout: 30 * time.Second}
+// inboundHTTP 下载 QQ / 钉钉等直链媒体：必须做公网 IP 围栏与逐跳重定向复检。
+// 否则 QQ 转发记录里的伪造 URL 或平台跳转链接可以让主进程去抓 169.254.169.254、127.0.0.1
+// 或内网服务（SSRF），取回的字节还会落盘成附件让模型读取。
+var inboundHTTP = newInsecureMediaHTTPClient()
+
+func newInsecureMediaHTTPClient() *http.Client {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	tr := base.Clone()
+	if !ok || tr == nil {
+		tr = &http.Transport{}
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	// DialContext 里先解析全部 IP 并逐个校验公网地址，再对校验过的 IP 拨号：防 DNS rebinding TOCTOU。
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, errors.New("媒体地址未解析到 IP")
+		}
+		for _, ip := range ips {
+			if !mediaPublicIP(ip) {
+				return nil, fmt.Errorf("媒体下载目标不允许内网/非公开地址: %s", ip.String())
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if derr == nil {
+				return conn, nil
+			}
+			lastErr = derr
+		}
+		return nil, lastErr
+	}
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("媒体下载重定向超过 5 跳")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("媒体下载拒绝跳转到非 http(s) 地址")
+			}
+			if err := mediaCheckHostPublic(req.Context(), req.URL.Hostname()); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
+}
+
+func mediaCheckHostPublic(ctx context.Context, host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return errors.New("媒体地址缺少主机名")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !mediaPublicIP(ip) {
+			return fmt.Errorf("媒体下载目标不允许内网/非公开地址: %s", host)
+		}
+		return nil
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return fmt.Errorf("媒体地址解析失败: %s", host)
+	}
+	for _, ip := range ips {
+		if !mediaPublicIP(ip) {
+			return fmt.Errorf("媒体下载目标不允许内网/非公开地址: %s", ip.String())
+		}
+	}
+	return nil
+}
+
+// mediaPublicIP 拒绝所有非公网单播段（与 internal/fetch 的 isPublicIP 规则对齐）。
+func mediaPublicIP(ip net.IP) bool {
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// CGNAT 100.64/10、文档段 192.0.2/24、198.51.100/24、203.0.113/24、198.18/15、192.0.0/24。
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return false
+		}
+		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+			return false
+		}
+		if ip4[0] == 192 && (ip4[1] == 0 || ip4[1] == 2) {
+			return false
+		}
+		if ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100 {
+			return false
+		}
+		if ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113 {
+			return false
+		}
+	}
+	// IPv6 文档段 2001:db8::/32 与多播。
+	if ip.To4() == nil && len(ip) == net.IPv6len && ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x0d && ip[3] == 0xb8 {
+		return false
+	}
+	return true
+}
 
 // 媒体种类。
 //
@@ -308,7 +421,12 @@ func downloadMediaWith(ctx context.Context, client *http.Client, rawURL string, 
 		return req, nil
 	})
 	if err != nil {
-		return nil, "", err
+		// 不把 *url.Error（含带 rkey/签名 token 的完整 URL）原样往上抛进对话与转录。
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.Err != nil {
+			return nil, "", fmt.Errorf("媒体下载失败: %w", ue.Err)
+		}
+		return nil, "", errors.New(scrubMediaURLError(err.Error(), rawURL))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -322,4 +440,11 @@ func downloadMediaWith(ctx context.Context, client *http.Client, rawURL string, 
 		return nil, "", fmt.Errorf("超过 %s", humanBytes(limit))
 	}
 	return body, resp.Header.Get("Content-Type"), nil
+}
+
+func scrubMediaURLError(text, rawURL string) string {
+	if rawURL != "" && strings.Contains(text, rawURL) {
+		return strings.ReplaceAll(text, rawURL, "<媒体地址>")
+	}
+	return "媒体下载失败"
 }

@@ -144,11 +144,25 @@ export function ensureLiveConnection(get: () => AppState, id: string): void {
  * 失败按「没进程」处理：连一条 404 的 WS 只会让客户端按退避无限重连，
  * 比「这一轮看不到实时流、刷新一下就有」更糟。
  */
+// 用于给 /api/sessions 请求配序号：后发出的请求获胜，晚回来的旧请求不覆盖新 sessions。
+let sessionsSeq = 0;
+/** 请求超时包装：防半开网络下 fetch 永远 pending 导致调用方卡死。 */
+export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(label + " 超时（" + ms + "ms）")), ms);
+    p.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
 export async function sessionLiveOnServer(id: string): Promise<boolean> {
   try {
-    const r = await apiFetch<{ sessions: SessionInfo[] }>("/api/sessions");
+    const seq = ++sessionsSeq;
+    const r = await withTimeout(apiFetch<{ sessions: SessionInfo[] }>("/api/sessions"), 15_000, "读取会话状态");
     const list = r.sessions ?? [];
-    appStore.setState({ sessions: list });
+    if (seq === sessionsSeq) appStore.setState({ sessions: list });
     return list.some((s) => s.id === id);
   } catch {
     return false;
@@ -172,7 +186,8 @@ export async function reconcileLive(get: () => AppState): Promise<void> {
   if (reconciling) return;
   reconciling = true;
   try {
-    const r = await apiFetch<{ sessions: SessionInfo[] }>("/api/sessions");
+    const seq = ++sessionsSeq;
+    const r = await withTimeout(apiFetch<{ sessions: SessionInfo[] }>("/api/sessions"), 15_000, "核对会话状态");
     const list = r.sessions ?? [];
     const live = list.map((s) => ({ id: s.id, state: s.state ?? "" }));
     // **用 `alive` 而不是 `status === "open"`**：半开的连接（`readyState` 还是 OPEN，
@@ -200,7 +215,7 @@ export async function reconcileLive(get: () => AppState): Promise<void> {
       fixed.add(id);
     }
     // 会话列表整份对齐：它同时是侧栏 live/state 的回落来源（`sessionRunning`）。
-    appStore.setState({ sessions: list });
+    if (seq === sessionsSeq) appStore.setState({ sessions: list });
     adoptLiveSession(get);
     applyLiveFixes(get, fixes);
   } catch {

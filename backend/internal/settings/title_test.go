@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -453,9 +454,9 @@ func assertTitleInputContains(t *testing.T, body map[string]any, want string) {
 
 // 调用方已经取消（对话被关掉 / 被新 prompt 顶掉）时不再重试：再发一次只是白烧 token。
 func TestGenerateTitleStopsRetryingWhenCanceled(t *testing.T) {
-	calls := 0
+	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		_, _ = w.Write([]byte(`{"content":[{"type":"thinking"}],"stop_reason":"max_tokens"}`))
 	}))
 	defer srv.Close()
@@ -467,17 +468,16 @@ func TestGenerateTitleStopsRetryingWhenCanceled(t *testing.T) {
 	}
 	// 取消发生在发请求之前时，第一次请求本身就打不出去（0 次）；打出去了也只会 1 次。
 	// 关键是**不能变成 2 次**——那说明退回那一档又白烧了一轮。
-	if calls > 1 {
-		t.Fatalf("取消后不该重试，实际请求 %d 次", calls)
+	if calls.Load() > 1 {
+		t.Fatalf("取消后不该重试，实际请求 %d 次", calls.Load())
 	}
 }
 
 // 单次尝试超时（不是调用方取消）要退回重试——这是最常见的真实失败之一。
 func TestGenerateTitleRetriesOnAttemptTimeout(t *testing.T) {
-	calls := 0
+	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		if calls.Add(1) == 1 {
 			// 第一次拖过 TitleTimeout，让这次尝试自己超时。
 			time.Sleep(TitleTimeout + 200*time.Millisecond)
 			return
@@ -493,7 +493,7 @@ func TestGenerateTitleRetriesOnAttemptTimeout(t *testing.T) {
 	if title != "修复登录崩溃" {
 		t.Fatalf("title = %q", title)
 	}
-	if calls != 2 {
-		t.Fatalf("应重试一次，实际 %d 次", calls)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("应重试一次，实际 %d 次", got)
 	}
 }

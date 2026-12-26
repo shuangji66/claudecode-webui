@@ -341,7 +341,15 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 	defer resp.Body.Close()
 	ticketBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		return withAuth(fmt.Errorf("bot/dingtalk: 注册连接被拒（%s）: %s", resp.Status, truncate(string(ticketBody), 200)), resp.StatusCode)
+		err := fmt.Errorf("bot/dingtalk: 注册连接被拒（%s）: %s", resp.Status, truncate(string(ticketBody), 200))
+		err = withAuth(err, resp.StatusCode)
+		// 钉钉注册接口对参数/凭据配置错误也回 HTTP 400（util.go withAuth 注释明确「按调用点单独包」）：
+		// 只看响应 JSON 里的结构化 code 字段，含鉴权/参数码时包 ErrAuth，避免 supervisor 无限重连停在「连接中」。
+		// 绝不凭 400 这个数字盲判——路由不存在的 400 或偶发网关 400 仍允许重试。
+		if resp.StatusCode == http.StatusBadRequest && dingtalk400IsConfigError(ticketBody) {
+			return fmt.Errorf("%w: %w", ErrAuth, err)
+		}
+		return err
 	}
 	var tk dingtalkTicket
 	if err := json.Unmarshal(ticketBody, &tk); err != nil || tk.Endpoint == "" || tk.Ticket == "" {
@@ -962,4 +970,24 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// dingtalk400IsConfigError 解析钉钉错误响应里的 code 字段，判断是否为参数/凭据类配置错误。
+func dingtalk400IsConfigError(body []byte) bool {
+	var payload struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || payload.Code == "" {
+		return false
+	}
+	code := strings.ToLower(payload.Code)
+	return strings.Contains(code, "invalidparameter") ||
+		strings.Contains(code, "invalid_parameter") ||
+		strings.Contains(code, "authentication") ||
+		strings.Contains(code, "invalidaccess") ||
+		strings.Contains(code, "invalidappkey") ||
+		strings.Contains(code, "invalidclientid") ||
+		strings.Contains(code, "appkey") ||
+		strings.Contains(code, "appsecret") ||
+		strings.Contains(code, "clientid")
 }

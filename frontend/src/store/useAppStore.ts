@@ -170,6 +170,13 @@ export function __resetSyncState(): void {
   serverConversations.clear();
   // 残留的会话客户端会在下一个用例的 reconcileLive 里被当成「后端没了」或反过来
   // 挡住 startSession；测试间必须清掉。
+  for (const c of clients.values()) {
+    try {
+      c.close();
+    } catch {
+      // 测试清理绝不让异常冒泡
+    }
+  }
   clients.clear();
   modeSyncBox.task = null;
   // 几种「请某某做一件事」的请求序号：只增不减，跨用例不清没有害处，

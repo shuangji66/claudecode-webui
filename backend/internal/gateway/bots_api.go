@@ -23,6 +23,7 @@ import (
 
 	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/protocol"
+	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/history"
@@ -754,4 +755,24 @@ func mustUUID() string {
 		return ""
 	}
 	return id
+}
+
+// HandleBotPermissionLifecycle 把会话层的审批结束/会话关闭事件转给 IM supervisor 清理残留卡片与文字交互。
+// 在 main.go 的 manager 事件回调里调用（不在会话读循环上阻塞：内部对网络更新走异步 goroutine）。
+func (s *Server) HandleBotPermissionLifecycle(kind, sessionID string, data json.RawMessage) {
+	sup := s.d.BotsSupervisor
+	if sup == nil {
+		return
+	}
+	switch kind {
+	case session.KindClosed:
+		sup.OnSessionClosed(sessionID)
+	case session.KindPermissionResolved:
+		var payload struct {
+			RequestID string `json:"request_id"`
+		}
+		if json.Unmarshal(data, &payload) == nil && payload.RequestID != "" {
+			sup.OnPermissionResolved(payload.RequestID)
+		}
+	}
 }

@@ -4,7 +4,11 @@ import type { WireEvent } from "../transport/types";
 
 export const streamBox: { flushing: boolean } = { flushing: false };
 /** 由 store 入口注入 applyEvent，避免 flushStreamQueue 反向 import useAppStore。 */
-export const streamDeps: { applyEvent: (sid: string, ev: WireEvent) => void } = { applyEvent: () => {} };
+export const streamDeps: { applyEvent: (sid: string, ev: WireEvent) => void } = {
+  applyEvent: () => {
+    throw new Error("streamDeps.applyEvent 尚未绑定（useAppStore 未完成初始化）");
+  },
+};
 
 /**
  * 流式增量的按帧合并队列（消费方是 `applyEvent` 的入队分支与 `flushStreamQueue`）。
