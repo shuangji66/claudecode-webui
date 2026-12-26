@@ -19,7 +19,8 @@ var spaFS = webui.FS
 // `/app/ccweb/session/xx` 这种多级路径，`./assets/x.js` 就会解析到
 // `/app/ccweb/session/assets/x.js`。注入 <base> 后所有相对路径都以 baseurl 为基准。
 //
-// TCP 直连通道的 baseurl 是空串（根路径），此时不注入 <base>，相对路径原样生效。
+// TCP 直连通道的 baseurl 是空串（根路径），此时仍注入 `<base href="/">`：SPA 多级路由
+// （如 `/oauth/mcp/callback`）下不注入会让相对资源按文档目录解析而 404。
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	root, err := spaFS()
 	if err != nil {

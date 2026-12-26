@@ -315,8 +315,12 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	s.trackTCPConn(r, nil, conn)
 	c := newWSClient(conn, reader, "")
-	defer c.close()
+	defer func() {
+		s.untrackTCPConn(conn)
+		c.close()
+	}()
 
 	att, err := s.terminals.Attach(id)
 	if err != nil {
@@ -362,10 +366,11 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	clientDone := make(chan struct{})
 	go func() {
 		defer close(clientDone)
+		msgReader := &wsframe.Reader{}
 		for {
 			// 前端每 25 秒发一次 ping；两分钟没有上行帧视为连接已死。
 			_ = c.conn.SetReadDeadline(time.Now().Add(readIdleTimeout))
-			op, payload, err := wsframe.ReadMessage(c.r, 1<<20)
+			op, payload, err := msgReader.ReadMessage(c.r, 1<<20)
 			if err != nil {
 				return
 			}
@@ -464,8 +469,9 @@ func rejectTerminalWS(w http.ResponseWriter, r *http.Request, reason, message st
 // 出队写出的时间（wsClient.close 会立刻关 socket，不等发送队列排空）。
 func waitClientClose(c *wsClient) {
 	_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	msgReader := &wsframe.Reader{}
 	for {
-		op, payload, err := wsframe.ReadMessage(c.r, 1<<20)
+		op, payload, err := msgReader.ReadMessage(c.r, 1<<20)
 		if err != nil {
 			return
 		}

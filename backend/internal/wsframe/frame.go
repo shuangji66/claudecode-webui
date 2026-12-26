@@ -115,39 +115,91 @@ func ReadFrame(r io.Reader, maxPayload int) (Frame, error) {
 // ReadMessage 读取一条完整消息（自动聚合分片），返回 opcode 与载荷。
 // 控制帧（close/ping/pong）会原样返回，不参与聚合。
 func ReadMessage(r io.Reader, maxBytes int) (op byte, payload []byte, err error) {
+	// 无状态入口保留给一次性读取调用；需要处理分片中途 Ping/Pong 的连接读循环
+	// 应使用带状态缓冲的 Reader（见 Reader 注释）。
+	var rr Reader
+	return rr.ReadMessage(r, maxBytes)
+}
+
+// Reader 是一个连接一条读循环专用的消息聚合器。
+//
+// 为什么需要它：RFC 6455 §5.4 允许在分片数据帧之间插入 Ping/Pong/Close 控制帧，
+// 例如对端发送大消息分多片、中途发 Ping 保活。旧版 ReadMessage 在中间遇到非
+// continuation 帧直接报协议错误断开连接；若简单跳过 Ping 不回 Pong，客户端会以为
+// 链路已死。Reader 在聚合中途遇到控制帧时，把未完成的分片暂存在内部并立即返回该
+// 控制帧（调用方照常回 Pong），下一次调用再接着聚合剩余 continuation 分片。
+type Reader struct {
+	op      byte
+	buf     []byte
+	partial bool
+}
+
+// ReadMessage 读取下一条完整消息（或穿插的控制帧）。
+func (r *Reader) ReadMessage(rd io.Reader, maxBytes int) (op byte, payload []byte, err error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxMessageBytes
 	}
-	f, err := ReadFrame(r, maxBytes)
-	if err != nil {
-		return 0, nil, err
-	}
-	if f.Op >= OpClose {
-		return f.Op, f.Payload, nil
-	}
-	op = f.Op
-	buf := append([]byte(nil), f.Payload...)
-	for !f.Fin {
-		// 剩余预算必须显式判：ReadFrame 把 <=0 当成「未指定」并重置为
-		// DefaultMaxMessageBytes，预算耗尽时反而允许下一片先分配 16MB
-		// （终端 1MB 上限会被放大成 16MB 分配）。
-		remaining := maxBytes - len(buf)
-		if remaining <= 0 {
-			return 0, nil, ErrTooLarge
-		}
-		f, err = ReadFrame(r, remaining)
+	var buf []byte
+	// 若上次返回穿插的控制帧时已有未完成分片，接着从它继续读；否则先读首帧。
+	if !r.partial {
+		f, err := ReadFrame(rd, maxBytes)
 		if err != nil {
 			return 0, nil, err
 		}
+		if f.Op >= OpClose {
+			return f.Op, f.Payload, nil
+		}
+		r.op = f.Op
+		r.buf = append([]byte(nil), f.Payload...)
+		r.partial = !f.Fin
+		if f.Fin {
+			op, payload := r.op, r.buf
+			r.resetPartial()
+			return op, payload, nil
+		}
+	}
+	op = r.op
+	buf = r.buf
+	fin := !r.partial
+	for !fin {
+		// 剩余预算必须显式判：ReadFrame 把 <=0 当成「未指定」并重置为
+		// DefaultMaxMessageBytes，预算耗尽时反而允许下一片先分配 16MB。
+		remaining := maxBytes - len(buf)
+		if remaining <= 0 {
+			r.resetPartial()
+			return 0, nil, ErrTooLarge
+		}
+		f, err := ReadFrame(rd, remaining)
+		if err != nil {
+			r.resetPartial()
+			return 0, nil, err
+		}
+		if f.Op >= OpClose {
+			// 控制帧穿插在分片之间：暂存已完成分片并立刻把控制帧交回调用方。
+			r.op = op
+			r.buf = buf
+			r.partial = true
+			return f.Op, f.Payload, nil
+		}
 		if f.Op != OpContinuation {
+			r.resetPartial()
 			return 0, nil, errors.New("wsframe: expected continuation frame")
 		}
 		buf = append(buf, f.Payload...)
 		if len(buf) > maxBytes {
+			r.resetPartial()
 			return 0, nil, ErrTooLarge
 		}
+		fin = f.Fin
 	}
+	r.resetPartial()
 	return op, buf, nil
+}
+
+func (r *Reader) resetPartial() {
+	r.op = 0
+	r.buf = nil
+	r.partial = false
 }
 
 // Encode 把一条消息编成单个未掩码的 FIN 帧（服务端 → 客户端）。

@@ -7,9 +7,9 @@ import { ensureLiveConnection, reconcileLive } from "../liveReconcileStore";
 import { defaultPermissionModeFor } from "../newChatModeSync";
 import { type WirePromptEcho, appendSnapshotEchoes, promptEchoFromWire } from "../promptEcho";
 import { dropAskDrafts, noteConversationPatch } from "../sessionMisc";
-import { attentionAt, awaitingReplay, eventEpoch, eventSeq, historyRefresh, pendingLive, windowTimedOut } from "../sessionRuntime";
+import { attentionAt, awaitingReplay, eventEpoch, eventSeq, historyPromises, historyRefresh, pendingLive, resumePromises, runtimeCounters, windowTimedOut } from "../sessionRuntime";
 import { endSyncWindow, flushLive, markApplied, newerUsage, replayTranscript, resetSyncWatermark, syncMissedEvents } from "../sessionSync";
-import { STREAM_BATCH_MAX, flushStreamQueue, isStreamDelta, scheduleStreamFlush, streamBox, streamQueue } from "../streamBatch";
+import { STREAM_BATCH_MAX, dropStreamQueue, flushStreamQueue, isStreamDelta, scheduleStreamFlush, streamBox, streamQueue } from "../streamBatch";
 import { clients } from "../wsRegistry";
 
 import { clearAskProgress } from "../../lib/askDrafts";
@@ -249,6 +249,9 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
           // 沙箱那套集合里——直接写进 modes，下拉就是个列表里没有的 value。
           // 后端 `session.resolveReportedMode` 已经折过一道，这里兜的是「刷新页面后
           // 只拿到 init」的情况（那时 modes 是空的，init 是唯一来源）。
+          const knownSeq = eventSeq.get(sid) ?? 0;
+          const snapSeq = typeof data?.seq === "number" ? data.seq : knownSeq;
+          const staleStateSnapshot = snapSeq < knownSeq;
           const reported = data?.info?.mode || data?.init?.current_permission_mode;
           if (reported) {
             // 「界面上选的那一档」取**这条对话的**记录，不是全局默认（见 ChatPane 里那段）。
@@ -259,7 +262,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
               defaultPermissionModeFor(get().settings);
             const mode = foldReportedMode(reported, wanted);
             // 只在真的变了时写：这个分支在每次重连都会跑，无条件 set 会触发无谓渲染。
-            if (get().modes[sid] !== mode) set((s) => ({ modes: { ...s.modes, [sid]: mode } }));
+            if (get().modes[sid] !== mode && !staleStateSnapshot) set((s) => ({ modes: { ...s.modes, [sid]: mode } }));
           }
           // 后端会把「还没决定」的审批一起发过来：重连/刷新后必须能继续点，
           // 否则 CLI 一直挂着等回包，而界面上找不到入口。
@@ -288,7 +291,10 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
             liveTasks: { ...s.liveTasks, [sid]: tasks },
             conversations: s.conversations.map((c) => (c.id === sid ? { ...c, agents, jobs } : c)),
           }));
-          if (data?.info?.state) {
+          // 若快照的 seq 早于本连接已处理的实时事件序号，说明快照生成后又到了新事件
+          // （典型：先读到 busy、回合随后 ready 再播快照），绝不能用旧 state 覆盖当前状态，
+          // 否则客户端会卡在 busy 且因 seq 已对齐而不再补发（P1 竞态）。
+          if (data?.info?.state && !staleStateSnapshot) {
             const state = data.info.state;
             set((s) => ({
               states: { ...s.states, [sid]: state },
@@ -403,6 +409,11 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
           const to = data?.to;
           if (!to || to === sid) return;
           const old = sid;
+          // /clear 等于作废旧会话的在途「打开」意图与缓存 promise：不清的话，卡在 await 上的
+          // openConversation(old) 回来后 seq 仍等于 openSeq，会把界面拉回已清空的旧墓碑并无限重连。
+          runtimeCounters.openSeq += 1;
+          resumePromises.delete(old);
+          historyPromises.delete(old);
           // 浏览器里存的那份 active id 也要跟着换：不换的话刷新页面会按旧 id 恢复，
           // 后端那边对话已经在新 id 上，界面就落回一条「用户以为已经清空」的旧转录。
           if (readActiveId() === old) writeActiveId(to);
@@ -443,6 +454,21 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
             activeId: s.activeId === old ? to : s.activeId,
             sessions: s.sessions.map((x) => (x.id === old ? { ...x, id: to } : x)),
           }));
+          // 清掉旧 id 的模块级水位与攒着未落地的流式队列：否则 32ms 后 flushStreamQueue(old)
+          // 会把残留 delta 写进已清空的旧桶，重开旧历史时拼出幽灵气泡。
+          dropStreamQueue(old);
+          endSyncWindow(old);
+          eventSeq.delete(old);
+          eventEpoch.delete(old);
+          pendingLive.delete(old);
+          windowTimedOut.delete(old);
+          // 旧 id 的回放中标记一并撤掉，避免切回旧 id 时残留 settling。
+          set((s) => {
+            if (!s.replayingHistory[old]) return {};
+            const nextReplay = { ...s.replayingHistory };
+            delete nextReplay[old];
+            return { replayingHistory: nextReplay };
+          });
           // 新 id 要连上自己的 WS 才能收后续事件。
           void get().connect(to);
           // 侧栏列表里那条对话的 id 已经变了，重拉一次拿到新 id 与标题。

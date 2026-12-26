@@ -69,6 +69,40 @@ type wsClient struct {
 	// 推送——看起来就是「改完文件，Git 面板一直不动」。
 	watchAlias  map[string]string
 	watchCancel context.CancelFunc
+
+	// modeReqMu / modeReqRunning / modePending 合并同一条连接上的连续切档请求：
+	// 每次切档最长等 ModeTimeout(10s)，无限制起 goroutine 会在连点时堆积上千个。
+	modeReqMu      sync.Mutex
+	modeReqRunning bool
+	modePending    string
+}
+
+// enqueuePermissionMode 把一次切档请求合并进当前在途切档 worker：若已有 worker 在跑，
+// 只更新 pending 目标（保留最新一次），不新起 goroutine。
+func (c *wsClient) enqueuePermissionMode(mode string, run func(mode string)) {
+	c.modeReqMu.Lock()
+	if c.modeReqRunning {
+		c.modePending = mode
+		c.modeReqMu.Unlock()
+		return
+	}
+	c.modeReqRunning = true
+	c.modeReqMu.Unlock()
+	go func() {
+		next := mode
+		for {
+			run(next)
+			c.modeReqMu.Lock()
+			if c.modePending == "" {
+				c.modeReqRunning = false
+				c.modeReqMu.Unlock()
+				return
+			}
+			next = c.modePending
+			c.modePending = ""
+			c.modeReqMu.Unlock()
+		}
+	}()
 }
 
 // addWatch 记录一个要盯的仓库；返回 true 表示这条连接还没有监督协程，需要启动。
@@ -357,8 +391,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		topic = systemTopic
 	}
 	c := newWSClient(conn, reader, topic)
+	s.trackTCPConn(r, nil, conn)
 	s.d.Hub.Subscribe(topic, c)
 	defer func() {
+		s.untrackTCPConn(conn)
 		// 从所有 topic 退订（不依赖客户端记的 topic）：`/clear` 换 id 时 hub.Rekey
 		// 与 Retopic 之间有一个窗口，按旧 topic 退订会漏掉新 topic 里的自己。
 		s.d.Hub.UnsubscribeClient(c)
@@ -369,9 +405,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	// 系统通道没有会话快照：连上即可用，首次状态由前端启动时的 /api/claude/status 拉。
 	if sess == nil {
+		msgReader := &wsframe.Reader{}
 		for {
 			_ = c.conn.SetReadDeadline(time.Now().Add(readIdleTimeout))
-			op, payload, err := wsframe.ReadMessage(c.r, wsframe.DefaultMaxMessageBytes)
+			op, payload, err := msgReader.ReadMessage(c.r, wsframe.DefaultMaxMessageBytes)
 			if err != nil {
 				return
 			}
@@ -389,6 +426,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 先发快照：后加入的连接也能立刻渲染出历史与 UI 目录。
+	// **snapSeq 必须先于 State()/Mode() 读取**：反之若读完 busy 后回合结束广播 ready(seq=N)，
+	// 随后才读到 Seq()=N，旧 busy 快照会带着新序号落到实时 ready 之后，导致客户端覆盖回 busy
+	// 且因 seq 已覆盖而不再 sync 补发。先读 snapSeq 可保证 snapSeq <= 状态对应序号（宁旧勿新）。
+	snapSeq := sess.Seq()
 	snapshotData := map[string]any{
 		"info": map[string]any{
 			"id":    id,
@@ -411,7 +452,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		// 压缩误报成「上游 Ns 没有响应」。
 		"busy": sess.LocalBusy(),
 		// seq/epoch 是会话的事件序号与身份：前端拿它当基准，下一次重连据此补空缺。
-		"seq":   sess.Seq(),
+		"seq":   snapSeq,
 		"epoch": sess.Epoch(),
 	}
 	// 用量投影（对齐 DSH）：上下文占用 / 会话累计 / 解码速度由 host 结算并落盘，
@@ -430,9 +471,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	msgReader := &wsframe.Reader{}
 	for {
 		_ = c.conn.SetReadDeadline(time.Now().Add(readIdleTimeout))
-		op, payload, err := wsframe.ReadMessage(c.r, wsframe.DefaultMaxMessageBytes)
+		op, payload, err := msgReader.ReadMessage(c.r, wsframe.DefaultMaxMessageBytes)
 		if err != nil {
 			return
 		}
@@ -638,34 +680,34 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		}
 	case "permission_mode":
 		// **不能在这个读循环上等 CLI 的回包**（SetPermissionMode 会等，最长 ModeTimeout）。
-		// 读循环是每条连接单线程的：等的时候同一连接后面的帧全被挡住，而其中最要命的
-		// 是审批回包——CLI 可能正挂在 can_use_tool 上等它，于是「切模式」要等审批、
-		// 「审批」要等切模式，白等一个超时。
-		// 前端本来就不等这个结果：模式以 CLI 上报的 system/status 为准，
-		// 失败用 error 事件回（writeFrame 只入队，从别的 goroutine 调是安全的）。
-		go func(id, mode string) {
+		// 同一条连接连续点击只保留最新意图合并执行，避免堆积大量等待 modeReqMu 的 goroutine。
+		curMode := cmd.Mode
+		c.enqueuePermissionMode(curMode, func(mode string) {
+			if c.closed.Load() {
+				return
+			}
 			if err := sess.SetPermissionMode(mode); err != nil {
+				select {
+				case <-c.done:
+					return
+				default:
+				}
 				s.sendError(c, err.Error())
 				return
 			}
-			// 记进对话元数据：沙箱是进程启动参数，这条对话下次被拉起时按哪个档位起
-			// 由这里决定。不记的话，「切了仅查看 → 空闲回收 → 重开」会静默退回全局
-			// 默认，而界面上什么都没变（见 conversation.Record.PermissionMode）。
-			//
-			// **还没有记录的对话不是失败**：新建后还没发过消息的空对话按约定不落
-			// 元数据（见 AGENTS 4.4），它的档位此刻只体现在进程与 `settings.permission_mode`
-			// 上，下一次建会话时按后者起。把 ErrNotFound 报成「保存权限档位失败」的话，
-			// 这个错误会以一条 `error` 事件进消息流，而 `isNewChat` 的判据是「本地有没有
-			// 内容」——那条空对话就此不再算空对话，再点「新对话」会又建一条，侧栏里
-			// 堆出一串同名「新对话」（截图复现过）。所以这里只吞掉「记录还不存在」，
-			// 真写到一半失败（磁盘满、JSON 坏掉）照旧要报出来。
+			// 记进对话元数据（ErrNotFound 按空对话约定忽略，详见上方注释）。
 			if s.d.Conversations != nil && id != "" {
 				if err := s.d.Conversations.SetPermissionMode(id, mode); err != nil &&
 					!errors.Is(err, conversation.ErrNotFound) {
+					select {
+					case <-c.done:
+						return
+					default:
+					}
 					s.sendError(c, "保存权限档位失败: "+err.Error())
 				}
 			}
-		}(id, cmd.Mode)
+		})
 		return
 	case "permission":
 		if cmd.RequestID == "" || cmd.Allow == nil {

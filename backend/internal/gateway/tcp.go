@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/settings"
 )
 
@@ -29,6 +31,12 @@ type tcpState struct {
 	port int
 	// lastErr 是最近一次 bind 失败的原因；成功后清空。
 	lastErr string
+
+	// conns 按 http.Server 记录已 hijack 的 TCP WebSocket 底层连接：
+	// http.Server.Close() 不会关闭 StateHijacked 连接，关闭端口访问时必须显式关掉它们，
+	// 且只关属于旧 srv 的连接，避免 StopTCPGracefully 延迟期间重开的新连接被误杀。
+	conns   map[*http.Server]map[net.Conn]struct{}
+	connsMu sync.Mutex
 }
 
 // configuredTCPPort 返回设置里要求的 TCP 端口。
@@ -68,9 +76,14 @@ func (s *Server) ListenTCP(port int) error {
 		s.tcp.mu.Unlock()
 		return fmt.Errorf("gateway: 监听 TCP %s: %w", addr, err)
 	}
-	srv := &http.Server{
+	var srv *http.Server
+	srv = &http.Server{
 		Handler:           s.TCPHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
+			// 记录连接所属的 *http.Server，关闭旧 server 时只断它的 WS 连接。
+			return context.WithValue(ctx, tcpServerKey{}, srv)
+		},
 	}
 
 	s.tcp.mu.Lock()
@@ -126,8 +139,10 @@ func (s *Server) CloseTCP() {
 	if ln != nil {
 		_ = ln.Close()
 	}
+	// 先关 tracked hijacked WS（含会话与终端通道），再关普通连接。
+	s.closeTrackedTCPConns(srvs)
 	for _, srv := range srvs {
-		// Close 会关闭 listener 与全部活动连接，正好是「关掉端口访问」的语义。
+		// Close 会关闭 listener 与普通活动连接，正好是「关掉端口访问」的语义。
 		_ = srv.Close()
 	}
 }
@@ -147,8 +162,70 @@ func (s *Server) StopTCPGracefully(delay time.Duration) {
 	}
 	go func() {
 		time.Sleep(delay)
+		// 只关属于旧 srvs 的 tracked 连接：delay 期间若用户重开了端口，
+		// 新 server 的新连接不在列表里，不会被这次延迟关闭误伤。
+		s.closeTrackedTCPConns(srvs)
 		for _, srv := range srvs {
 			_ = srv.Close()
 		}
 	}()
+}
+
+// trackTCPConn 把一条 TCP 通道上的 hijacked WebSocket 连接登记到它所属的 http.Server 名下。
+func (s *Server) trackTCPConn(r *http.Request, srv *http.Server, conn net.Conn) {
+	if channelOf(r) != authz.ChannelTCP || conn == nil {
+		return
+	}
+	if v, ok := r.Context().Value(tcpServerKey{}).(*http.Server); ok {
+		srv = v
+	}
+	if srv == nil {
+		return
+	}
+	s.tcp.connsMu.Lock()
+	defer s.tcp.connsMu.Unlock()
+	if s.tcp.conns == nil {
+		s.tcp.conns = make(map[*http.Server]map[net.Conn]struct{})
+	}
+	m := s.tcp.conns[srv]
+	if m == nil {
+		m = make(map[net.Conn]struct{})
+		s.tcp.conns[srv] = m
+	}
+	m[conn] = struct{}{}
+}
+
+type tcpServerKey struct{}
+
+func (s *Server) untrackTCPConn(conn net.Conn) {
+	s.tcp.connsMu.Lock()
+	defer s.tcp.connsMu.Unlock()
+	for srv, m := range s.tcp.conns {
+		delete(m, conn)
+		if len(m) == 0 {
+			delete(s.tcp.conns, srv)
+		}
+	}
+}
+
+func (s *Server) closeTrackedTCPConns(srvs []*http.Server) {
+	targets := make(map[*http.Server]bool, len(srvs))
+	for _, srv := range srvs {
+		targets[srv] = true
+	}
+	s.tcp.connsMu.Lock()
+	var conns []net.Conn
+	for srv, m := range s.tcp.conns {
+		if !targets[srv] {
+			continue
+		}
+		for c := range m {
+			conns = append(conns, c)
+		}
+		delete(s.tcp.conns, srv)
+	}
+	s.tcp.connsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }

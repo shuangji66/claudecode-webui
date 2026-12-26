@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -790,8 +791,23 @@ func withBaseURL(base string, h http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		trimmed := strings.TrimPrefix(p, base)
+		// 在交给 ServeMux 前自己规范化路径：否则 `//api/info` 或 `/../api/info` 会被 ServeMux
+		// 回 307 到 `Location: /api/info`（丢失 base 前缀，浏览器跳出 /app/xxx 后 404）。
+		// 这里重定向时把 base 拼回去；裸前缀入口仍不跳转（保 query 凭据，见上方注释）。
+		if clean := path.Clean(trimmed); clean != trimmed {
+			target := base + clean
+			if strings.HasSuffix(trimmed, "/") && clean != "/" {
+				target += "/"
+			}
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+			return
+		}
 		r2 := r.Clone(r.Context())
-		r2.URL.Path = strings.TrimPrefix(p, base)
+		r2.URL.Path = trimmed
 		h.ServeHTTP(w, r2)
 	})
 }
