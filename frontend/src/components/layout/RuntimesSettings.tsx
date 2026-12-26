@@ -25,6 +25,7 @@ import { askConfirm } from "../common/SystemDialogs";
 import { Button } from "../common/Button";
 import { IconAlert, IconCheck, IconDownload, IconRefresh, IconTrash } from "../common/Icons";
 import { Section, SettingsPage } from "./settings/Section";
+import { useSettingsNotice } from "./settings/SettingsToast";
 import { openAppSettings } from "../../lib/openSettings";
 import type {
   BuiltinRuntimeId,
@@ -310,7 +311,7 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
   },
   {
     id: "gh",
-    title: (t) => t("GitHub CLI（gh）", "GitHub CLI (gh)"),
+    title: (t) => t("GitHub CLI（gh）（可选）", "GitHub CLI (gh) (optional)"),
     description: (t) =>
       t(
         "GitHub 变更请求（PR）跟踪与查询依赖的命令行工具，建议通过「设置 → 加速」配置 HTTP 代理下载。装好后在右侧栏「设置 → 代码托管」里登录。",
@@ -326,7 +327,7 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
   },
   {
     id: "glab",
-    title: (t) => t("GitLab CLI（glab）", "GitLab CLI (glab)"),
+    title: (t) => t("GitLab CLI（glab）（可选）", "GitLab CLI (glab) (optional)"),
     description: (t) =>
       t(
         "GitLab 合并请求（MR）跟踪与查询依赖的命令行工具，建议通过「设置 → 加速」配置 HTTP 代理下载。装好后在右侧栏「设置 → 代码托管」里登录。",
@@ -358,7 +359,8 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
 /** 内置项 flags → 本地化警告文案。 */
 function builtinWarnings(item: BuiltinRuntimeItem, t: Translate): string[] {
   const out: string[] = [];
-  if (item.check_error) out.push(t(`检查更新失败：${item.check_error}`, `Update check failed: ${item.check_error}`));
+  // 未安装的运行时不做更新检查：历史遗留的 check_error 也不在行上提示。
+  if (item.installed && item.check_error) out.push(t(`检查更新失败：${item.check_error}`, `Update check failed: ${item.check_error}`));
   for (const f of item.flags ?? []) {
     if (f === "need_python") {
       out.push(t("先装 Python 解释器，再装库：库装在它的 venv 里。", "Install Python first: the libraries live in a venv built on it."));
@@ -416,6 +418,7 @@ export function RuntimesSettings() {
   const removeBuiltin = useRuntimeRegistryStore((s) => s.removeBuiltin);
   const removeCustom = useRuntimeRegistryStore((s) => s.removeCustom);
   const checkAll = useRuntimeRegistryStore((s) => s.checkAll);
+  const notify = useSettingsNotice();
 
   useEffect(() => {
     void load();
@@ -605,21 +608,22 @@ export function RuntimesSettings() {
   const checkAllUpdates = async () => {
     await checkAll();
     const st = useRuntimeRegistryStore.getState().snapshot?.builtin ?? [];
-    const updates = st
+    // 未安装的运行时不参与「已是最新 / 有更新」的判断与汇总提示。
+    const installedCheckable = st.filter((b) => b.installed && b.can_check);
+    if (installedCheckable.length === 0) return;
+    const updates = installedCheckable
       .filter((b) => b.update_available && b.latest && b.can_update)
       .map((b) => {
-        const label = b.id === "node" ? "Node.js" : b.id === "python" ? "Python" : b.id === "browser" ? "playwright" : b.id === "office" ? "libreoffice-kit" : b.id === "sandbox" ? "bubblewrap" : "fonts-noto-cjk";
+        const label = b.id === "node" ? "Node.js" : b.id === "python" ? "Python" : b.id === "browser" ? "playwright" : b.id === "office" ? "libreoffice-kit" : b.id === "sandbox" ? "bubblewrap" : b.id === "gh" ? "gh" : b.id === "glab" ? "glab" : "fonts-noto-cjk";
         return `${label} ${b.latest}`;
       });
-    const failed = st.some((b) => b.check_error) || Boolean(useRuntimeRegistryStore.getState().error);
+    const failed = installedCheckable.some((b) => b.check_error) || Boolean(useRuntimeRegistryStore.getState().error);
     if (failed) return;
-    useAppStore
-      .getState()
-      .showToast(
-        updates.length > 0
-          ? t(`发现可用更新：${updates.join("、")}`, `Updates available: ${updates.join(", ")}`)
-          : t("运行时已是最新（或部分尚未安装）", "Runtimes are up to date (or not installed yet)"),
-      );
+    notify(
+      updates.length > 0
+        ? t(`发现可用更新：${updates.join("、")}`, `Updates available: ${updates.join(", ")}`)
+        : t("已安装的运行时均为最新版本", "All installed runtimes are up to date"),
+    );
   };
 
   const hasAnyRunning = (snap?.builtin ?? []).some((b) => b.job?.running);

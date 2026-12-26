@@ -3,10 +3,14 @@ package runtimereg
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
+	"ccweb/backend/internal/clitool"
 	"ccweb/backend/internal/runtimebin"
 	"ccweb/backend/internal/sandboxbin"
 )
@@ -91,5 +95,61 @@ func TestCliToolItemsReflectRunningJob(t *testing.T) {
 		if b.ID != id || b.CanInstall != true || b.CanCancel != true {
 			t.Fatalf("%s item 基础字段不正确: %+v", id, b)
 		}
+	}
+}
+
+func TestCheckSkipsUninstalledRuntimes(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	// 把代理指向本测试服务器：任何外发请求都会被截住并计数。
+	clitool.SetProxySource(func() string { return srv.URL })
+	defer clitool.SetProxySource(nil)
+
+	dir := t.TempDir()
+	lang, err := runtimebin.Open(filepath.Join(dir, "runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 伪造已安装的 Node，其余（python / gh / glab / sandbox 托管二进制）都不装。
+	for _, p := range []string{lang.NodeBin(), lang.NpmBin()} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gh := clitool.New(clitool.ToolGH, filepath.Join(dir, "gh"))
+	glab := clitool.New(clitool.ToolGlab, filepath.Join(dir, "glab"))
+	sb := sandboxbin.New(filepath.Join(dir, "sandbox"))
+
+	r := New(Deps{Lang: lang, Sandbox: sb, GH: gh, Glab: glab})
+	ctx := context.Background()
+	r.CheckAll(ctx)
+
+	if gh.Status().CheckError != "" || glab.Status().CheckError != "" {
+		t.Fatalf("未安装的 gh/glab 不应产生 check_error: %q / %q", gh.Status().CheckError, glab.Status().CheckError)
+	}
+	if err := r.CheckOne(ctx, IDGlab); err != nil {
+		t.Fatalf("未安装的 glab CheckOne 应静默跳过，实际 %v", err)
+	}
+	if err := r.CheckOne(ctx, IDPython); err != nil {
+		t.Fatalf("未安装的 python CheckOne 应静默跳过，实际 %v", err)
+	}
+	if err := r.CheckOne(ctx, "bogus"); !errors.Is(err, ErrUnknownID) {
+		t.Fatalf("未知 id 仍应报 ErrUnknownID，实际 %v", err)
+	}
+
+	// 已安装的 Node 会被检查；gh / glab 仍未安装，不应被顺带检查。
+	if err := r.CheckOne(ctx, IDNode); err != nil {
+		t.Fatal(err)
+	}
+	if gh.Status().CheckError != "" || glab.Status().CheckError != "" || gh.Status().Latest != "" || glab.Status().Latest != "" {
+		t.Fatalf("gh/glab 未安装不应被 Node 检查顺带触发: %+v %+v", gh.Status(), glab.Status())
 	}
 }

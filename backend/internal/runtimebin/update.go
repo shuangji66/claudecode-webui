@@ -305,32 +305,46 @@ func (m *Manager) persistState() {
 // CheckUpdates 并发检查 Node.js(26.x) 与 Python(3.14.x) 的最新版本。
 // 每个运行时的失败各自记在 CheckError 里，不影响另一个；结果写回并持久化。
 func (m *Manager) CheckUpdates(ctx context.Context) {
+	m.CheckTargetUpdates(ctx, true, true)
+}
+
+// CheckTargetUpdates 只检查指定的那条通道（node / python）；没选中的通道不请求网络、不改状态。
+func (m *Manager) CheckTargetUpdates(ctx context.Context, node, python bool) {
 	var wg sync.WaitGroup
 	var nodeLatest, pyLatest string
 	var nodeErr, pyErr error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		nodeLatest, nodeErr = m.checkNodeLatest(ctx)
-	}()
-	go func() {
-		defer wg.Done()
-		pyLatest, pyErr = m.checkPythonLatest(ctx)
-	}()
+	if node {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			nodeLatest, nodeErr = m.checkNodeLatest(ctx)
+		}()
+	}
+	if python {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pyLatest, pyErr = m.checkPythonLatest(ctx)
+		}()
+	}
 	wg.Wait()
 
 	m.stateMu.Lock()
-	if nodeErr != nil {
-		m.nodeCheckErr = nodeErr.Error()
-	} else {
-		m.nodeCheckErr = ""
-		m.st.NodeLatest = nodeLatest
+	if node {
+		if nodeErr != nil {
+			m.nodeCheckErr = nodeErr.Error()
+		} else {
+			m.nodeCheckErr = ""
+			m.st.NodeLatest = nodeLatest
+		}
 	}
-	if pyErr != nil {
-		m.pythonCheckErr = pyErr.Error()
-	} else {
-		m.pythonCheckErr = ""
-		m.st.PythonLatest = pyLatest
+	if python {
+		if pyErr != nil {
+			m.pythonCheckErr = pyErr.Error()
+		} else {
+			m.pythonCheckErr = ""
+			m.st.PythonLatest = pyLatest
+		}
 	}
 	m.stateMu.Unlock()
 	m.persistState()

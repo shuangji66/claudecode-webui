@@ -417,52 +417,56 @@ func (r *Registry) Cancel(id string) error {
 }
 
 // CheckOne 检查指定内置运行时的最新版本（同步等待该通道检查完）。
+// **未安装的运行时直接跳过**：不发起网络请求，也不写 check_error。
 func (r *Registry) CheckOne(ctx context.Context, id string) error {
 	if err := r.validID(id); err != nil {
 		return err
 	}
 	switch id {
 	case IDSandbox:
-		if r.deps.Sandbox != nil {
+		if r.deps.Sandbox != nil && r.deps.Sandbox.Probe(ctx).Available {
 			r.deps.Sandbox.CheckUpdate(ctx)
 		}
 	case IDNode, IDPython:
 		if m := r.deps.Lang; m != nil {
-			// CheckUpdates 一次查 node+python 两条线；CheckOne 只挑一条查时仍走同一实现。
-			m.CheckUpdates(ctx)
+			if id == IDNode && m.NodeInstalled() {
+				m.CheckTargetUpdates(ctx, true, false)
+			} else if id == IDPython && m.PyInstalled() {
+				m.CheckTargetUpdates(ctx, false, true)
+			}
 		}
 	case IDBrowser:
-		if m := r.deps.Browser; m != nil {
+		if m := r.deps.Browser; m != nil && m.Status().Installed {
 			m.CheckUpdates(ctx)
 		}
 	case IDOffice:
-		if m := r.deps.Office; m != nil {
+		if m := r.deps.Office; m != nil && m.Installed() {
 			m.CheckUpdates(ctx)
 		}
 	case IDFonts:
 		if m := r.deps.Office; m != nil {
-			_ = m.CheckFontsUpdate(ctx)
+			if f := m.Status().Fonts; f != nil && f.Installed {
+				_ = m.CheckFontsUpdate(ctx)
+			}
 		}
 	case IDGh, IDGlab:
-		if m := r.CliTool(id); m != nil {
+		if m := r.CliTool(id); m != nil && m.Status().Installed {
 			m.CheckUpdate(ctx)
 		}
 	}
 	return nil
 }
 
-// CheckAll 并发检查全部支持检查更新的内置运行时，总超时由调用方 ctx 控制。
+// CheckAll 并发检查全部已安装且支持检查更新的内置运行时，总超时由调用方 ctx 控制。
 func (r *Registry) CheckAll(ctx context.Context) {
 	var wg sync.WaitGroup
-	// 语言通道 CheckUpdates 一次同时查 node+python，只调一次避免两路并发写 state。
-	for _, group := range [][]string{
-		{IDSandbox}, {IDNode}, {IDBrowser}, {IDOffice}, {IDFonts}, {IDGh}, {IDGlab},
-	} {
+	// CheckOne 内部各自只查已安装的那一项；node / python 并发写 state 由底层 stateMu / writeMu 保护。
+	for _, id := range []string{IDSandbox, IDNode, IDPython, IDBrowser, IDOffice, IDFonts, IDGh, IDGlab} {
 		wg.Add(1)
-		go func(ids []string) {
+		go func(id string) {
 			defer wg.Done()
-			_ = r.CheckOne(ctx, ids[0])
-		}(group)
+			_ = r.CheckOne(ctx, id)
+		}(id)
 	}
 	wg.Wait()
 }

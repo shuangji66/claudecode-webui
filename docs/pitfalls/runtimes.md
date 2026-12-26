@@ -19,6 +19,10 @@
   - 删 Node / Python / Python 库：也要跑 `EnsureOfficeMCP()`（Node 没了引擎同样起不来）；
   - 删托管 bubblewrap：前端在确认删除后若沙箱开关仍开着，走 `applySandbox(false)` 关沙箱并**重开存活会话**
     （沙箱是进程启动参数，不重开的话下一条 Bash 因缺 bwrap 直接失败）。
+- **页级「检查更新」只查已安装项**：后端 `CheckOne`/`CheckAll` 对未安装的内置项直接跳过（不请求网络、不写 `check_error`；
+  node / python 在 `runtimebin` 里各查各的通道，不互相顺带触发）；前端行上也不展示未安装项残留的 `check_error`，
+  汇总 toast 只统计 `installed && can_check` 的项，且走 `useSettingsNotice` 落在设置内容区顶部
+  （全局 `showToast` 的 `z-[46]` 会被设置弹窗 `z-50` 压住）。gh / glab 标题带「（可选）」标记。
 - 跨设备刷新走系统通道 `runtimes.changed`（只发不带载荷的通知，收到重拉 `/api/runtimes/registry`），
   前端处理在 `useAppStore.applyEvent` → `useRuntimeRegistryStore.load()`。
 

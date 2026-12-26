@@ -2,6 +2,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RuntimesSettings } from "./RuntimesSettings";
+import { SettingsToastProvider, SettingsToastViewport } from "./settings/SettingsToast";
 import { useRuntimeRegistryStore } from "../../store/useRuntimeRegistryStore";
 import { useAppStore } from "../../store/useAppStore";
 import { askConfirm } from "../common/SystemDialogs";
@@ -216,6 +217,13 @@ describe("RuntimesSettings 内置托管分区", () => {
     await waitFor(() => expect(runBuiltin).toHaveBeenCalledWith("browser", "prune"));
   });
 
+  it("gh / glab 标题带（可选）标记", () => {
+    setSnap(snapshot());
+    render(<RuntimesSettings />);
+    expect(screen.getByText("GitHub CLI（gh）（可选）")).toBeTruthy();
+    expect(screen.getByText("GitLab CLI（glab）（可选）")).toBeTruthy();
+  });
+
   it("页级「检查更新」调用统一 check 接口", async () => {
     const checkAll = vi.fn().mockResolvedValue(undefined);
     useRuntimeRegistryStore.setState({ checkAll, snapshot: snapshot() });
@@ -300,5 +308,86 @@ describe("RuntimesSettings 自定义添加分区", () => {
     fireEvent.click(Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!);
     await waitFor(() => expect(askConfirm).toHaveBeenCalled());
     expect(removeCustom).not.toHaveBeenCalled();
+  });
+});
+
+describe("RuntimesSettings 检查更新提示", () => {
+  it("提示弹在设置弹窗内容区顶部（SettingsToast），不走被弹窗压住的全局 toast", async () => {
+    const globalToast = vi.fn();
+    useAppStore.setState({ showToast: globalToast } as never);
+    setSnap(snapshot());
+    render(
+      <SettingsToastProvider>
+        <SettingsToastViewport />
+        <RuntimesSettings />
+      </SettingsToastProvider>,
+    );
+    fireEvent.click(screen.getByText("检查更新").closest("button")!);
+    await waitFor(() => expect(screen.getByText("已安装的运行时均为最新版本")).toBeTruthy());
+    expect(globalToast).not.toHaveBeenCalled();
+  });
+
+  it("未安装的运行时不产生行内检查失败提示，也不挡已安装项的检查结果", async () => {
+    setSnap(
+      snapshot([
+        { id: "gh", installed: false, check_error: "timeout" },
+        { id: "glab", installed: false, check_error: "connection refused" },
+      ]),
+    );
+    render(
+      <SettingsToastProvider>
+        <SettingsToastViewport />
+        <RuntimesSettings />
+      </SettingsToastProvider>,
+    );
+    expect(screen.queryByText(/检查更新失败/)).toBeNull();
+    fireEvent.click(screen.getByText("检查更新").closest("button")!);
+    await waitFor(() => expect(screen.getByText("已安装的运行时均为最新版本")).toBeTruthy());
+  });
+
+  it("有更新时汇总只列已安装且可更新的项（含 gh / glab 标签）", async () => {
+    setSnap(
+      snapshot([
+        { id: "node", update_available: true, latest: "26.16.0" },
+        { id: "gh", update_available: true, latest: "2.109.0" },
+        { id: "glab", installed: false, update_available: true, latest: "1.142.0" },
+      ]),
+    );
+    render(
+      <SettingsToastProvider>
+        <SettingsToastViewport />
+        <RuntimesSettings />
+      </SettingsToastProvider>,
+    );
+    fireEvent.click(screen.getByText("检查更新").closest("button")!);
+    await waitFor(() => expect(screen.getByText("发现可用更新：Node.js 26.16.0、gh 2.109.0")).toBeTruthy());
+  });
+
+  it("没有任何已安装的运行时时不弹「已是最新」提示", async () => {
+    setSnap(
+      snapshot(["sandbox", "node", "python", "libs", "browser", "office", "fonts", "gh", "glab"].map((id) => ({
+        id: id as BuiltinRuntimeId,
+        installed: false,
+      }))),
+    );
+    render(
+      <SettingsToastProvider>
+        <SettingsToastViewport />
+        <RuntimesSettings />
+      </SettingsToastProvider>,
+    );
+    let finish!: () => void;
+    const pending = new Promise<void>((r) => { finish = r; });
+    const checkAllMock = useRuntimeRegistryStore.getState().checkAll as ReturnType<typeof vi.fn>;
+    checkAllMock.mockImplementation(async () => {
+      useRuntimeRegistryStore.setState({ checking: true });
+      await pending;
+      useRuntimeRegistryStore.setState({ checking: false });
+    });
+    fireEvent.click(screen.getByText("检查更新").closest("button")!);
+    await waitFor(() => expect(screen.getByText("检查中…")).toBeTruthy());
+    finish();
+    await waitFor(() => expect(screen.getByText("检查更新")).toBeTruthy());
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 });
