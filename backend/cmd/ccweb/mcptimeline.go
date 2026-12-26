@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/timeline"
@@ -29,7 +30,8 @@ const timelineInstructions = "内置持久任务树（时间线），用于在�
 	"分组任务的状态和进度由子任务自动派生，不要把分组当叶子去改。" +
 	"结束计划中的工作前调用 timeline_pull 检查未完成项，必要时继续处理或记录阻塞。" +
 	"用户通过讨论或暂停/继续请求发来的消息要结合 timeline_read 里的开放讨论处理，并用 timeline_reply 保存回复。" +
-	"简单问答和单步操作不需要建任务树。前端会在输入框上方与右侧栏展示任务树和实时进度。"
+	"简单问答和单步操作不需要建任务树。前端会在输入框上方与右侧栏展示任务树和实时进度。" +
+	"时间线只跟踪主对话的整体计划，只属于主对话本身；子代理（subagent）不要调用这些工具，请把任务计划与进度写进返回给主代理的最终报告。"
 
 // timelineFeatureEnabled 每次调用现读设置：用户刚把开关关掉时，已运行会话里的
 // MCP 连接可能还活着，这里拒绝写入，避免界面藏起来后后台仍在改数据。
@@ -96,11 +98,13 @@ func handleTimelineRPC(req rpcRequest) (rpcResponse, bool) {
 		var params struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
+			Meta      map[string]any  `json:"_meta"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return rpcResponse{ID: id, Result: errResult("参数解析失败: " + err.Error())}, true
 		}
-		return rpcResponse{ID: id, Result: callTimelineTool(params.Name, params.Arguments)}, true
+		toolUseID, _ := params.Meta["claudecode/toolUseId"].(string)
+		return rpcResponse{ID: id, Result: callTimelineTool(params.Name, params.Arguments, toolUseID)}, true
 	default:
 		if isNotification {
 			return rpcResponse{}, false
@@ -284,7 +288,7 @@ func timelineToolDefs() []map[string]any {
 	}
 }
 
-func callTimelineTool(name string, rawArgs json.RawMessage) toolContent {
+func callTimelineTool(name string, rawArgs json.RawMessage, toolUseID string) toolContent {
 	if !timelineFeatureEnabled() {
 		return errResult("时间线功能未开启：请在 ccweb 设置中启用「时间线」并重启当前会话")
 	}
@@ -293,6 +297,15 @@ func callTimelineTool(name string, rawArgs json.RawMessage) toolContent {
 		return errResult("无法确定当前对话 id：时间线工具只能在 ccweb 启动的对话里使用")
 	}
 	key := followSuperseded(convID)
+	// 数据层拦截子代理写入：子代理与主代理共享同一个 MCP 进程和 CCWEB_CONVERSATION_ID，
+	// 但主进程已在 stdout 早于 MCP 收到「子代理发起的 timeline 调用」的 tool_use id 归属表。
+	// 命中子代理归属时直接拒绝（返回 isError，不写盘），只保留主对话自己的任务树不被覆盖。
+	// 原始 convID 与 followSuperseded 后的 key 两个文件都查（归属表可能记在任一个 id 名下）。
+	dir := timelineDataDir()
+	if session.IsSubagentTimelineToolUse(dir, convID, toolUseID) ||
+		(key != convID && session.IsSubagentTimelineToolUse(dir, key, toolUseID)) {
+		return errResult("时间线任务树只属于当前主对话，子代理请勿创建、切换或修改时间线；请把你的任务计划与进度写进返回给主代理的最终报告中。")
+	}
 	now := time.Now().UnixMilli()
 	switch name {
 	case "timeline_tree":

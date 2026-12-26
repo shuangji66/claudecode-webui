@@ -20,6 +20,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"ccweb/backend/internal/atomicfile"
@@ -1323,44 +1324,157 @@ func Save(dataDir, key string, state State) error {
 }
 
 // Migrate 把一条对话的时间线文件从旧 id 迁到新 id（/clear 换会话 id）。
-// 目标文件已存在时不覆盖，避免吞并新 id 上已有的数据。
+//
+// 目标文件已存在时做合并而不是直接放弃：`/clear` 迁移前 `conversations.json` 先改了
+// `superseded_by`，MCP 子进程 `followSuperseded` 会立刻开始往 `<新id>.json` 写，等迁移
+// 走到这里时目标文件可能已经存在。若像过去那样直接 return，旧树上的任务就会永远留在
+// 旧 id 文件里、新 id 上看不见。合并时跳过同名树与重复报告，避免重复累加。
+// 整个过程在 from 与 to 两把跨进程锁（按字典序加锁防死锁）保护下完成。
 func Migrate(dataDir, from, to string) error {
-	oldPath := FilePath(dataDir, from)
-	newPath := FilePath(dataDir, to)
-	if oldPath == newPath {
+	if FileKey(from) == FileKey(to) || from == "" || to == "" {
 		return nil
 	}
+	keys := []string{from, to}
+	if keys[0] > keys[1] {
+		keys[0], keys[1] = keys[1], keys[0]
+	}
+	return withLock(dataDir, keys[0], func() error {
+		return withLock(dataDir, keys[1], func() error {
+			return migrateLocked(dataDir, from, to)
+		})
+	})
+}
+
+func migrateLocked(dataDir, from, to string) error {
+	oldPath := FilePath(dataDir, from)
+	newPath := FilePath(dataDir, to)
 	if _, err := os.Stat(oldPath); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("timeline: 检查旧文件: %w", err)
 	}
-	if _, err := os.Stat(newPath); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+
+	oldState, err := loadUnlocked(dataDir, from)
+	if err != nil {
+		return fmt.Errorf("timeline: 读取旧时间线: %w", err)
+	}
+	if _, err := os.Stat(newPath); errors.Is(err, os.ErrNotExist) {
+		if err := saveUnlocked(dataDir, to, oldState); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return fmt.Errorf("timeline: 检查新文件: %w", err)
+	} else {
+		newState, lerr := loadUnlocked(dataDir, to)
+		if lerr != nil {
+			return fmt.Errorf("timeline: 读取新时间线: %w", lerr)
+		}
+		merged := mergeStates(newState, oldState)
+		if err := saveUnlocked(dataDir, to, merged); err != nil {
+			return err
+		}
 	}
-	if err := os.Rename(oldPath, newPath); err != nil {
-		return fmt.Errorf("timeline: 迁移 %s → %s: %w", oldPath, newPath, err)
-	}
-	if oldReport, newReport := ReportFilePath(dataDir, from), ReportFilePath(dataDir, to); oldReport != newReport {
-		if _, err := os.Stat(oldReport); err == nil {
-			if _, err := os.Stat(newReport); os.IsNotExist(err) {
-				_ = os.Rename(oldReport, newReport)
+
+	// 报告同理：目标已存在则按报告 id 去重合并，不再静默丢弃旧报告。
+	oldRepPath, newRepPath := ReportFilePath(dataDir, from), ReportFilePath(dataDir, to)
+	if _, err := os.Stat(oldRepPath); err == nil {
+		oldRep, lerr := loadReportsUnlocked(dataDir, from)
+		if lerr == nil {
+			if _, serr := os.Stat(newRepPath); errors.Is(serr, os.ErrNotExist) {
+				_ = saveReportsUnlocked(dataDir, to, oldRep)
+			} else {
+				newRep, nerr := loadReportsUnlocked(dataDir, to)
+				if nerr == nil {
+					mergedRep := mergeReportStates(newRep, oldRep)
+					_ = saveReportsUnlocked(dataDir, to, mergedRep)
+				}
 			}
 		}
+		_ = os.Remove(oldRepPath)
+	}
+	if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("timeline: 删除已迁移的旧文件: %w", err)
 	}
 	return nil
 }
 
-// Remove 删除一条对话的时间线文件（对话被永久删除时调用）。
-func Remove(dataDir, key string) error {
-	for _, path := range []string{FilePath(dataDir, key), ReportFilePath(dataDir, key)} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("timeline: 删除 %s: %w", path, err)
+// mergeStates 把旧状态 from 里的独有内容并入 dst（不覆盖 dst 已有的同名树）。
+func mergeStates(dst, from State) State {
+	if from.UpdatedAt > dst.UpdatedAt {
+		dst.UpdatedAt = from.UpdatedAt
+	}
+	existingTree := make(map[string]bool, len(dst.Trees))
+	for _, t := range dst.Trees {
+		existingTree[t.ID] = true
+	}
+	existingAnn := make(map[string]bool, len(dst.Annotations))
+	for _, a := range dst.Annotations {
+		existingAnn[a.ID] = true
+	}
+	for _, t := range from.Trees {
+		if !existingTree[t.ID] {
+			dst.Trees = append(dst.Trees, t)
+			existingTree[t.ID] = true
 		}
 	}
-	return nil
+	for _, a := range from.Annotations {
+		if a.ID != "" && !existingAnn[a.ID] {
+			dst.Annotations = append(dst.Annotations, a)
+			existingAnn[a.ID] = true
+		}
+	}
+	// 旧状态里最后选中的树若也迁过来了，且它比新 id 当前选中的树更新，跟随最新活动。
+	if from.ActiveTreeID != "" && from.ActiveTreeID != dst.ActiveTreeID {
+		oldActiveNewer := false
+		if from.UpdatedAt >= dst.UpdatedAt {
+			for _, t := range from.Trees {
+				if t.ID == from.ActiveTreeID {
+					oldActiveNewer = true
+				}
+			}
+		}
+		if oldActiveNewer {
+			dst.ActiveTreeID = from.ActiveTreeID
+		}
+	}
+	return dst
+}
+
+// mergeReportStates 按报告 id 合并两份报告状态。
+func mergeReportStates(dst, from ReportState) ReportState {
+	if len(from.Reports) == 0 {
+		return dst
+	}
+	seen := make(map[string]bool, len(dst.Reports))
+	for _, r := range dst.Reports {
+		seen[r.ID] = true
+	}
+	for _, r := range from.Reports {
+		if !seen[r.ID] {
+			dst.Reports = append(dst.Reports, r)
+			seen[r.ID] = true
+		}
+	}
+	sort.SliceStable(dst.Reports, func(i, j int) bool { return dst.Reports[i].End < dst.Reports[j].End })
+	if from.LastReportEnd > dst.LastReportEnd {
+		dst.LastReportEnd = from.LastReportEnd
+	}
+	if len(dst.Reports) > MaxReports {
+		dst.Reports = dst.Reports[len(dst.Reports)-MaxReports:]
+	}
+	return dst
+}
+
+// Remove 删除一条对话的时间线文件（对话被永久删除时调用）。
+func Remove(dataDir, key string) error {
+	return withLock(dataDir, key, func() error {
+		for _, path := range []string{FilePath(dataDir, key), ReportFilePath(dataDir, key)} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("timeline: 删除 %s: %w", path, err)
+			}
+		}
+		return nil
+	})
 }
 
 // Copy 把源对话的时间线复制给分叉出来的新对话；源不存在时什么都不做。

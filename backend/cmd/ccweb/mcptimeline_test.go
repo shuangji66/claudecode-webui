@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/timeline"
@@ -283,4 +284,55 @@ func TestTimelineMCPReadAnnotationAndReply(t *testing.T) {
 	if len(state.Annotations) != 1 || state.Annotations[0].Reply == nil || state.Annotations[0].Reply.Text != "因为旧实现会丢更新" {
 		t.Fatalf("回复未保存: %+v", state.Annotations)
 	}
+}
+
+func TestTimelineMCPRejectsSubagentTimelineWrites(t *testing.T) {
+	dir := setupTimelineFiles(t, true)
+	convID := "11111111-2222-3333-4444-555555555555"
+	// 主进程 stdout 记录器：子代理发起 toolu_sub 调用 timeline_tree。
+	subLine := []byte(`{"type":"assistant","parent_tool_use_id":"toolu_agent","agent_id":"a123","message":{"content":[{"type":"tool_use","id":"toolu_sub","name":"mcp__ccweb-timeline__timeline_tree"}]}}`)
+	session.NoteSubagentTimelineToolUse(dir, convID, subLine)
+	// 主代理发起的 timeline_tree（parent_tool_use_id 为空）不应被记录。
+	mainLine := []byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_main","name":"mcp__ccweb-timeline__timeline_tree"}]}}`)
+	session.NoteSubagentTimelineToolUse(dir, convID, mainLine)
+
+	// 1. 子代理调用：必须被拒绝且不写盘。
+	callAs := func(toolUseID string) (map[string]any, bool) {
+		rawArgs := `{"action":"start","title":"子代理的树"}`
+		params, _ := json.Marshal(map[string]any{
+			"name":      "timeline_tree",
+			"arguments": json.RawMessage(rawArgs),
+			"_meta":     map[string]any{"claudecode/toolUseId": toolUseID},
+		})
+		resp, _ := handleTimelineRPC(rpcRequest{ID: json.RawMessage(`9`), Method: "tools/call", Params: params})
+		content := resp.Result.(toolContent)
+		var m map[string]any
+		if content.IsError {
+			return map[string]any{"error": content.Content[0]["text"]}, true
+		}
+		_ = json.Unmarshal([]byte(content.Content[0]["text"].(string)), &m)
+		return m, false
+	}
+	if _, isErr := callAs("toolu_sub"); !isErr {
+		t.Fatal("subagent timeline_tree start must be rejected")
+	}
+	// 子代理写入失败后磁盘上不应出现任务树文件（Load 出来 Trees 为空）。
+	st, err := timeline.Load(dir, convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Trees) != 0 {
+		t.Fatalf("expected no trees written by rejected subagent call, got %d", len(st.Trees))
+	}
+	// 2. 主代理调用（toolUseID=toolu_main 或未带 _meta）照常成功。
+	params, _ := json.Marshal(map[string]any{
+		"name":      "timeline_tree",
+		"arguments": json.RawMessage(`{"action":"start","title":"主代理的树"}`),
+		"_meta":     map[string]any{"claudecode/toolUseId": "toolu_main"},
+	})
+	resp, _ := handleTimelineRPC(rpcRequest{ID: json.RawMessage(`10`), Method: "tools/call", Params: params})
+	if content := resp.Result.(toolContent); content.IsError {
+		t.Fatalf("main agent timeline_tree should succeed, got error: %v", content.Content)
+	}
+	_ = strings.TrimSpace("")
 }
