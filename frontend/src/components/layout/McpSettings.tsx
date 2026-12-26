@@ -29,7 +29,7 @@ import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconAlert, IconClock, IconFile, IconPlus, IconRefresh, IconSearch, IconTrash, IconWrench } from "../common/Icons";
+import { IconAlert, IconClock, IconFile, IconPlus, IconRefresh, IconSearch, IconTerminal, IconTrash, IconWrench } from "../common/Icons";
 import { Collapsible } from "../common/Collapsible";
 import { PageShell } from "./FeaturePage";
 import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
@@ -412,6 +412,15 @@ export function McpSettings({
                         {t(
                           "会话搜索：模型可搜索当前工作区的历史对话并读取上下文，回答「之前 / 上周我们是怎么做的」。",
                           "History search: the model can search earlier conversations in this workspace and read their context to answer “how did we do this before?”.",
+                        )}
+                      </span>
+                    </li>
+                    <li className="flex gap-1.5">
+                      <IconTerminal size={12} className="mt-[3px] shrink-0" />
+                      <span className="min-w-0">
+                        {t(
+                          "自定义运行时工具：需要 ffmpeg 等第三方命令行工具时，模型先查内置底座，下载并在临时目录验证后提交审批，批准后安装到「设置 → 运行时」的自定义区。",
+                          "Custom runtime tools: for third-party CLIs like ffmpeg, the model checks built-in runtimes first, downloads and verifies in a staging dir, then asks approval to install into “Settings → Runtimes”.",
                         )}
                       </span>
                     </li>
