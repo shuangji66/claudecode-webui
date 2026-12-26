@@ -289,11 +289,16 @@
     手机上它是这一行的唯一内容，10px 贴在最底下是整屏最小的一处字。
     **不要用「`sm:hidden` 换成另一句」来收**：那样切换的是文案、不是布局，容器仍是
     `justify-between`，用量照样贴在右下角。
-    **触屏上提交成功之后要收起软键盘**（`Composer.submit` 清完草稿后 `el.blur()`）：
-    消息已经交出去了（直接发或进待发送队列），键盘还占着半屏，挡住的正是刚发出去那条与
-    随后的回复；桌面上不能 blur——按 Enter 之后接着打下一句是常态，收掉焦点还得再点一次
-    输入框。判据是**指针精度**（`lib/pointer.hasTouchPointer`，`(pointer: fine)` 的反面）
-    而不是宽度断点：平板横屏够宽，但仍然是触屏、一样是软键盘。
+    **触屏上提交成功之后要收起软键盘，且焦点不留在也不弹回输入框**（对齐 dsh
+    `clearCommittedDraft` + `installDraftKeyboardDismissal`）：清空走**一次**
+    `editorRef.clear()`（带 `DRAFT_SUBMITTED_TAG` 与 `SKIP_SELECTION_FOCUS_TAG`，切断撤销栈），
+    不再 `applyValue` + `clear()` 叠两次更新；`ComposerEditor` 的更新监听在看到该标签、
+    **且 `document.activeElement` 仍是编辑器根节点**时，把焦点交给 `cardRef`
+    （`tabIndex={-1}` 的卡片外壳，`preventScroll`）——软键盘收起，但不像 `blur()` 那样掉到
+    `document.body`、随后被迟到的编辑器选区提交重新弹回键盘。**不要在 microtask 里再写
+    `root.blur()`**：要么与编辑器后续选区提交竞争，要么把用户刚点到的按钮焦点抹掉。
+    桌面上不 blur、也不主动 focus 回输入框——鼠标点发送键时 `cardRef` 的 `onMouseDown`
+    已 `preventDefault` 让焦点留在输入框，按 Enter 发送也留在输入框接着打。
     **发送失败（草稿保留）与 sendBlocked 时不动焦点**：那是「还没发出去」，收键盘等于
     让人重新点一次才能改。编辑待发送那一条的编辑框不在此列——它按 Enter 是保存，不是发送。
     **切对话也不许把焦点抢回输入框**（另一个方向的同一个坑）：用户是在侧栏点了那一行
@@ -307,6 +312,21 @@
     「我要打字」。需要焦点的地方都是显式的（`Mod+Alt+E`、插入引用之后、点输入框），
     走 `ComposerEditorHandle.focus()`，那条路不带这个标签。
     改这一处时两边都要试：切对话不弹键盘 **且** 快捷键仍能聚焦。
+    **移动端输入框聚焦时，点输入卡上的其它按钮也必须不丢焦点、不收软键盘，且一次就触发**：
+    不能用「点完按钮再把焦点抢回输入框」来补（键盘已经收起又弹起，闪一下半屏）。统一走
+    `lib/keepFocus.ts` 的 `useKeepFocusTap`（`cardRef`、添加菜单 `Menu keepFocus`、权限
+    `Select keepFocus`、模型 `ModelMenu keepFocus`、`@`/`/` 候选根节点都挂了）：
+    在 `document` 上以 `{ passive: false }` 拦**位移小于 slop 的 `touchend`** 的默认行为，
+    取消浏览器随后那串兼容 mouse/focus/click（焦点转移就发生在这一步，iOS 点 `<button>`
+    甚至不转移焦点而是直接 blur 当前编辑器），再对目标 `button` 调一次脚本 `.click()`
+    （脚本 click 只触发事件、不移动焦点，且仍在用户手势内能开文件选择器）。三个不能改回去的点：
+    ① **不拦 `touchstart` / `touchmove`**——菜单列表要留着手指滑动滚动；
+    ② **监听挂 `document`、事件时现读 `rootRef.current.contains`**——`Menu` 首帧 `pos === null`
+       返回 null，下一帧才挂 portal DOM，挂在 ref 元素上的 effect 因 `active` 没变而漏挂监听；
+    ③ 自带 `useTouchTap` 自结算的按钮（引用 chip 删除键，标 `data-tap-handled`）只拦兼容事件、
+       **不替它再 `.click()`**；输入框 / contenteditable 正文（`isEditableEventTarget`）放行，
+       点它们照常聚焦与放光标。`Select` / `ModelMenu` 在 `keepFocus` 下还**不能**在打开时
+       自动 `.focus()` listbox 或菜单项——那一下本身就会把软键盘收掉。
 
     **删除引用（`QuoteRemoveSink` 的回调）也走这条规则，但结论不一样**：它删完**不能**
     带 `SKIP_SELECTION_FOCUS_TAG`——试过，那会让焦点留在原地不动（用户实测「没变化」）。

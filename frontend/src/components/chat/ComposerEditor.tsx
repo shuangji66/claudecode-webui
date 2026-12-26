@@ -50,6 +50,7 @@ import {
   PASTE_TAG,
   SKIP_SELECTION_FOCUS_TAG,
   SKIP_SCROLL_INTO_VIEW_TAG,
+  $addUpdateTag,
   type LexicalEditor,
   type ElementNode,
   type LexicalNode,
@@ -63,6 +64,7 @@ import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { QuoteNode, $createQuoteNode, $isQuoteNode, QuoteRemoveSink } from "./QuoteNode";
 import type { ComposerBlock, ComposerValue } from "../../lib/composerValue";
+import { hasTouchPointer } from "../../lib/pointer";
 import { blocksToPrompt } from "../../lib/composerValue";
 
 /** 编辑器 heading 的语义：这里只有一种节点（无标题/列表），所以主题只留最基本的。 */
@@ -110,6 +112,14 @@ export interface ComposerEditorProps {
    * `onClick` / `onKeyUp` 三个回调干的事，contentEditable 里统一成「选区变了就报」。
    */
   onCaret?: (offset: number) => void;
+  /**
+   * 移动端发送清空后接收焦点的非输入容器（`cardRef`）。
+   * 对齐 dsh `installDraftKeyboardDismissal` 的 `destination`：焦点转给它后软键盘收起，
+   * 而不是简单 `blur()` 掉到 `document.body` 上（那样键盘/IME 状态不稳定，后续更新还会把焦点拉回编辑器）。
+   */
+  dismissalTargetRef?: React.RefObject<HTMLElement | null>;
+  /** 测试可注入的移动端判定；缺省按 UA / 触屏点（与 dsh `isMobileDevice()` 同口径）。 */
+  isMobileDevice?: () => boolean;
   disabled?: boolean;
   placeholder: string;
   ariaLabel: string;
@@ -322,6 +332,9 @@ function $ensureTrailingSelection(): ReturnType<typeof $getSelection> | null {
  * 不用 props 传一个巨大的 `value`：那会让「用户打字」与「外部改内容」走同一条路，
  * 分不清该不该重置光标（见 `ComposerEditorProps.revision` 的说明）。
  */
+/** 发送提交清空草稿的标签：移动端据此把焦点交给卡片外壳收起软键盘（对齐 dsh `DRAFT_SUBMITTED_TAG`）。 */
+export const DRAFT_SUBMITTED_TAG = "draft-submitted";
+
 export interface ComposerEditorHandle {
   focus: () => void;
   /** 收起焦点（手机上发完消息要收软键盘）。 */
@@ -353,14 +366,37 @@ interface BridgeProps {
   onSubmit: (accelerated: boolean) => void;
   onPasteFiles?: (data: DataTransfer | null) => void;
   onCaret?: (offset: number) => void;
+  /** 移动端发送清空后接收焦点的非输入容器（`cardRef`，对齐 dsh `destination`）。 */
+  dismissalTargetRef?: React.RefObject<HTMLElement | null>;
+  /** 移动端判定（对齐 dsh `isMobileDevice()`，默认读 UA/触屏点）。 */
+  isMobileDevice?: () => boolean;
 }
 
 /**
- * 编辑器与 React 之间的桥：把 Lexical 的 editor 实例暴露成命令式句柄。
+ * 是否按「有软键盘的移动设备」处理（决定发送后要不要把焦点转交给卡片外壳收键盘）。
+ * 用项目统一的 `hasTouchPointer()`（`(pointer: fine)` 的反面）而不是宽度断点：
+ * 平板横屏够宽但仍是软键盘；测试与 `Composer` 的软键盘判据也是同一个。
+ */
+export function defaultIsMobileDevice(): boolean {
+  return hasTouchPointer();
+}
+
+/** 编辑器与 React 之间的桥：把 Lexical 的 editor 实例暴露成命令式句柄。
  *
  * 挂在这个位置（`LexicalComposer` 内部）才拿得到 `useLexicalComposerContext()`。
  */
-function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPasteFiles, onCaret }: BridgeProps) {
+function Bridge({
+  handleRef,
+  revision,
+  value,
+  onChange,
+  onKey,
+  onSubmit,
+  onPasteFiles,
+  onCaret,
+  dismissalTargetRef,
+  isMobileDevice = defaultIsMobileDevice,
+}: BridgeProps) {
   const [editor] = useLexicalComposerContext();
   // 最近一次上报的内容：`$readBlocks` 要在 update 回调里读，那里只能用 ref。
   const valueRef = useRef(value);
@@ -407,17 +443,18 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
         if (caret !== null) setPlainCaret(editor, caret);
       },
       clear: () => {
-        // 对齐 DSH 的 `commitDraft`：清空内容 + 落一个空段落（Lexical 的 root 不能为空，
-        // 否则撤销栈里记下的空状态会让 Ctrl+Z 抛 `setEditorState: the editor state is empty`）
-        // + 用 `history-merge` 标这次改动（不单独占一个可撤销步骤）+ 最后把撤销栈整份切掉。
-        // 少了最后一步，Ctrl+Z 会把刚发出去的内容撤回来、又写回草稿。
+        // 对齐 DSH 的 `commitDraft` / `clearCommittedDraft`：一次 discrete update 完成
+        // 清空 + 选区归位 + `history-merge` + `DRAFT_SUBMITTED_TAG`（移动端更新监听据此
+        // 把焦点交给卡片外壳收起软键盘）+ 清撤销栈。
+        // 调用方不要再叠 `applyValue` + `setCaret`：多一次重建/选区更新会互相抢焦点。
         editor.update(() => {
           const root = $getRoot();
           root.clear();
           const paragraph = $createParagraphNode();
           root.append(paragraph);
           paragraph.selectEnd();
-        }, { discrete: true, tag: HISTORY_MERGE_TAG });
+          $addUpdateTag(DRAFT_SUBMITTED_TAG);
+        }, { discrete: true, tag: [HISTORY_MERGE_TAG, DRAFT_SUBMITTED_TAG, SKIP_SELECTION_FOCUS_TAG] });
         editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
       },
       resetHistory: () => {
@@ -433,6 +470,22 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
       if (handleRef.current === handle) handleRef.current = null;
     };
   }, [editor, handleRef, readNow]);
+
+  // 对齐 dsh `installDraftKeyboardDismissal`：移动端发送清空（带 `DRAFT_SUBMITTED_TAG`）后，
+  // **仅当焦点仍在编辑器根节点上**时，把焦点转交给输入卡外壳 `dismissalTargetRef`
+  // （不弹软键盘的 `tabIndex={-1}` 元素），既收软键盘又保留键盘上下文。
+  // 若用户已经点了别的控件（模型菜单、搜索框等，`activeElement` 不在编辑器里），一律不抢。
+  useEffect(() => {
+    if (!dismissalTargetRef || !isMobileDevice()) return;
+    return editor.registerUpdateListener(({ editorState, tags }) => {
+      if (!tags.has(DRAFT_SUBMITTED_TAG)) return;
+      const input = editor.getRootElement();
+      if (input === null || input.ownerDocument.activeElement !== input) return;
+      if (editorState.read(() => $getRoot().getTextContentSize() === 0) && dismissalTargetRef.current !== null) {
+        dismissalTargetRef.current.focus({ preventScroll: true });
+      }
+    });
+  }, [editor, dismissalTargetRef, isMobileDevice]);
 
   // 内容变更上报。`registerUpdateListener` 在**每次** editor state 变化时都跑，
   // 包括光标移动——内容没变就不要上报（否则 composer 会不停落盘草稿）。
@@ -926,6 +979,8 @@ export function ComposerEditor({
   onKey,
   onPasteFiles,
   onCaret,
+  dismissalTargetRef,
+  isMobileDevice,
   disabled,
   placeholder,
   ariaLabel,
@@ -978,6 +1033,8 @@ export function ComposerEditor({
           onSubmit={onSubmit}
           onPasteFiles={onPasteFiles}
           onCaret={onCaret}
+          dismissalTargetRef={dismissalTargetRef}
+          isMobileDevice={isMobileDevice}
         />
         <InitialContent initial={initial} />
         <EditableSync disabled={disabled} />

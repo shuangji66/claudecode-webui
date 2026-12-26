@@ -8,6 +8,7 @@
 // 那一列在说明按键）。键位只在底栏说一次。
 
 import { useEffect, useRef } from "react";
+import { useKeepFocusTap } from "../../lib/keepFocus";
 import { FolderIcon, FileIcon } from "../common/FileIcon";
 import { IconChevronRight, IconFolder } from "../common/Icons";
 import { useT } from "../../lib/i18n";
@@ -38,7 +39,10 @@ interface Props {
  *
  * `preventDefault` 是这里的全部手段：按钮自己的 `click` 不受影响。
  */
-const keepFocus = (event: { preventDefault: () => void }) => event.preventDefault();
+const keepFocus = (event: { cancelable?: boolean; preventDefault: () => void }) => {
+  if (event.cancelable === false) return;
+  event.preventDefault();
+};
 
 export function MentionMenu({
   rows,
@@ -52,6 +56,8 @@ export function MentionMenu({
   onCrumb,
 }: Props) {
   const t = useT();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useKeepFocusTap(rootRef);
   const activeRef = useRef<HTMLLIElement | null>(null);
   // ↑↓ 把高亮移到列表外面时，列表要跟着把它滚进视野（block: "nearest" 是「只滚到
   // 刚好可见」，已经在视野里就一动不动）。jsdom 里没有 scrollIntoView，要判一下。
@@ -66,7 +72,7 @@ export function MentionMenu({
     // `role="listbox"`：两个用途。① 读屏把它念成一个可上下选的候选列表；
     // ② 应用级快捷键（`lib/shortcuts.shortcutDomContext`）按 role 判「有没有浮层
     // 挡着」——候选开着时按 `Mod+Alt+N`，用户要的是关掉候选，不是把对话切走。
-    <div role="listbox" className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft">
+    <div ref={rootRef} role="listbox" className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft" onPointerDown={keepFocus} onMouseDown={keepFocus}>
       {crumbs.length > 0 && (
         <div className="flex flex-wrap items-center gap-0.5 border-b border-line px-2 py-1 text-[10.5px] text-muted">
           <button

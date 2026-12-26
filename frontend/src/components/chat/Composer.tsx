@@ -23,7 +23,7 @@ import {
   uploadDraftAttachment,
 } from "../../lib/draftAttachmentStore";
 import { resolveBusySubmit, useBusyEnter } from "../../lib/busyEnter";
-import { hasTouchPointer } from "../../lib/pointer";
+import { useKeepFocusTap } from "../../lib/keepFocus";
 import { HIDDEN_FILE_INPUT } from "../../lib/platform";
 import { useLocale, useT } from "../../lib/i18n";
 import type { ModelOption } from "../../lib/providerForm";
@@ -335,11 +335,12 @@ export function Composer({
   const [editingQueued, setEditingQueued] = useState<{ id: string; text: string; attachments: WireAttachment[] } | null>(
     null,
   );
-  const ref = useRef<HTMLTextAreaElement>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 添加菜单贴在这张卡上展开：同宽、左右对齐、朝上长（对齐 DSH），不盖住输入框。
   const cardRef = useRef<HTMLDivElement>(null);
+  // 触屏点输入卡内按钮不夺焦点、不收软键盘，且在 touchend 执行按钮动作（见 lib/keepFocus）。
+  useKeepFocusTap(cardRef);
   // 菜单吃掉的按键（Tab/Enter/Esc）会在 keyup 时带回**旧的** DOM 光标位置：
   // 刚把 `@REA` 换成 `@README.md `，keyup 再用旧位置同步一次就会把菜单重新弹出来。
   const skipCaretSync = useRef(false);
@@ -855,14 +856,16 @@ export function Composer({
         // 没走 `clear()` 也不留撤销栈：发出去的内容不能被 Ctrl+Z 撤回来。
         editorRef.current?.resetHistory();
       } else {
-        // 混排内容一起清：引用已随这条消息发出去，留在输入框里等于「下一句还带着
-        // 这段引用」——用户按 Enter 接着写下一条，会莫名其妙又引一遍。
-        applyValue({ blocks: [] });
-        // ref 一起清：不清的话紧接着打到输入框里的第一个字会带着刚发出去的那份
-        // 内容落盘，发出去的内容又被写回草稿。
-        textRef.current = "";
-        valueRef.current = { blocks: [] };
+        // **一次清空提交完成**（对齐 dsh `clearCommittedDraft`）：不再 `applyValue` + `clear()` + `setCaret`
+        // 叠三次编辑器更新——重建与 `clear` 各自触发一次选区提交，正是「发送后焦点又弹回输入框」的来源。
         editorRef.current?.clear();
+        const emptyValue: ComposerValue = { blocks: [] };
+        setValue(emptyValue);
+        setText("");
+        valueRef.current = emptyValue;
+        textRef.current = "";
+        writeDraftContent(sendKey, { text: "", quotes: [], blocks: [] });
+        if (movedTo) writeDraftContent(movedTo, { text: "", quotes: [], blocks: [] });
       }
     }
     setCaret(retained ? blocksText(retained).length : 0);
@@ -897,23 +900,9 @@ export function Composer({
       }
     }
     setFileError(null);
-    // 手机上把软键盘收起来：消息已经交出去了（直接发或进待发送队列），而键盘还占着
-    // 半屏——挡住的正是刚发出去的那条与随后的回复。桌面不 blur：按 Enter 之后
-    // 接着打下一句是常态，收掉焦点就得再点一次输入框才回得来。
-    // 判据是**指针精度**而不是宽度断点：平板横屏够宽，但仍然是触屏、一样是软键盘。
-    //
-    // **放在清空之后、且排一个微任务**：`applyValue` 会触发编辑器重建，重建那一次
-    // 提交会把焦点交回输入框（Lexical 认为「内容变了、光标该在编辑区」）。当场
-    // `blur()` 会被这次提交覆盖——实测「触屏进队列」那条键盘又弹回来。等这次提交
-    // 落定再收焦点，才是用户看到的那一刻。
-    if (hasTouchPointer()) {
-      const focused = document.activeElement;
-      queueMicrotask(() => {
-        if (focused instanceof HTMLElement) focused.blur();
-        const root = document.querySelector('.composer-editable') as HTMLElement | null;
-        if (document.activeElement instanceof HTMLElement && document.activeElement === root) root.blur();
-      });
-    }
+    // 移动端收软键盘由 `ComposerEditor` 的 `DRAFT_SUBMITTED_TAG` 更新监听负责（对齐 dsh）：
+    // 它把焦点从编辑器根节点交给卡片外壳 `cardRef`（不弹键盘的元素），而不是简单 blur 到 body；
+    // 桌面端完全不碰焦点——按 Enter 后焦点留在输入框接着打下一句，鼠标点「发送」时焦点留在按钮上。
   };
 
   /** 点一下待发送消息：就地展开编辑框（位置不变，改完这一轮结束照样按原顺序发）。 */
@@ -1456,13 +1445,25 @@ export function Composer({
           highlight={commandHighlight}
           onHover={setCommandHighlight}
           onPick={(name) => {
+            // 先让编辑器拿回焦点再重建内容：Lexical 在重建提交里要把选区建进已聚焦的根节点，
+            // 且这里用 editorRef 而不是已废弃的 textarea `ref`（它永远是 null）。
+            editorRef.current?.focus();
             updateText(`/${name} `);
-            ref.current?.focus();
           }}
         />
       )}
 
-      <div ref={cardRef} className="composer-card px-3 pb-2.5 pt-2">
+      <div
+        ref={cardRef}
+        tabIndex={-1}
+        className="composer-card px-3 pb-2.5 pt-2 outline-none"
+        onMouseDown={(e) => {
+          // 对齐 dsh `keepDraftFocus`：鼠标按下卡片内按钮时不让按钮抢走输入框焦点，
+          // 发送后桌面端焦点自然留在编辑器里接着打下一句；输入框 / 待发送编辑框本身照常聚焦。
+          const target = e.target as HTMLElement | null;
+          if (target?.closest("button")) e.preventDefault();
+        }}
+      >
         {/* 待发送：回合进行中提交的消息。放在输入框上方；点正文就地改，右侧箭头立刻发。 */}
         {queued.length > 0 && (
           <div className="mb-2 rounded-lg border border-line bg-panel/40">
@@ -1598,6 +1599,7 @@ export function Composer({
             return false;
           }}
           onPasteFiles={pasteFiles}
+          dismissalTargetRef={cardRef}
           // 编辑器报光标位置：`@` 补全的 token 检测依赖它。旧 textarea 实现里是
           // `onSelect` / `onClick` / `onKeyUp` 三处同步，现在统一由编辑器上报。
           onCaret={setCaret}
@@ -1633,6 +1635,7 @@ export function Composer({
             attachTo={cardRef.current}
             items={[...addItems, ...commandItems]}
             onClose={() => setMenuAnchor(null)}
+            keepFocus
           />
 
           <span className="shrink-0" title={t("权限模式", "Permission mode")}>
@@ -1642,6 +1645,7 @@ export function Composer({
                 aria-label 带上当前模式。 */}
             <Select
               variant="ghost"
+              keepFocus
               ariaLabel={`${t("权限模式", "Permission mode")} ${modeLabel}`}
               labelClassName="@max-[460px]:hidden"
               value={permissionMode || "default"}
@@ -1669,6 +1673,8 @@ export function Composer({
               disabled={disabled}
               onSelectModel={onSelectModel}
               onSelectEffort={onSelectEffort}
+              keepFocus
+              onRestoreFocus={() => editorRef.current?.focus()}
             />
           </span>
 

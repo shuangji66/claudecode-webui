@@ -984,7 +984,7 @@ describe("Composer 发送后收起软键盘", () => {
     return el;
   };
 
-  it("触屏：直接发送之后收起键盘", async () => {
+  it("触屏：直接发送之后焦点交给卡片外壳（收键盘），不留在也不弹回输入框", async () => {
     stubPointer(false);
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ onSend });
@@ -993,7 +993,32 @@ describe("Composer 发送后收起软键盘", () => {
     pressKey({ key: "Enter" });
 
     await waitFor(() => expect(onSend).toHaveBeenCalled());
-    await waitFor(() => expect(document.activeElement).not.toBe(el));
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".composer-card")));
+    // 清空落定后再跑一拍，确认没有迟到的编辑器更新把焦点拉回输入框（用户报的症状）。
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(document.activeElement).not.toBe(el);
+    expect(document.activeElement).toBe(document.querySelector(".composer-card"));
+  });
+
+  it("触屏：点发送按钮发送后同样把焦点交给卡片外壳，不回到输入框", async () => {
+    stubPointer(false);
+    const onSend = vi.fn().mockResolvedValue(true);
+    setup({ onSend });
+    const el = focusInput();
+    typeInto("点按钮发");
+    // 走真实触屏按钮路径：touchstart + touchend（keepFocusTap 执行 click，不移动焦点）
+    const send = screen.getByRole("button", { name: "发送" });
+    for (const type of ["touchstart", "touchend"]) {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: type === "touchend" ? [] : [{ identifier: 1, clientX: 10, clientY: 10 }] });
+      Object.defineProperty(ev, "changedTouches", { value: [{ identifier: 1, clientX: 10, clientY: 10 }] });
+      act(() => send.dispatchEvent(ev));
+    }
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".composer-card")));
+    expect(document.activeElement).not.toBe(el);
   });
 
   it("触屏：进待发送队列之后同样收起键盘", async () => {
@@ -1032,6 +1057,23 @@ describe("Composer 发送后收起软键盘", () => {
 
     await waitFor(() => expect(inputText()).toBe(""));
     expect(document.activeElement).toBe(screen.getByLabelText("消息输入框"));
+  });
+
+  it("桌面：鼠标按下「发送」按钮不抢焦点，发送后焦点仍在输入框", async () => {
+    stubPointer(true);
+    const onSend = vi.fn().mockResolvedValue(true);
+    setup({ onSend });
+    const el = focusInput();
+    typeInto("桌面点按钮发");
+
+    const send = screen.getByRole("button", { name: "发送" });
+    // preventDefault 后 mousedown 返回 false（按钮不会拿走焦点）。
+    expect(fireEvent.mouseDown(send, { button: 0 })).toBe(false);
+    expect(document.activeElement).toBe(el);
+    fireEvent.click(send);
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(inputText()).toBe(""));
+    expect(document.activeElement).toBe(el);
   });
 });
 
@@ -1787,5 +1829,55 @@ describe("Composer 引用选中文本", () => {
     expect(useAppStore.getState().quoteRequest).toBeNull();
     expect(screen.queryByTestId("quote-summary")).toBeNull();
     expect(inputText()).toBe("");
+  });
+});
+
+describe("Composer 触屏点击工具条不收软键盘", () => {
+  const touchEvent = (el: Element, type: string, x = 10, y = 10) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "touches", {
+      value: type === "touchend" ? [] : [{ identifier: 1, clientX: x, clientY: y }],
+    });
+    Object.defineProperty(ev, "changedTouches", {
+      value: [{ identifier: 1, clientX: x, clientY: y }],
+    });
+    act(() => {
+      el.dispatchEvent(ev);
+    });
+    return ev;
+  };
+
+  it("输入框聚焦时点「+」：抬手拦兼容事件并打开菜单，焦点留在输入框", () => {
+    setup();
+    const editor = screen.getByLabelText("消息输入框") as HTMLElement;
+    act(() => editor.focus());
+    expect(document.activeElement).toBe(editor);
+
+    const plus = screen.getByRole("button", { name: "添加" });
+    touchEvent(plus, "touchstart");
+    const plusEnd = touchEvent(plus, "touchend");
+    expect(plusEnd.defaultPrevented).toBe(true);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    expect(document.activeElement).toBe(editor);
+
+    const item = screen.getByRole("menuitem", { name: /compact/ });
+    touchEvent(item, "touchstart");
+    const itemEnd = touchEvent(item, "touchend");
+    expect(itemEnd.defaultPrevented).toBe(true);
+    expect(inputText()).toBe("/compact ");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("输入框聚焦时点「发送」：不派发兼容 click 也会发送", async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    setup({ onSend });
+    const editor = screen.getByLabelText("消息输入框") as HTMLElement;
+    typeInto("移动端点按钮发送");
+    act(() => editor.focus());
+
+    const send = screen.getByRole("button", { name: "发送" });
+    touchEvent(send, "touchstart");
+    touchEvent(send, "touchend");
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   });
 });

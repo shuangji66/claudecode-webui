@@ -7,6 +7,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { POPUP_PANEL, PORTAL_ATTR, useAnchoredPosition, useDismiss } from "./Menu";
+import { keepFocusPressProps, useKeepFocusTap } from "../../lib/keepFocus";
 import { IconCheck, IconChevronDown } from "./Icons";
 
 export interface SelectOption {
@@ -63,6 +64,11 @@ interface Props {
    * 与它对齐；改成 `end` 会在 `menuWidth` 大于控件时把列表甩到控件左边去。
    */
   align?: "start" | "end";
+  /**
+   * 按下与展开时保持原输入控件焦点（输入框工具条用）：不自动聚焦 listbox、不抢走
+   * 输入框焦点，移动端切换权限档位时软键盘不收起。键盘操作（方向键 / Enter）照常。
+   */
+  keepFocus?: boolean;
 }
 
 const TRIGGER_VARIANT: Record<NonNullable<Props["variant"]>, string> = {
@@ -94,6 +100,7 @@ export function Select({
   className = "",
   menuWidth,
   align: alignProp,
+  keepFocus = false,
 }: Props) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -122,6 +129,7 @@ export function Select({
   const align = alignProp ?? (variant === "pill" ? "end" : "start");
   const pos = useAnchoredPosition(anchor, open$, width, estimatedHeight, align);
   useDismiss(open$, listRef, anchor, () => setOpen(false));
+  useKeepFocusTap(listRef, open$ && keepFocus);
 
   const openList = () => {
     if (disabled) return;
@@ -131,9 +139,9 @@ export function Select({
   };
 
   useEffect(() => {
-    if (!open$) return;
+    if (!open$ || keepFocus) return;
     listRef.current?.focus();
-  }, [open$]);
+  }, [open$, keepFocus]);
 
   const commit = (index: number) => {
     const option = options[index];
@@ -189,6 +197,7 @@ export function Select({
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openList())}
         onKeyDown={onKeyDown}
+        {...(keepFocus ? keepFocusPressProps : {})}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open$}
@@ -210,6 +219,7 @@ export function Select({
               {...{ [PORTAL_ATTR]: "" }}
               tabIndex={-1}
               onKeyDown={onListKeyDown}
+              {...(keepFocus ? keepFocusPressProps : {})}
               style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight }}
               className={`${POPUP_PANEL} overflow-y-auto dsh-scroll outline-none`}
             >

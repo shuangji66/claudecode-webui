@@ -7,6 +7,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconCheck, IconChevronRight, IconStop } from "./Icons";
+import { keepFocusPressProps, useKeepFocusTap } from "../../lib/keepFocus";
 
 /** 所有浮层共用的面板外观（菜单、下拉选择）。 */
 export const POPUP_PANEL = "fixed z-[80] rounded-xl border border-line bg-canvas p-1 shadow-soft";
@@ -411,6 +412,11 @@ interface MenuProps {
    * 设置后 `width` / `align` 不再参与定位（触发按钮只负责开合与「点外部」判定）。
    */
   attachTo?: HTMLElement | null;
+  /**
+   * 开启后，按下浮层内非输入控件时不把焦点从当前聚焦元素（如消息输入框）带走，
+   * 避免移动端点选菜单项时软键盘收起、兼容 click 被手势清理吞掉。仍走 `click` 执行。
+   */
+  keepFocus?: boolean;
 }
 
 /**
@@ -472,6 +478,7 @@ export function Menu({
   width = 176,
   align = "end",
   attachTo = null,
+  keepFocus = false,
 }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   /**
@@ -493,6 +500,7 @@ export function Menu({
   const anchored = useAnchoredPosition(anchor, open && attachTo === null, width, height, align);
   const pos = attachTo === null ? anchored : attached;
   useDismiss(open, ref, anchor, onClose);
+  useKeepFocusTap(ref, open && keepFocus);
 
   // 已经没有可显示的东西——列表清空，或触发元素自己随列表清空被卸载了。
   //
@@ -524,6 +532,7 @@ export function Menu({
       ref={ref}
       role="menu"
       {...{ [PORTAL_ATTR]: "" }}
+      {...(keepFocus ? keepFocusPressProps : {})}
       style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight }}
       className={`${POPUP_PANEL} flex flex-col`}
     >

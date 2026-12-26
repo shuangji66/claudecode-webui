@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { effortChoices, effortName, type ModelOption } from "../../lib/providerForm";
 import { useT } from "../../lib/i18n";
 import { POPUP_PANEL, PORTAL_ATTR, useAnchoredPanel, useDismiss } from "../common/Menu";
+import { keepFocusPressProps, useKeepFocusTap } from "../../lib/keepFocus";
 import { IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconSpark } from "../common/Icons";
 
 interface Props {
@@ -24,6 +25,13 @@ interface Props {
   disabled: boolean;
   onSelectModel: (provider: string, model: string) => void;
   onSelectEffort: (effort: string) => void;
+  /**
+   * 从消息输入框工具条打开时开启：打开/点选菜单时不抢输入框焦点（触屏不收软键盘），
+   * 只有用户主动点「搜索模型」输入框时才聚焦它。默认 false（独立使用时仍自动聚焦菜单项方便键盘导航）。
+   */
+  keepFocus?: boolean;
+  /** `keepFocus` 模式下、焦点因用户点过搜索框而离开输入框时，菜单关闭后把焦点交还输入框。 */
+  onRestoreFocus?: () => void;
 }
 
 type Pane = "root" | "model" | "effort";
@@ -45,7 +53,7 @@ export function groupModelOptions(options: ModelOption[]): ProviderGroup[] {
   return [...groups.values()];
 }
 
-export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSelectModel, onSelectEffort }: Props) {
+export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSelectModel, onSelectEffort, keepFocus = false, onRestoreFocus }: Props) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<Pane>("root");
@@ -79,9 +87,16 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
   const pos = useAnchoredPanel(anchorRef.current, open, width, 420, "start");
 
   const close = (restoreFocus = false) => {
+    const focusInMenu = menuRef.current?.contains(document.activeElement) ?? false;
     setOpen(false);
     setPane("root");
     setQuery("");
+    if (keepFocus) {
+      // 正常路径下焦点从未离开编辑器，不再把它挪到触发按钮（那才会收起软键盘）；
+      // 只有用户主动点过搜索框时才把焦点交还编辑器。
+      if (focusInMenu) queueMicrotask(() => onRestoreFocus?.());
+      return;
+    }
     if (restoreFocus) queueMicrotask(() => anchorRef.current?.focus());
   };
 
@@ -92,12 +107,13 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
     setQuery("");
     return true;
   });
+  useKeepFocusTap(menuRef, open && keepFocus);
 
   // 切换页签后把焦点放进菜单，键盘用户不会掉到页面背景上。
   // 触屏（粗指针）上自动聚焦搜索框会弹软键盘、盖住下半屏的模型列表，
   // 所以只有物理指针的设备才预聚焦搜索框；想搜索点一下输入框即可。
   useEffect(() => {
-    if (!open) return;
+    if (!open || keepFocus) return;
     const coarsePointer =
       typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
     if (pane === "model" && showSearch && !coarsePointer) {
@@ -105,7 +121,7 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
       return;
     }
     menuRef.current?.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')?.focus();
-  }, [open, pane, showSearch]);
+  }, [open, pane, showSearch, keepFocus]);
 
   const onMenuKeyDown = (event: React.KeyboardEvent) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -152,6 +168,7 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
         type="button"
         disabled={disabled || options.length === 0}
         onClick={() => (open ? close() : show())}
+        {...(keepFocus ? keepFocusPressProps : {})}
         aria-label={t("模型与推理等级", "Model and reasoning level")}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -173,6 +190,7 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
               {...{ [PORTAL_ATTR]: "" }}
               style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width, maxHeight: pos.maxHeight }}
               onKeyDown={onMenuKeyDown}
+              {...(keepFocus ? keepFocusPressProps : {})}
               className={`${POPUP_PANEL} overflow-y-auto dsh-scroll`}
             >
               {pane === "root" && (

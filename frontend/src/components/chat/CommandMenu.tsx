@@ -13,6 +13,7 @@
 
 import { useEffect, useRef } from "react";
 import { useT } from "../../lib/i18n";
+import { keepFocusPressProps, useKeepFocusTap } from "../../lib/keepFocus";
 import { commandIcon } from "./commandIcons";
 
 export interface CommandRow {
@@ -49,6 +50,8 @@ function sectionsOf(rows: CommandRow[]): { kind: CommandRow["kind"]; rows: Comma
 
 export function CommandMenu({ rows, highlight, onHover, onPick }: Props) {
   const t = useT();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useKeepFocusTap(rootRef);
   const activeRef = useRef<HTMLButtonElement | null>(null);
   // 与 `@` 菜单同一条规矩：高亮走到可视区外面就把它滚进来（已经在视野里则不动）。
   //
@@ -69,7 +72,7 @@ export function CommandMenu({ rows, highlight, onHover, onPick }: Props) {
   return (
     // `role="listbox"`：与 `MentionMenu` 同一条理由——它既是候选列表的语义，
     // 也是应用级快捷键判定「有没有浮层挡着」的依据（见 `lib/shortcuts`）。
-    <div role="listbox" className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft">
+    <div ref={rootRef} role="listbox" className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft" {...keepFocusPressProps}>
       {/* `overflow-x-hidden` 不是多余的：只写 `overflow-y-auto` 时，按 CSS 规则另一轴会被
           算成 auto，于是长 argumentHint 一超宽整块列表就横着滚。这里只许纵向滚。 */}
       <div

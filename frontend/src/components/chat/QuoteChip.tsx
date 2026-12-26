@@ -264,6 +264,7 @@ export function QuoteChip({
       {onRemove && (
         <button
           type="button"
+          data-tap-handled
           onPointerDown={(e) => {
             // 别让这一下把焦点从输入框带走：芯片是编辑器里的行内 atom，焦点一走
             // 软键盘就收起来，第二次点按才轮到按钮（与 dsh 的 `QuotePreview` 一致，
@@ -273,6 +274,7 @@ export function QuoteChip({
             e.stopPropagation();
             removeTap.onPointerDown(e);
           }}
+          onMouseDown={(e) => e.preventDefault()}
           onPointerMove={removeTap.onPointerMove}
           onPointerUp={removeTap.onPointerUp}
           onPointerCancel={removeTap.onPointerCancel}
