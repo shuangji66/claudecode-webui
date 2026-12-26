@@ -722,7 +722,7 @@ func (s *Server) handleForgeViewerList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "filter 必须是 review-requested / authored / involved", http.StatusBadRequest)
 		return
 	}
-	items, err := svc.ListForViewer(r.Context(), kind, host, filter)
+	items, err := svc.ListForViewer(r.Context(), kind, host, filter, q.Get("refresh") == "1")
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadGateway)
 		return

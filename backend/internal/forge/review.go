@@ -21,7 +21,19 @@ const (
 // ListForViewer 按登录用户列出某平台的开放变更请求（按最近更新倒序，最多 30 条）。
 // GitHub 走 `gh search prs`（一次搜索拿列表摘要，不逐个 gh pr view）；
 // GitLab 走 `glab mr list --all`（跨仓库必须显式加 --all 才会跨项目列出）+ 过滤参数。
-func (s *Service) ListForViewer(ctx context.Context, forgeKind, host string, filter ViewerFilter) ([]ViewerPR, error) {
+func (s *Service) ListForViewer(ctx context.Context, forgeKind, host string, filter ViewerFilter, force bool) ([]ViewerPR, error) {
+	if host == "" {
+		host = map[string]string{"github": "github.com", "gitlab": "gitlab.com"}[forgeKind]
+	}
+	key := forgeKind + "|" + host + "|" + string(filter)
+	if !force {
+		s.mu.Lock()
+		if e, ok := s.viewerCache[key]; ok && time.Now().Before(e.expires) {
+			s.mu.Unlock()
+			return e.items, nil
+		}
+		s.mu.Unlock()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	switch forgeKind {
@@ -74,6 +86,7 @@ func (s *Service) ListForViewer(ctx context.Context, forgeKind, host string, fil
 				Draft: it.IsDraft, Author: it.Author.Login, UpdatedAt: it.UpdatedAt,
 			})
 		}
+		s.cacheViewerList(key, items)
 		return items, nil
 
 	case "gitlab":
@@ -131,10 +144,18 @@ func (s *Service) ListForViewer(ctx context.Context, forgeKind, host string, fil
 				Draft: it.Draft, Author: it.Author.Username, UpdatedAt: it.UpdatedAt,
 			})
 		}
+		s.cacheViewerList(key, items)
 		return items, nil
 	default:
 		return nil, errors.New("forge: 不支持的平台 " + forgeKind)
 	}
+}
+
+// cacheViewerList 写入短 TTL 的视角列表缓存，避免切回页面或切筛选时反复 spawn gh/glab。
+func (s *Service) cacheViewerList(key string, items []ViewerPR) {
+	s.mu.Lock()
+	s.viewerCache[key] = viewerCacheEntry{items: items, expires: time.Now().Add(45 * time.Second)}
+	s.mu.Unlock()
 }
 
 // ChangeState 执行状态变更：draft / close / reopen。

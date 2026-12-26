@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CodeReviewPage } from "./CodeReviewPage";
+import { clearReviewListCache, CodeReviewPage } from "./CodeReviewPage";
 import * as forge from "../../lib/forge";
 import { useAppStore } from "../../store/useAppStore";
 
@@ -27,6 +27,7 @@ const pr1: forge.ViewerPR = {
 describe("CodeReviewPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearReviewListCache();
     useAppStore.setState({
       settings: { ...(useAppStore.getState().settings as object), github_enabled: true, gitlab_enabled: false } as never,
     });
@@ -51,7 +52,7 @@ describe("CodeReviewPage", () => {
   it("默认拉取「请我评审」列表，点条目打开详情", async () => {
     render(<CodeReviewPage onClose={() => undefined} />);
     await screen.findByText("fix(网关): 飞牛下的子资源 401");
-    expect(forge.fetchViewerPRList).toHaveBeenCalledWith("github", "review-requested");
+    expect(forge.fetchViewerPRList).toHaveBeenCalledWith("github", "review-requested", false);
     fireEvent.click(screen.getByText("fix(网关): 飞牛下的子资源 401"));
     await screen.findByText("PR 描述正文");
   });
@@ -76,5 +77,36 @@ describe("CodeReviewPage", () => {
     });
     render(<CodeReviewPage onClose={() => undefined} />);
     expect(screen.getByText("尚未启用 GitHub 或 GitLab")).toBeTruthy();
+  });
+
+  it("桌面宽度下不显示返回列表按钮", async () => {
+    render(<CodeReviewPage onClose={() => undefined} />);
+    await screen.findByText("fix(网关): 飞牛下的子资源 401");
+    fireEvent.click(screen.getByText("fix(网关): 飞牛下的子资源 401"));
+    await screen.findByText("PR 描述正文");
+    expect(screen.queryByRole("button", { name: "返回列表" })).toBeNull();
+  });
+
+  it("60s 内重进或切换再切回同一筛选复用列表缓存，点刷新强制重拉", async () => {
+    const first = render(<CodeReviewPage onClose={() => undefined} />);
+    await screen.findByText("fix(网关): 飞牛下的子资源 401");
+    first.unmount();
+
+    const second = render(<CodeReviewPage onClose={() => undefined} />);
+    await screen.findByText("fix(网关): 飞牛下的子资源 401");
+    expect(forge.fetchViewerPRList).toHaveBeenCalledTimes(1);
+    second.unmount();
+
+    render(<CodeReviewPage onClose={() => undefined} />);
+    await screen.findByText("fix(网关): 飞牛下的子资源 401");
+    fireEvent.click(screen.getByRole("button", { name: "我创建" }));
+    await waitFor(() => expect(forge.fetchViewerPRList).toHaveBeenCalledWith("github", "authored", false));
+    fireEvent.click(screen.getByRole("button", { name: "请我评审" }));
+    await waitFor(() => expect(forge.fetchViewerPRList).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新列表" }));
+    await waitFor(() =>
+      expect(forge.fetchViewerPRList).toHaveBeenLastCalledWith("github", "review-requested", true),
+    );
   });
 });

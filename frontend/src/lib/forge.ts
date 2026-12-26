@@ -420,8 +420,10 @@ export type ViewerFilter = "review-requested" | "authored" | "involved";
 export function fetchViewerPRList(
   forgeKind: "github" | "gitlab",
   filter: ViewerFilter,
+  refresh = false,
 ): Promise<{ pulls: ViewerPR[] }> {
   const q = new URLSearchParams({ forge: forgeKind, filter });
+  if (refresh) q.set("refresh", "1");
   return apiFetch(`/api/forge/viewer-list?${q.toString()}`);
 }
 

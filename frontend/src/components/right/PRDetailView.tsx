@@ -37,13 +37,15 @@ interface Props {
   initialTab?: DetailTab;
   /** 无返回按钮时（例如宽屏双栏并排详情）传 false。 */
   onBack?: () => void;
+  /** 是否显示返回按钮：双栏并排（列表始终可见）时传 false。默认 true。 */
+  showBack?: boolean;
   onUpdated?: (snap: PRSnapshot) => void;
   onTabChange?: (tab: DetailTab) => void;
   onQuoted?: () => void;
   active?: boolean;
 }
 
-export function PRDetailView({ prRef, initial = null, initialTab = "overview", onBack, onUpdated, onTabChange, onQuoted, active = true }: Props) {
+export function PRDetailView({ prRef, initial = null, initialTab = "overview", onBack, showBack = true, onUpdated, onTabChange, onQuoted, active = true }: Props) {
   const t = useT();
   const requestQuote = useAppStore((s) => s.requestQuote);
   const [detail, setDetail] = useState<PRSnapshot | null>(initial);
@@ -323,7 +325,7 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2 py-1.5">
-        {onBack && (
+        {onBack && showBack && (
           <button
             type="button"
             onClick={onBack}

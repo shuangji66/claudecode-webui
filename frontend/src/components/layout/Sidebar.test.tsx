@@ -2097,3 +2097,30 @@ describe("Sidebar 整栏滚动与工作区栏吸附", () => {
     expect(section().className).not.toContain("min-h-[100cqh]");
   });
 });
+
+describe("Sidebar 代码评审入口", () => {
+  beforeEach(() => {
+    localStorage.removeItem("ccweb-sidebar-feature-hidden");
+    resetHiddenFeaturesCache();
+  });
+
+  it("gh 或 glab 任一开启时显示代码评审，两者都关闭时隐藏", () => {
+    useAppStore.setState({
+      settings: { ...(useAppStore.getState().settings as object), github_enabled: false, gitlab_enabled: false } as never,
+    });
+    const off = renderSidebar();
+    expect(screen.queryByRole("button", { name: /代码评审/ })).toBeNull();
+    // 更多菜单里同样不出现
+    fireEvent.click(screen.getByRole("button", { name: /更多/ }));
+    expect(screen.queryByText("代码评审")).toBeNull();
+    off.unmount();
+
+    useAppStore.setState({
+      settings: { ...(useAppStore.getState().settings as object), github_enabled: true, gitlab_enabled: false } as never,
+    });
+    localStorage.setItem("ccweb-sidebar-feature-hidden", "[]");
+    resetHiddenFeaturesCache();
+    renderSidebar();
+    expect(screen.getAllByRole("button", { name: /代码评审/ }).length).toBeGreaterThan(0);
+  });
+});

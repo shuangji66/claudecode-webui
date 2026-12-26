@@ -665,6 +665,23 @@ export function IconGitPull(props: Props) {
   );
 }
 
+/**
+ * 变更请求（PR / MR）分支拓扑图标：左侧基线分支，右侧源分支折回并指向基线。
+ * 与 DSH 的 ChangeRequestGlyph（open 态）同形；区别于 IconGitPull（向下箭头入托盘 = 拉取）。
+ */
+export function IconChangeRequest(props: Props) {
+  return (
+    <Svg {...props}>
+      <circle cx="6" cy="5.25" r="2.4" />
+      <circle cx="6" cy="18.75" r="2.4" />
+      <circle cx="18" cy="18.75" r="2.4" />
+      <path d="M6 7.65v8.7" />
+      <path d="M18 16.35V8.25a3 3 0 0 0-3-3h-2.7" />
+      <path d="M14.4 2.85 12 5.25l2.4 2.4" />
+    </Svg>
+  );
+}
+
 /** 推送到远端（上传箭头落进托盘）：与 IconGitPull 对称的一组（推送箭头朝上，托盘在下）。
  * 不用 IconUpload：那一枚是无托盘的通用上传图标，在 Git 面板里与拉取的「入托盘」语义不对称。 */
 export function IconGitPush(props: Props) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
 import { errText } from "../../lib/errors";
@@ -6,7 +6,7 @@ import { fetchPRSnapshot, fetchViewerPRList, type PRSnapshot, type ViewerFilter,
 import { PageShell } from "../layout/FeaturePage";
 import { PRDetailView } from "../right/PRDetailView";
 import { Button } from "../common/Button";
-import { IconGitPull, IconRefresh } from "../common/Icons";
+import { IconChangeRequest, IconRefresh } from "../common/Icons";
 
 interface Props {
   onClose: () => void;
@@ -14,6 +14,30 @@ interface Props {
 }
 
 type ForgeKind = "github" | "gitlab";
+
+/** 与右侧栏 pulls 列表一致：60s 内重进页面/切筛选直接复用列表快照，手动刷新强制重拉。 */
+const LIST_TTL = 60_000;
+const listCache = new Map<string, { items: ViewerPR[]; at: number }>();
+
+export function clearReviewListCache() {
+  listCache.clear();
+}
+
+/** 宽度 ≥768px（md）时左侧列表始终可见，返回按钮无意义。 */
+function useIsDesktopLayout() {
+  const [isDesktop, setIsDesktop] = useState(
+    () => typeof window === "undefined" || window.matchMedia?.("(min-width: 768px)")?.matches !== false,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia?.("(min-width: 768px)");
+    if (!mq) return;
+    const onChange = () => setIsDesktop(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return isDesktop;
+}
 
 export function CodeReviewPage({ onClose, onOpenSidebar }: Props) {
   const t = useT();
@@ -38,34 +62,50 @@ export function CodeReviewPage({ onClose, onOpenSidebar }: Props) {
   const [urlOpen, setUrlOpen] = useState(false);
   const [selectedUrl, setSelectedUrl] = useState("");
   const [initialSnap, setInitialSnap] = useState<PRSnapshot | null>(null);
-  const [mobileDetail, setMobileDetail] = useState(false);
-
   const effectiveForge: ForgeKind =
     forgeKind === "github" ? (ghOn ? "github" : "gitlab") : glOn ? "gitlab" : "github";
+  const [mobileDetail, setMobileDetail] = useState(false);
+  const isDesktop = useIsDesktopLayout();
+  const listKey = `${effectiveForge}|${filter}`;
+  const lastKeyRef = useRef(listKey);
 
   const loadList = useCallback(
     async (force = false) => {
       if (availableForges.length === 0) return;
+      const key = `${effectiveForge}|${filter}`;
+      const cached = listCache.get(key);
+      if (!force && cached) {
+        setList(cached.items);
+        setError("");
+        if (Date.now() - cached.at < LIST_TTL) {
+          setLoading(false);
+          return;
+        }
+      }
       setLoading(true);
       setError("");
       try {
-        const res = await fetchViewerPRList(effectiveForge, filter);
-        setList(res.pulls ?? []);
+        const res = await fetchViewerPRList(effectiveForge, filter, force);
+        const items = res.pulls ?? [];
+        listCache.set(key, { items, at: Date.now() });
+        // 慢请求回来时用户可能已切到别的筛选/平台，只写缓存不覆盖当前列表
+        if (lastKeyRef.current === key) setList(items);
       } catch (e) {
+        if (lastKeyRef.current !== key) return;
         setError(errText(e));
-        setList([]);
+        if (!cached) setList([]);
       } finally {
-        setLoading(false);
+        // 只有当前选中 key 的请求才收尾 loading，避免旧请求提前关掉新筛选的 loading
+        if (lastKeyRef.current === key) setLoading(false);
       }
-      void force;
     },
     [availableForges.length, effectiveForge, filter],
   );
 
   useEffect(() => {
+    lastKeyRef.current = listKey;
     void loadList();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveForge, filter]);
+  }, [listKey, loadList]);
 
   const openUrl = async (raw: string) => {
     const url = raw.trim();
@@ -162,7 +202,7 @@ export function CodeReviewPage({ onClose, onOpenSidebar }: Props) {
       {availableForges.length === 0 ? (
         <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
           <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-panel-strong text-muted">
-            <IconGitPull size={20} />
+            <IconChangeRequest size={20} />
           </span>
           <p className="text-[12.5px] font-medium text-ink">{t("尚未启用 GitHub 或 GitLab", "GitHub / GitLab is not enabled")}</p>
           <p className="max-w-sm text-[11.5px] leading-relaxed text-muted">
@@ -281,10 +321,11 @@ export function CodeReviewPage({ onClose, onOpenSidebar }: Props) {
                 initial={initialSnap}
                 active={Boolean(selectedRef)}
                 onBack={() => setMobileDetail(false)}
+                showBack={!isDesktop}
               />
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-muted">
-                <IconGitPull size={26} />
+                <IconChangeRequest size={26} />
                 <p className="text-[12.5px]">{t("从左侧选择一个变更请求，或点「URL」粘贴链接打开", "Select a change request from the list or open by URL")}</p>
                 <p className="text-[11px] text-faint">
                   {t("详情里的写操作（合并、关闭、自动合并等）都会先弹确认框，且不会触发推送。", "Write actions ask for confirmation and never push.")}

@@ -142,6 +142,11 @@ function AppShell() {
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   /** 侧栏功能区当前打开的整页视图；null = 回到对话区。 */
   const [view, setView] = useState<FeatureKey | null>(null);
+  const settings = useAppStore((s) => s.settings);
+  const reviewFeatureEnabled = settings?.github_enabled === true || settings?.gitlab_enabled === true;
+  useEffect(() => {
+    if (!reviewFeatureEnabled) setView((prev) => (prev === "review" ? null : prev));
+  }, [reviewFeatureEnabled]);
   const [tokenEpoch, setTokenEpoch] = useState(0);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [rightOpen, setRightOpen] = useState(readRightOpen);

@@ -111,4 +111,5 @@ func (s *Service) invalidatePR(ref PRRef) {
 	defer s.mu.Unlock()
 	delete(s.snapCache, key)
 	delete(s.cmtCache, key)
+	clear(s.viewerCache)
 }
