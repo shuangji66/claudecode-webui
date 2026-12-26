@@ -288,6 +288,23 @@ describe("TimelinePanel 任务详情 / 讨论 / 报告", () => {
     expect(screen.getByPlaceholderText("对这项任务留言或提问…")).toBeInTheDocument();
   });
 
+  it("详情/讨论卡片内联展开在所点任务下方，而不是列表底部", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(withExtras());
+    useAppStore.setState({ activeId: "s1", items: { s1: [] }, settings: { timeline_enabled: true, timeline_active: true } as never });
+    useTimelineStore.setState({ entries: {} });
+    render(<TimelinePanel sessionId="s1" active />);
+    await waitFor(() => expect(screen.getByText("检查变更")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("检查变更"));
+    const detail = screen.getByLabelText("任务详情");
+    const selfTitle = screen.getByRole("button", { name: "检查变更" });
+    const nextTitle = screen.getByText("运行验证");
+    expect(detail.parentElement).toBe(selfTitle.closest("li"));
+    expect(selfTitle.compareDocumentPosition(detail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(detail.compareDocumentPosition(nextTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "收起" }));
+    expect(screen.queryByLabelText("任务详情")).toBeNull();
+  });
+
   it("发送讨论会 POST /api/timeline/annotate", async () => {
     vi.mocked(apiFetch).mockImplementation(async (url: string) => {
       if (url === "/api/timeline/annotate") return { notified: true };
