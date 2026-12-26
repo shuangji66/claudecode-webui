@@ -1,6 +1,7 @@
 import { Markdown } from "../common/Markdown";
 import { CopyButton } from "./CopyButton";
 import { ForkButton } from "./ForkButton";
+import { ReadAloudButton } from "./ReadAloudButton";
 import { useLocale, useT } from "../../lib/i18n";
 import { clockTime } from "../../lib/labels";
 import { formatTokens } from "../../lib/usage";
@@ -67,6 +68,7 @@ export function AssistantBubble({
   onFork,
   forkUnavailable = false,
   actionsInTail = false,
+  readAloudId,
 }: {
   text: string;
   streaming: boolean;
@@ -118,13 +120,15 @@ export function AssistantBubble({
    * 打开时这里一个字节都不画（气泡只剩正文），调用方拿同样的 props 画 `TurnActions`。
    */
   actionsInTail?: boolean;
+  /** 朗读按钮的消息条目 id；只在本轮最终回答上传（过渡正文与中断轮不传），只读本条 `text`。 */
+  readAloudId?: string;
 }) {
   const t = useT();
   const locale = useLocale();
   const parts = turn && !streaming ? turnParts(turn, ts, t, locale) : [];
   const canCopy = showCopy && text.trim() !== "";
   const canFork = Boolean(onFork) && !streaming && text.trim() !== "";
-  const showActions = !actionsInTail && !streaming && (canCopy || canFork || parts.length > 0);
+  const showActions = !actionsInTail && !streaming && (canCopy || canFork || parts.length > 0 || readAloudId !== undefined);
   return (
     <div className="relative">
       {/* `data-quote-source`：这段是「模型说的话」，选中它才该出现「引用文本」
@@ -138,6 +142,7 @@ export function AssistantBubble({
       {showActions && (
         <div className="mt-1 flex items-center gap-1 chat-caption text-faint">
           {canCopy && <CopyButton text={copyText ?? text} label={t("复制回复", "Copy reply")} />}
+          {readAloudId !== undefined && <ReadAloudButton text={text} id={readAloudId} />}
           {canFork && onFork && (
             <ForkButton
               onFork={onFork}

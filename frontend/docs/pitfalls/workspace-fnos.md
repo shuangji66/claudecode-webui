@@ -49,3 +49,11 @@
    回空串（根路径部署 / 直连端口），这里据此不摆一颗点了会 404 的按钮。
    展开态与收起态侧栏各挂一颗（同一个 `standaloneUrl` 变量），别只加展开态。
 
+45. **飞牛 App 的 Android WebView 里 `speechSynthesis` 不能在首次点击前异步等待或先 `cancel()`**：
+   `getVoices()` 首次常返回空且不发 `voiceschanged`；若等音色就绪、`setTimeout` 延迟或先调
+   `cancel()` 再 `speak()`，会脱离用户手势导致第一遍 `speak` 被静默吞掉（卡在「朗读中」，
+   不出声也不回调，用户手动停掉再点一遍才响）。正确做法：开关开启时提前 `preloadReadAloudVoices()`
+   预热引擎；首次点击**在同步手势栈里直接 `speak()`**（voices 为空就只给 `utter.lang` 不设
+   `voice`）；只有确有旧朗读在跑才先 `cancel()` 并错开 ~150ms 再播。另配 `onstart` 看门狗：
+   首段超时未触发 `onstart`（也没 `onend`/`onerror`）时自动 `cancel()` 重念一次，仍无声才报错
+   （`lib/readAloud.ts`）。

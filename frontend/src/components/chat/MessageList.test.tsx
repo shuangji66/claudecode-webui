@@ -13,6 +13,8 @@ import {
 import { useAppStore } from "../../store/useAppStore";
 import { OpenReviewContext } from "./openReview";
 import { ToolEditDiffContext, ToolOpenFileContext } from "../tools/ToolFileRow";
+import { setReadAloudMode, resetReadAloudModeCache } from "../../lib/readAloudPref";
+import { resetReadAloudForTest, setReadAloudBackendForTest } from "../../lib/readAloud";
 
 /**
  * 轮末改动卡的「还在不在」查询（`useTurnChangesPresent`）会打 `/api/fs/stat`。
@@ -1889,5 +1891,63 @@ describe("进入进行中的对话（states 还没同步）", () => {
     });
     render(<MessageList items={runningTurn()} />);
     expect(screen.queryByText(/已编辑/)).toBeNull();
+  });
+});
+
+describe("MessageList 语音朗读（对齐 DSH：只读最终回答本身）", () => {
+  it("朗读按钮只挂在最终回答下且读它自己的正文；中断轮轮末不挂朗读按钮", () => {
+    const spokenTexts: string[] = [];
+    vi.useFakeTimers();
+    setReadAloudMode("on");
+    setReadAloudBackendForTest({
+      synth: {
+        speak: (u) => {
+          const text = (u as SpeechSynthesisUtterance).text;
+          spokenTexts.push(text);
+        },
+        cancel: () => {},
+        getVoices: () => [{ lang: "zh-CN", localService: true, name: "zh", default: true, voiceURI: "zh" } as SpeechSynthesisVoice],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      createUtterance: (text) => ({ text, lang: "", rate: 1, onend: null, onerror: null }),
+    });
+    try {
+      const items: Item[] = [
+        userItem(1),
+        { id: "a-mid", seq: 2, ts: 0, kind: "assistant", text: "过渡正文：我先看一下代码。", streaming: false },
+        {
+          id: "t1", seq: 3, ts: 0, kind: "tool", toolUseId: "tu1", name: "Bash", input: { command: "ls" },
+        } as Item,
+        { id: "a-final", seq: 4, ts: 0, kind: "assistant", text: "最终回答：已经检查完了。", streaming: false },
+        { id: "r1", seq: 5, ts: 0, kind: "result", durationMs: 5000, denials: [], isError: false } as Item,
+      ];
+      const { rerender } = render(<MessageList items={items} resetKey="s1" />);
+      // 按钮只挂在「最终回答：已经检查完了。」这条气泡所在的行里
+      expect(screen.getByText("最终回答：已经检查完了。").closest("[data-quote-source]")?.parentElement).toContainElement(screen.getByRole("button", { name: "朗读回复" }));
+      expect(screen.getByText("过渡正文：我先看一下代码。").closest("[data-quote-source]")?.parentElement?.querySelector('[aria-label="朗读回复"]')).toBeNull();
+      const buttons = screen.getAllByRole("button", { name: "朗读回复" });
+      expect(buttons).toHaveLength(1);
+      fireEvent.click(buttons[0]);
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(spokenTexts.join("")).toContain("最终回答：已经检查完了。");
+      expect(spokenTexts.join("")).not.toContain("过渡正文");
+      resetReadAloudForTest();
+
+      // 正常收尾但主动中断/出错的轮：TurnActions 在轮末，不挂朗读按钮。
+      const tailActions: Item[] = [
+        userItem(1),
+        { id: "a-mid", seq: 2, ts: 0, kind: "assistant", text: "说了一半被打断。", streaming: false },
+        { id: "r1", seq: 3, ts: 0, kind: "result", durationMs: 1000, denials: [], isError: true } as Item,
+      ];
+      rerender(<MessageList items={tailActions} resetKey="s2" />);
+      expect(screen.queryByRole("button", { name: "朗读回复" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      resetReadAloudForTest();
+      setReadAloudBackendForTest(undefined);
+      localStorage.removeItem("ccweb-read-aloud");
+      resetReadAloudModeCache();
+    }
   });
 });

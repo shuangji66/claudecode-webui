@@ -16,6 +16,7 @@ import { isTurnHead, type InjectItem } from "../../lib/model";
 import type { Item, ToolItem } from "../../lib/model";
 import { AssistantBubble } from "./AssistantBubble";
 import { TurnActions } from "./TurnActions";
+import { ReadAloudGroupContext } from "./ReadAloudButton";
 import { ApiErrorCard } from "./ApiErrorCard";
 import { ResultBar } from "./ResultBar";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -271,6 +272,7 @@ const MessageRow = memo(function MessageRow({
             // 就是「这段半截话是结论」，而且分叉得置灰（它不是可续的起点）。
             actionsInTail={actionsInTail}
             forkUnavailable={actionsInTail}
+            readAloudId={copyText !== undefined ? item.id : undefined}
           />
         </div>
       );
@@ -1953,6 +1955,7 @@ export function MessageList({
             身上是无效的（它只有一个子元素）。`TurnRows` 内部还有一层，负责轮与轮之间的
             间距——两层各管一段，缺一层就会有一处贴在一起。
           */}
+          <ReadAloudGroupContext.Provider value={sessionIdForImages || "default"}>
           <div className={dense ? "" : "space-y-5"}>
             {/* 「加载更多」有两个来源，按 `loadEarlier` 里的顺序判：
                   ① 本地窗口还没放满（`hidden > 0`）——不联网，只是多显示几条；
@@ -1992,6 +1995,7 @@ export function MessageList({
               onFork={forkFromReply}
             />
           </div>
+          </ReadAloudGroupContext.Provider>
           {/* 末尾留一小段呼吸：最后一条回答的用量行贴着输入区会很挤，但不必再给 24px。 */}
           <div className="h-1" />
         </div>

@@ -17,6 +17,8 @@ import {
 } from "../../../lib/viewMode";
 import { isValidWaitLabel, setWaitLabel, useWaitLabel, waitLabelWidth, WAIT_LABEL_MAX } from "../../../lib/waitLabel";
 import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavior } from "../../../lib/busyEnter";
+import { READ_ALOUD_MODES, setReadAloudMode, useReadAloudMode } from "../../../lib/readAloudPref";
+import { speechSynthesisSupported } from "../../../lib/readAloud";
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
 import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
@@ -72,6 +74,24 @@ export function GeneralSettings() {
   // 回合进行中的发送行为（对齐 DSH 的「繁忙时的发送行为」）：Enter 与发送按钮共用一档，
   // Ctrl/⌘+Enter 永远用另一档。只存本机，和过程展示同理。
   const busyEnter = useBusyEnter();
+  // 语音朗读：用浏览器自带的免费 speechSynthesis，开关只存本机、默认关闭。
+  const readAloud = useReadAloudMode();
+  const readAloudSupported = speechSynthesisSupported();
+  const readAloudHint =
+    readAloud === "on"
+      ? readAloudSupported
+        ? t(
+            "在助手回复旁显示朗读按钮，用本设备浏览器自带的语音朗读（免费、不上传文本）。代码块与表格不读。",
+            "Shows a read-aloud button on assistant replies using this browser's built-in free speech synthesis (text stays on device). Code blocks and tables are skipped.",
+          )
+        : t(
+            "当前浏览器不支持内置语音朗读（Web Speech API），按钮不会显示。",
+            "This browser does not support Web Speech synthesis; the button will not appear.",
+          )
+      : t(
+          "关闭。开启后用当前设备浏览器自带的语音免费朗读助手回复，只对本机生效。",
+          "Off. When enabled, uses this device's built-in browser voice to read replies aloud for free, local to this browser.",
+        );
   // 速查面板的开关住在 store 里（`App` 挂的那一份要能从这里打开）。
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   // 键帽按接收输入的设备给：NAS 是 Linux，但用户可能在 mac 上开这个页面。
@@ -411,6 +431,20 @@ export function GeneralSettings() {
             options={BUSY_ENTER_BEHAVIORS.map((behavior) => ({
               value: behavior,
               label: behavior === "queue" ? t("排队发送", "Queue") : t("插话发送", "Steer"),
+            }))}
+            menuWidth={140}
+          />
+        </SettingRow>
+
+        <SettingRow title={t("语音朗读", "Read aloud")} desc={readAloudHint}>
+          <Select
+            variant="pill"
+            ariaLabel={t("语音朗读", "Read aloud")}
+            value={readAloud}
+            onChange={(next) => setReadAloudMode(next as typeof readAloud)}
+            options={READ_ALOUD_MODES.map((item) => ({
+              value: item,
+              label: item === "on" ? t("开启", "On") : t("关闭", "Off"),
             }))}
             menuWidth={140}
           />

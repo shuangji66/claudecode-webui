@@ -873,3 +873,14 @@ export function IconTimeline(props: Props) {
     </Svg>
   );
 }
+
+// 扬声器（语音朗读）：静态喇叭 + 声波弧线；与 IconPlay/IconStopOutline 同为线性描边。
+export function IconSpeaker(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M11 5 6 9H3.5v6H6l5 4z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+    </Svg>
+  );
+}
