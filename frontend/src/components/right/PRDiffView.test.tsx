@@ -43,3 +43,15 @@ describe("PRDiffView", () => {
     expect(screen.queryByText("newLine()")).toBeNull();
   });
 });
+
+  it("跨 LEFT/RIGHT 侧 Shift 点击重置为当前点击单行，不混算区间", () => {
+    const calls: unknown[] = [];
+    render(<PRDiffView diff={DIFF} wrap onCommentLine={(info) => calls.push(info)} />);
+    const buttons = screen.getAllByRole("button", { name: /^Comment on src\/auth\.go:/ });
+    // buttons 按行渲染顺序排列：oldLine (LEFT 1), newLine (RIGHT 1), extraLine (RIGHT 2)
+    fireEvent.click(buttons[1]!.parentElement as HTMLElement);
+    fireEvent.click(buttons[2]!.parentElement as HTMLElement, { shiftKey: true });
+    fireEvent.click(buttons[2]!);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ side: "RIGHT", line: 2, endLine: 2 });
+  });

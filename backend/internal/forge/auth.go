@@ -83,6 +83,13 @@ func (s *Service) invalidateAuthStatus(tool string) {
 			delete(s.authCache, k)
 		}
 	}
+	// 凭据/账号变更后：viewer 列表（「我创建/请我评审」按用户）与 PR 快照/评论/diff 缓存
+	// 都必须失效。否则退出 A 登录 B 后 45s 内界面还在显示 A 的列表，甚至展示无权限仓库的缓存。
+	// 登录/登出是极低频动作，直接清空这几张内存缓存最稳妥。
+	clear(s.viewerCache)
+	clear(s.snapCache)
+	clear(s.diffCache)
+	clear(s.cmtCache)
 }
 
 // AuthStatus 汇总 gh 或 glab 已登录主机列表。

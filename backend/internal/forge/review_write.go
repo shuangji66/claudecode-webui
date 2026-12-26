@@ -22,10 +22,10 @@ type InlineCommentDraft struct {
 //   - Event: COMMENT / APPROVE / REQUEST_CHANGES（GitHub 还支持仅有正文无行内评论的纯评论走 issue comment）
 //   - HeadSHA 必填：写入前由调用方（Service）再拉实时 head 复核，head 移动了返回 ErrStaleHead，绝不重试。
 type ReviewSubmitInput struct {
-	HeadSHA  string                `json:"head_sha"`
-	Event    string                `json:"event"`
-	Body     string                `json:"body"`
-	Comments []InlineCommentDraft  `json:"comments"`
+	HeadSHA  string               `json:"head_sha"`
+	Event    string               `json:"event"`
+	Body     string               `json:"body"`
+	Comments []InlineCommentDraft `json:"comments"`
 }
 
 var ErrStaleHead = errors.New("forge: PR head 已变更（有新提交），未写入任何评论，请刷新后重试")

@@ -111,14 +111,24 @@ func (s *Server) handleGitWorktreeRemove(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) isWorktreePathInUse(wtPath string) bool {
-	clean := filepath.Clean(wtPath)
+	clean := realPathOrClean(wtPath)
 	for _, info := range s.d.Manager.List() {
-		ic := filepath.Clean(info.Cwd)
+		ic := realPathOrClean(info.Cwd)
 		if ic == clean || strings.HasPrefix(ic, clean+string(filepath.Separator)) {
 			return true
 		}
 	}
 	return false
+}
+
+// realPathOrClean 解析符号链接后的真实路径（失败时退回 Clean 路径），
+// 避免用户经软链路径进入工作树时与 git worktree list 登记路径对不上。
+func realPathOrClean(p string) string {
+	c := filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(c); err == nil {
+		return r
+	}
+	return c
 }
 
 func (s *Server) handleGitLocalDiff(w http.ResponseWriter, r *http.Request) {

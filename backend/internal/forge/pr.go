@@ -3,9 +3,9 @@ package forge
 import (
 	"context"
 	"encoding/json"
-	"sort"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -198,7 +198,10 @@ func (s *Service) ghSnapshot(ctx context.Context, ref PRRef) (*PRSnapshot, error
 		"statusCheckRollup", "reviewDecision", "reviews", "reviewRequests",
 		"mergeable", "mergeStateStatus", "autoMergeRequest", "labels", "updatedAt",
 	}, ",")
-	m, _ := s.providerManager("github")
+	m, err := s.providerManager("github")
+	if err != nil {
+		return nil, err
+	}
 	out, stderr, err := m.ExecDirEnv(ctx, "", s.EnvForHost(m, ref.Host),
 		"pr", "view", fmt.Sprint(ref.Number), "--repo", ref.repoSlug(), "--json", fields)
 	if err != nil {
@@ -351,7 +354,10 @@ func (s *Service) ghSnapshot(ctx context.Context, ref PRRef) (*PRSnapshot, error
 }
 
 func (s *Service) glabSnapshot(ctx context.Context, ref PRRef) (*PRSnapshot, error) {
-	m, _ := s.providerManager("gitlab")
+	m, err := s.providerManager("gitlab")
+	if err != nil {
+		return nil, err
+	}
 	out, stderr, err := m.ExecDirEnv(ctx, "", s.EnvForHost(m, ref.Host),
 		"mr", "view", fmt.Sprint(ref.Number), "--repo", ref.repoSlug(), "--output", "json")
 	if err != nil {
@@ -446,6 +452,12 @@ func glabMergeableStatus(s string) bool {
 
 // Diff 读取变更请求的 unified patch（钉在 headSha 上）。
 func (s *Service) Diff(ctx context.Context, ref PRRef) (string, error) {
+	return s.DiffAt(ctx, ref, "")
+}
+
+// DiffAt 拉取指定 headSHA 对应的补丁；headSHA 为空时才按远端当前实时 head 拉取。
+// 缓存层必须传钉死的 headSHA，确保缓存键里的 sha 与实际拉取的补丁版本严格一致。
+func (s *Service) DiffAt(ctx context.Context, ref PRRef, headSHA string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	switch ref.Forge {
@@ -456,7 +468,7 @@ func (s *Service) Diff(ctx context.Context, ref PRRef) (string, error) {
 		}
 		// 用 compare API 拉 merge-base...head：避免 `gh pr diff` 在 >300 文件或大 PR 上的截断限制。
 		// 若拿不到 base sha（快照未读），先读一次 PR 的 baseRefOid。
-		baseSha, headSha := "", ""
+		baseSha, headSha := "", strings.TrimSpace(headSHA)
 		if out, _, err := m.ExecDirEnv(cctx, "", s.EnvForHost(m, ref.Host),
 			"pr", "view", fmt.Sprint(ref.Number), "--repo", ref.repoSlug(), "--json", "baseRefOid,headRefOid"); err == nil {
 			var v struct {
@@ -464,7 +476,10 @@ func (s *Service) Diff(ctx context.Context, ref PRRef) (string, error) {
 				HeadRefOid string `json:"headRefOid"`
 			}
 			if json.Unmarshal([]byte(out), &v) == nil {
-				baseSha, headSha = v.BaseRefOid, v.HeadRefOid
+				baseSha = v.BaseRefOid
+				if headSha == "" {
+					headSha = v.HeadRefOid
+				}
 			}
 		}
 		if baseSha != "" && headSha != "" {

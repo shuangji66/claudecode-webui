@@ -117,8 +117,8 @@ func baseNameCmd(s string) string {
 // cliPRCommand 从一条 Bash 命令字符串里识别「针对单个 PR/MR 的创建或引用命令」。
 // 返回 cli ("gh"/"glab")、动作 ("create" | "ref") 与显式参数（编号或 URL，可空）。
 type cliPRCommand struct {
-	cli     string
-	action  string
+	cli      string
+	action   string
 	explicit string
 }
 
@@ -192,9 +192,11 @@ func isAllDigits(s string) bool {
 
 // parsePushBranches 从 git push 输出（stdout+stderr 合并）里提取成功更新/已最新的分支名。
 // git push 的 `To <remote>` 摘要打到 stderr：形如
-//   To https://github.com/o/r.git
-//       abc1234..def5678  feat-x -> feat-x
-//       * [new branch]      feat-y -> feat-y
+//
+//	To https://github.com/o/r.git
+//	    abc1234..def5678  feat-x -> feat-x
+//	    * [new branch]      feat-y -> feat-y
+//
 // 或带 -v / 无分支行时的裸 ref 行。跳过拒绝（rejected）与 tag。
 func parsePushBranches(out string) []string {
 	lines := strings.Split(out, "\n")

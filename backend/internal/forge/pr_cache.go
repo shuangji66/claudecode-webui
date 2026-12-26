@@ -66,7 +66,9 @@ func (s *Service) DiffCached(ctx context.Context, ref PRRef, force bool) (string
 		}
 		s.mu.Unlock()
 	}
-	diff, err := s.Diff(ctx, ref)
+	// 按作缓存键的那个 sha 拉补丁：若传空让 Diff 内部重新查实时 head，
+	// head 在两次查询之间推进时会把新 head 的 diff 存进旧 sha 的缓存键。
+	diff, err := s.DiffAt(ctx, ref, sha)
 	errStr := ""
 	if err != nil {
 		errStr = err.Error()

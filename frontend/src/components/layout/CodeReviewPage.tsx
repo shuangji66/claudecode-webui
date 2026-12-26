@@ -3,6 +3,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
 import { errText } from "../../lib/errors";
 import { fetchPRSnapshot, fetchViewerPRList, type PRSnapshot, type ViewerFilter, type ViewerPR } from "../../lib/forge";
+import { useForgeAuthStatus } from "../../lib/forgeAuth";
 import { PageShell } from "../layout/FeaturePage";
 import { PRDetailView } from "../right/PRDetailView";
 import { Button } from "../common/Button";
@@ -44,6 +45,12 @@ export function CodeReviewPage({ onClose, onOpenSidebar }: Props) {
   const settings = useAppStore((s) => s.settings);
   const ghOn = settings?.github_enabled === true;
   const glOn = settings?.gitlab_enabled === true;
+  const forgeAuth = useForgeAuthStatus();
+  // 托管账号登录/登出/OAuth 完成后主机登录签名变化：清空按旧用户缓存的列表，防止展示上一账号的 PR。
+  const authSig = (forgeAuth?.gh?.hosts ?? []).map((h) => `${h.host}:${h.logged_in}:${h.user ?? ""}`).join(",") +
+    "|" +
+    (forgeAuth?.glab?.hosts ?? []).map((h) => `${h.host}:${h.logged_in}:${h.user ?? ""}`).join(",");
+  const lastAuthSigRef = useRef(authSig);
 
   const availableForges = useMemo<ForgeKind[]>(() => {
     const out: ForgeKind[] = [];
@@ -106,6 +113,13 @@ export function CodeReviewPage({ onClose, onOpenSidebar }: Props) {
     lastKeyRef.current = listKey;
     void loadList();
   }, [listKey, loadList]);
+
+  useEffect(() => {
+    if (lastAuthSigRef.current === authSig) return;
+    lastAuthSigRef.current = authSig;
+    clearReviewListCache();
+    void loadList(true);
+  }, [authSig, loadList]);
 
   const openUrl = async (raw: string) => {
     const url = raw.trim();

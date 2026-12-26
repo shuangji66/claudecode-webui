@@ -47,8 +47,10 @@ function DiffBody({
   onQuoteSelection?: (text: string) => void;
 }) {
   const t = useT();
-  const [anchor, setAnchor] = useState<number | null>(null);
-  const [range, setRange] = useState<{ start: number; end: number } | null>(null);
+  // anchor/range 必须连同所在侧 side 一起记：左旧侧第 10 行 anchor、右新侧第 20 行 Shift 点击时，
+  // 若只比数字会跨 LEFT/RIGHT 混算区间，最后以点击按钮一侧的 side 提交到错误行号。
+  const [anchor, setAnchor] = useState<{ line: number; side: "RIGHT" | "LEFT" } | null>(null);
+  const [range, setRange] = useState<{ start: number; end: number; side: "RIGHT" | "LEFT" } | null>(null);
   const shown = lines.slice(0, MAX_FILE_LINES);
   const codeWrap = wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre";
   if (shown.length === 0) {
@@ -85,18 +87,19 @@ function DiffBody({
           const del = line.kind === "del";
           const side: "RIGHT" | "LEFT" = del ? "LEFT" : "RIGHT";
           const lineNo = (del ? line.oldNo : line.newNo) ?? 0;
-          const inRange = Boolean(range && lineNo >= range.start && lineNo <= range.end);
+          const inRange = Boolean(range && range.side === side && lineNo >= range.start && lineNo <= range.end);
           return (
             <div
               key={i}
               className={`group/line flex ${inRange ? "bg-brand/[0.12]" : add ? "bg-emerald-500/[0.09]" : del ? "bg-rose-500/[0.09]" : ""}`}
               onClick={(e) => {
                 if (lineNo <= 0 || (!onCommentLine && !onQuoteSelection)) return;
-                if (e.shiftKey && anchor !== null) {
-                  setRange({ start: Math.min(anchor, lineNo), end: Math.max(anchor, lineNo) });
+                if (e.shiftKey && anchor !== null && anchor.side === side) {
+                  setRange({ start: Math.min(anchor.line, lineNo), end: Math.max(anchor.line, lineNo), side });
                 } else {
-                  setAnchor(lineNo);
-                  setRange({ start: lineNo, end: lineNo });
+                  // 跨侧 Shift：重置为当前点击单行，不生成跨侧区间。
+                  setAnchor({ line: lineNo, side });
+                  setRange({ start: lineNo, end: lineNo, side });
                 }
               }}
             >
@@ -107,9 +110,11 @@ function DiffBody({
                   title={t("在此行写行内评论（Shift+点击可选多行）", "Add an inline review comment here")}
                   onClick={(e) => {
                     e.stopPropagation();
-                    const sel = range && range.end > range.start ? range : { start: lineNo, end: lineNo };
+                    const sel = range && range.side === side && range.end > range.start
+                      ? range
+                      : { start: lineNo, end: lineNo, side };
                     const text = shown
-                      .filter((l) => l.kind !== "hunk" && l.kind !== "meta")
+                      .filter((l) => l.kind !== "hunk" && l.kind !== "meta" && (l.kind === "del" ? "LEFT" : "RIGHT") === sel.side)
                       .map((l) => ({ l, no: l.kind === "del" ? l.oldNo ?? 0 : l.newNo ?? 0 }))
                       .filter(({ no }) => no >= sel.start && no <= sel.end)
                       .map(({ l }) => l.text)
@@ -147,9 +152,11 @@ function DiffBody({
                   title={t("引用选中的代码行到对话", "Quote selected lines to chat")}
                   onClick={(e) => {
                     e.stopPropagation();
-                    const sel = range && range.end > range.start ? range : { start: lineNo, end: lineNo };
+                    const sel = range && range.side === side && range.end > range.start
+                      ? range
+                      : { start: lineNo, end: lineNo, side };
                     const text = shown
-                      .filter((l) => l.kind !== "hunk" && l.kind !== "meta")
+                      .filter((l) => l.kind !== "hunk" && l.kind !== "meta" && (l.kind === "del" ? "LEFT" : "RIGHT") === sel.side)
                       .map((l) => ({ l, no: l.kind === "del" ? l.oldNo ?? 0 : l.newNo ?? 0 }))
                       .filter(({ no }) => no >= sel.start && no <= sel.end)
                       .map(({ l }) => l.text)

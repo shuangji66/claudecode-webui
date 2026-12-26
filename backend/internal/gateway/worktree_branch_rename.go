@@ -81,8 +81,8 @@ func (s *Server) maybeSemanticWorktreeBranch(id, title, promptText string) {
 			slug = got
 		}
 	}
-	// 模型没给出可用 slug 时，从标题（或首条消息）里的英文词本地兜底；纯中文且模型失败则保留原名
-	// （不硬转拼音），Auto 保持为真，等后续更好的标题或下一次重试。
+	// 模型没给出可用 slug 时，从标题（或首条消息）里的英文词本地兜底；纯中文则保留原名（不硬转拼音），
+	// Auto 保持为真，等下一次有可用 slug 时再试。
 	if slug == "" {
 		slug = settings.FallbackBranchSlug(strings.TrimSpace(title + " " + promptText))
 	}
@@ -112,12 +112,35 @@ func (s *Server) maybeSemanticWorktreeBranch(id, title, promptText string) {
 		return
 	}
 
-	if err := gitctl.RenameWorktreeBranch(ctx, wt.Path, wt.Branch, candidate); err != nil {
-		return
+	// 同步元数据：一旦分支已改名成功而元数据写盘失败，下次进来 st.Branch 已不是 wt.Branch，
+	// 旧逻辑会每次报「当前分支已变」直接放弃、永远停留在错的记录。因此：
+	// 1) 每次写元数据最多重试 2 次（共 3 次，间隔 100ms）；
+	// 2) RenameWorktreeBranch 失败时，读一次真实分支确认是否上次已成功改成了 candidate（自愈）。
+	renameErr := gitctl.RenameWorktreeBranch(ctx, wt.Path, wt.Branch, candidate)
+	if renameErr != nil {
+		// 若真实分支已经是本次目标名（上次改名成功但元数据没写上），直接走下方元数据落盘；否则放弃。
+		curSt, rerr := gitctl.ReadStatus(ctx, wt.Path)
+		if rerr != nil || curSt.Branch != candidate {
+			return
+		}
 	}
-	changed, err := s.d.Conversations.SetWorktreeBranch(id, wt.Path, wt.Branch, candidate, true)
-	if err == nil && changed {
-		s.BroadcastConversationWorktree(id, candidate)
+	for attempt := 0; attempt < 3; attempt++ {
+		changed, werr := s.d.Conversations.SetWorktreeBranch(id, wt.Path, wt.Branch, candidate, true)
+		if werr != nil {
+			if attempt < 2 {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			return
+		}
+		if changed {
+			s.BroadcastConversationWorktree(id, candidate)
+			return
+		}
+		if curRec, ok := s.d.Conversations.Get(id); ok && curRec.Worktree != nil && curRec.Worktree.Branch == candidate {
+			s.BroadcastConversationWorktree(id, candidate)
+		}
+		return
 	}
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
 import { errText } from "../../lib/errors";
@@ -56,6 +56,10 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
   const [mergeMethod, setMergeMethod] = useState(initial?.merge_methods?.[0] || "squash");
 
   const [diffText, setDiffText] = useState(() => (initial ? getCachedPRDiff(initial.ref.url, initial.head_sha) ?? "" : ""));
+  // diffText 对应的提交 SHA：轮询把 detail.head_sha 刷到新提交后必须重拉 diff，
+  // 绝不能让界面看着旧 diff、行内评论却带着新 head_sha 挂到错误行号。
+  const [diffSha, setDiffSha] = useState(() => (initial && getCachedPRDiff(initial.ref.url, initial.head_sha) ? initial.head_sha : ""));
+  const diffReqSeq = useRef(0);
   const [diffLoading, setDiffLoading] = useState(false);
   const [comments, setComments] = useState<PRCommentItem[]>(() => getCachedPRComments(prRef.url) ?? []);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -118,19 +122,30 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
     return () => window.clearInterval(timer);
   }, [active, reload]);
 
+  const loadDiff = useCallback(
+    async (targetSha: string) => {
+      const req = ++diffReqSeq.current;
+      setDiffLoading(true);
+      try {
+        const res = await fetchPRDiff(prRef, true);
+        if (req !== diffReqSeq.current) return;
+        setDiffText(res.diff || "");
+        setDiffSha(targetSha || "");
+      } catch (e) {
+        if (req !== diffReqSeq.current) return;
+        setError(errText(e));
+      } finally {
+        if (req === diffReqSeq.current) setDiffLoading(false);
+      }
+    },
+    [prRef, prRef.url],
+  );
+
   const loadTabData = useCallback(
     async (tab: DetailTab, force = false) => {
       if (tab === "diff") {
         if (!force && diffText) return;
-        setDiffLoading(true);
-        try {
-          const res = await fetchPRDiff(prRef, force);
-          setDiffText(res.diff || "");
-        } catch (e) {
-          setError(errText(e));
-        } finally {
-          setDiffLoading(false);
-        }
+        await loadDiff(detail?.head_sha || "");
       } else if (tab === "comments") {
         if (!force && comments.length > 0) return;
         setCommentsLoading(true);
@@ -154,7 +169,7 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
         }
       }
     },
-    [prRef, diffText, comments.length],
+    [loadDiff, prRef, diffText, comments.length, detail?.head_sha],
   );
 
   useEffect(() => {
@@ -162,6 +177,15 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
     void loadTabData(detailTab);
   }, [active, detailTab, loadTabData]);
 
+  // detail.head_sha 因 45s 轮询推进后：若当前打开了 diff 页签，自动重拉到新 head 的 diff。
+  const diffOutdated = Boolean(detail?.head_sha && diffSha && detail.head_sha !== diffSha);
+  useEffect(() => {
+    if (!active || detailTab !== "diff") return;
+    if (detail?.head_sha && detail.head_sha !== diffSha) {
+      void loadDiff(detail.head_sha);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, detailTab, detail?.head_sha, loadDiff]);
   const selectCommit = async (sha: string) => {
     setSelectedSha(sha);
     setCommitDiffLoading(true);
@@ -663,7 +687,13 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
             {diffText && (
               <>
                 {diffLoading && <p className="px-3 py-1 text-[10.5px] text-faint">{t("正在更新差异…", "Refreshing diff…")}</p>}
-                <PRDiffView diff={diffText} wrap={wrap} onCommentLine={handleCommentLine} onQuoteSelection={handleQuoteCode} />
+                <PRDiffView
+                  key={`${prRef.url}@${diffSha || "none"}`}
+                  diff={diffText}
+                  wrap={wrap}
+                  onCommentLine={diffOutdated || (diffLoading && detail?.head_sha !== diffSha) ? undefined : handleCommentLine}
+                  onQuoteSelection={handleQuoteCode}
+                />
               </>
             )}
           </div>

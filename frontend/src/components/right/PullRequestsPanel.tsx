@@ -24,6 +24,12 @@ export function PullRequestsPanel({ cwd, active, sessionId = "", onQuoted }: Pro
   const bucket = usePullsBucket(scope);
   const { pulls, discoveryError, loading, detail } = bucket;
   const [selectedRef, setSelectedRef] = useState<PRSnapshot | null>(detail);
+  // 切对话/切仓库导致 scope 变化时组件可能并未卸载：必须把详情重置为新桶的 detail，
+  // 否则面板继续显示上一条会话选中的 PR，用户会误以为在看当前对话的 PR 而操作旧 PR。
+  useEffect(() => {
+    setSelectedRef(getPullsBucket(scope).detail);
+    setError("");
+  }, [scope]);
   const [error, setError] = useState("");
   const [trackInput, setTrackInput] = useState("");
   const [trackOpen, setTrackOpen] = useState(false);

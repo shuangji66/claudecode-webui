@@ -440,9 +440,18 @@ func RemoveWorktree(ctx context.Context, cwd, path string, force, deleteBranch b
 		return false, err
 	}
 	cleanTarget := filepath.Clean(path)
+	realTarget := cleanTarget
+	if r, err := filepath.EvalSymlinks(cleanTarget); err == nil {
+		realTarget = r
+	}
 	var found *Worktree
 	for i := range wts {
-		if filepath.Clean(wts[i].Path) == cleanTarget {
+		wtClean := filepath.Clean(wts[i].Path)
+		wtReal := wtClean
+		if r, err := filepath.EvalSymlinks(wtClean); err == nil {
+			wtReal = r
+		}
+		if wtClean == cleanTarget || wtReal == realTarget {
 			found = &wts[i]
 			break
 		}
@@ -461,7 +470,8 @@ func RemoveWorktree(ctx context.Context, cwd, path string, force, deleteBranch b
 	if force {
 		args = append(args, "--force")
 	}
-	args = append(args, "--end-of-options", cleanTarget)
+	// 用匹配到的已登记路径执行 remove：避免用户传软链别名时操作到另一条路径。
+	args = append(args, "--end-of-options", found.Path)
 	if _, err := run(ctx, root, args...); err != nil {
 		return false, err
 	}

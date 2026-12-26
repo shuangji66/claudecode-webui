@@ -2,8 +2,8 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -30,9 +30,10 @@ func (s *Server) handleForgeAuthStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// 返回「生效态」开关（与 settings.Public 压回口径一致）。
 	out := map[string]any{
-		"github_enabled": s.d.Settings != nil && s.d.Settings.Get().GitHubEnabled,
-		"gitlab_enabled": s.d.Settings != nil && s.d.Settings.Get().GitLabEnabled,
+		"github_enabled": s.d.GH != nil && s.d.GH.InstalledPath() != "" && s.d.Settings != nil && s.d.Settings.Get().GitHubEnabled,
+		"gitlab_enabled": s.d.Glab != nil && s.d.Glab.InstalledPath() != "" && s.d.Settings != nil && s.d.Settings.Get().GitLabEnabled,
 	}
 	force := r.URL.Query().Get("refresh") == "1"
 	for _, item := range []struct {
@@ -356,6 +357,10 @@ func (s *Server) handleForgeDiscover(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"refs": []any{}, "note": "未识别到 GitHub / GitLab 远端仓库"})
 		return
 	}
+	if !s.forgeEnabledForRepo(repo) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
 	branch := strings.TrimSpace(req.Branch)
 	if branch == "" {
 		if st, serr := gitctl.ReadStatus(r.Context(), cwd); serr == nil {
@@ -514,6 +519,10 @@ func (s *Server) handleForgeSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
+		return
+	}
 	snap, err := svc.SnapshotCached(r.Context(), ref, r.URL.Query().Get("refresh") == "1")
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadGateway)
@@ -529,6 +538,10 @@ func (s *Server) handleForgeDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	ref, ok := forgeRefFromQuery(w, r)
 	if !ok {
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
 		return
 	}
 	diff, err := svc.DiffCached(r.Context(), ref, r.URL.Query().Get("refresh") == "1")
@@ -549,6 +562,10 @@ func (s *Server) handleForgeComments(w http.ResponseWriter, r *http.Request) {
 	}
 	ref, ok := forgeRefFromQuery(w, r)
 	if !ok {
+		return
+	}
+	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
+		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
 		return
 	}
 	comments, err := svc.ReviewCommentsCached(r.Context(), ref, r.URL.Query().Get("refresh") == "1")
@@ -650,6 +667,19 @@ func (s *Server) forgeEnabledForRepo(repo forge.RepoRemote) bool {
 	if repo.Forge == "" {
 		return false
 	}
+	// 托管 CLI 被外部删除但设置里开关残留为 true 时，也必须视为未生效。
+	switch repo.Forge {
+	case "github":
+		if s.d.GH == nil || s.d.GH.InstalledPath() == "" {
+			return false
+		}
+	case "gitlab":
+		if s.d.Glab == nil || s.d.Glab.InstalledPath() == "" {
+			return false
+		}
+	default:
+		return false
+	}
 	if s.d.Settings == nil {
 		return false
 	}
@@ -692,7 +722,6 @@ func parseCSVURLs(raw string) []string {
 	}
 	return out
 }
-
 
 /* ---------------------------------------------------------------- II 期：代码评审列表与更多状态操作 */
 
@@ -754,6 +783,18 @@ func (s *Server) handleForgeAutoMerge(w http.ResponseWriter, r *http.Request) {
 	if !s.forgeEnabledForRepo(forge.RepoRemote{Forge: ref.Forge}) {
 		writeErr(w, "对应平台的变更请求功能未启用或 CLI 未安装", http.StatusForbidden)
 		return
+	}
+	if req.Enable {
+		// 与 Merge / UpdateBranch 同一约定：开启自动合并前服务端再核一次实时 head。
+		snap, err := s.d.Forge.Snapshot(r.Context(), ref)
+		if err != nil {
+			writeErr(w, "开启自动合并前读取 PR 状态失败: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if strings.TrimSpace(req.HeadSHA) == "" || strings.TrimSpace(snap.HeadSHA) != strings.TrimSpace(req.HeadSHA) {
+			writeErr(w, "PR 已有新提交（或缺少确认的 head SHA），请刷新后再开启自动合并", http.StatusConflict)
+			return
+		}
 	}
 	if err := s.d.Forge.SetAutoMerge(r.Context(), ref, req.Enable, req.Method, req.HeadSHA); err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
@@ -832,11 +873,11 @@ func (s *Server) handleForgeCommitDiff(w http.ResponseWriter, r *http.Request) {
 /* ---------------------------------------------------------------- III 期：行内评论 / 评审提交 / 徽标摘要 */
 
 type reviewSubmitReq struct {
-	URL      string                       `json:"url"`
-	HeadSHA  string                       `json:"head_sha"`
-	Event    string                       `json:"event"`
-	Body     string                       `json:"body"`
-	Comments []forge.InlineCommentDraft   `json:"comments"`
+	URL      string                     `json:"url"`
+	HeadSHA  string                     `json:"head_sha"`
+	Event    string                     `json:"event"`
+	Body     string                     `json:"body"`
+	Comments []forge.InlineCommentDraft `json:"comments"`
 }
 
 func (s *Server) handleForgeSubmitReview(w http.ResponseWriter, r *http.Request) {

@@ -283,7 +283,11 @@ func proxyEnvPairs(raw string) []string {
 	return netproxy.Env(raw)
 }
 
-// NetEnv 返回带代理、非交互与指定主机的子进程 env（在 clitool 已清理的基础上补 GH_HOST 等）。
+// EnvForHost 返回带代理、非交互与指定主机的子进程 env（在 clitool 已清理的基础上补 host 环境变量）。
+//
+// **必须按工具区分**：gh 只认 `GH_HOST`，glab 只认 `GITLAB_HOST`（且我们的 --repo 只传 owner/repo
+// 不带 host）。过去统一只写 GH_HOST，导致自建 GitLab 的所有 mr view / merge / 评论都落到了
+// 默认的 gitlab.com 上——如果 gitlab.com 上恰好存在同名 group/proj，合并或关闭会作用到错误平台。
 func (s *Service) EnvForHost(m *clitool.Manager, host string) []string {
 	env := m.Env()
 	out := []string{}
@@ -293,8 +297,13 @@ func (s *Service) EnvForHost(m *clitool.Manager, host string) []string {
 		}
 		out = append(out, kv)
 	}
+	host = strings.TrimSpace(host)
 	if host != "" {
-		out = append(out, "GH_HOST="+host)
+		if m == s.Glab {
+			out = append(out, "GITLAB_HOST="+host)
+		} else {
+			out = append(out, "GH_HOST="+host)
+		}
 	}
 	return out
 }
@@ -311,8 +320,8 @@ type ViewerPR struct {
 
 // PRCommit 是 PR 的一个提交摘要。
 type PRCommit struct {
-	OID           string `json:"oid"`
+	OID             string `json:"oid"`
 	MessageHeadline string `json:"message_headline"`
-	AuthorName    string `json:"author_name,omitempty"`
-	AuthoredDate  string `json:"authored_date,omitempty"`
+	AuthorName      string `json:"author_name,omitempty"`
+	AuthoredDate    string `json:"authored_date,omitempty"`
 }

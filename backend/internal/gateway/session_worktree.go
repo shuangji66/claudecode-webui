@@ -103,6 +103,11 @@ func (s *Server) cleanupWorktreeOnArchive(sessionID string, rec conversation.Rec
 	// 1) 若会话当前 cwd 仍在 worktree 内，先记录回源目录（Record.Cwd 回源目录，防止恢复时指向已删目录）。
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	// 其它对话可能也被切到同一个工作树目录里：移除前必须确认没有别的存活会话在用，
+	// 否则把另一条正在运行的对话脚下的目录删掉（会话本身刚 Close，不在 Manager.List 里）。
+	if s.isWorktreePathInUse(wt.Path) {
+		return
+	}
 	clean, err := gitctl.IsCleanWorktree(ctx, wt.Path)
 	if err != nil || !clean {
 		// 有未提交/未跟踪改动：保留目录，并保留会话 cwd（若目录还在），让用户自己决定。

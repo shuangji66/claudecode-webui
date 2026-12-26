@@ -310,7 +310,7 @@ func (s *Service) Commits(ctx context.Context, ref PRRef) ([]PRCommit, error) {
 				MessageHeadline string `json:"messageHeadline"`
 				AuthoredDate    string `json:"authoredDate"`
 				Authors         []struct {
-					Name string `json:"name"`
+					Name  string `json:"name"`
 					Login string `json:"login"`
 				} `json:"authors"`
 			} `json:"commits"`
