@@ -169,7 +169,7 @@ func TestPutSettingsSyncsTerminalMCP(t *testing.T) {
 }
 
 func TestBuildBwrapArgvModes(t *testing.T) {
-	write := buildBwrapArgv("/usr/bin/bwrap", "/bin/bash", "/work/app", terminal.SandboxWorkspaceWrite)
+	write := buildBwrapArgv("/usr/bin/bwrap", "/bin/bash", "/work/app", terminal.SandboxWorkspaceWrite, "")
 	joined := strings.Join(write, " ")
 	for _, want := range []string{
 		"--die-with-parent", "--unshare-all", "--share-net",
@@ -181,7 +181,7 @@ func TestBuildBwrapArgvModes(t *testing.T) {
 			t.Fatalf("workspace-write argv 缺少 %q: %v", want, write)
 		}
 	}
-	ro := strings.Join(buildBwrapArgv("/usr/bin/bwrap", "/bin/bash", "/work/app", terminal.SandboxReadOnly), " ")
+	ro := strings.Join(buildBwrapArgv("/usr/bin/bwrap", "/bin/bash", "/work/app", terminal.SandboxReadOnly, ""), " ")
 	if strings.Contains(ro, "--bind /work/app /work/app") || strings.Contains(ro, "--bind /tmp") {
 		t.Fatalf("read-only 不应挂可写目录: %v", ro)
 	}

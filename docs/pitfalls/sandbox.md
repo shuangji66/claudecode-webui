@@ -323,3 +323,39 @@
   **升级 `bwrapVersion` 时摘要表要一起改**，`TestVersionAndDigestsStayInSync` 会挡住
   只改一个的情况——否则失败会推迟到用户点「安装」之后才发生。
 
+
+## claude 自带沙箱、ccweb 安装的 bwrap 与 Agent 终端裸 bwrap 的边界
+
+- **「沙箱」分三层，别混为一谈**：① `bubblewrap`（bwrap）只是命名空间隔离二进制，
+  不负责 unix socket / 域名过滤；② claude **内嵌的沙箱运行时**（sandbox-runtime + `apply-seccomp` helper）
+  才是规则引擎，负责包挂载、网络代理桥和 seccomp 过滤器；③ ccweb 的 `sandboxFor`（`manager/config.go`）
+  只是把 `autoAllowBashIfSandboxed` / `filesystem` / `network` 等策略写进 `--settings` 交给 ②。
+  「设置 → 运行时」里的沙箱安装项装的是 ①（bwrap），不是沙箱引擎本体。
+- **unix socket 免密是本机可信固有设计，不要按「跨用户入侵」夸大威胁**：在 ccweb 以非 root 应用用户运行、
+  无 sudo、数据目录权限受限的部署下，`ccweb.sock`（`0660`）免密的本机边界由 Unix UID 保证。
+  对 TCP 网络攻击者（走 `ChannelTCP` 需密码）和同机本应用 UID 的人而言，能直连 unix socket 不构成提权。
+  这道边界的真正意义只有一个：**约束「被沙箱限制的模型生成的命令」**，防提示注入借沙箱内的命令接触主进程控制面。
+- **claude Bash 沙箱已用 seccomp 拦 unix socket，但裸 bwrap 没有**（2.1.358 实测）：
+  用 ccweb 的 `sandboxFor` 起真实 claude 会话，Bash 沙箱里 `connect("...ccweb.sock")` 被内嵌
+  `apply-seccomp` 拒成 `EPERM`（普通 TCP 连接不受影响）。因此**不要把裸 bwrap 实验的结果外推到 claude Bash 沙箱**。
+  但 ccweb 自写的 Agent 终端 `buildBwrapArgv`（`gateway/terminal_agent.go`）是**直接调裸 bwrap**，
+  没有 `apply-seccomp`，且 `terminal_*` 工具在 `workspaceEdit`/`readOnly` 沙箱档下是**预放行**的——
+  不遮控制 socket 时，模型可免审批 `terminal_open` + `terminal_send` 往宿主无关 shell 里发命令连 `ccweb.sock`
+  调内部 RPC（例如借 `bypassPermissions` 会话 id 开无沙箱终端），形成免审批沙箱逃逸。
+  **修复：Agent 终端 bwrap 必须遮蔽控制面**（`buildBwrapArgvForDataDir` 的 `--tmpfs` 数据目录遮蔽），
+  不是去改 `unix` 通道的鉴权规则。
+- **遮 unix socket 的三个实测要点（写反任何一条都会漏）**：
+  1. **`--ro-bind` 只读挂载目录挡不住 `connect()`**：`--ro-bind /dir /dir` 后沙箱内照样能连该目录里的 socket。
+  2. **单文件 `--ro-bind /dev/null <sock>` 挡不住 `ln` 硬链接别名**：同一 UID 沙箱内对 socket inode 做硬链接
+     到别的路径，经别名路径 connect 仍通（inode 共享监听）。
+  3. **正确做法是在所有可写 `--bind`（cwd、`/tmp`）之后加 `--tmpfs <dataDir>`** 把数据目录整体遮成空目录：
+     文件系统里根本没有 socket 文件（`connect` 报 `ENOENT`），也无法硬链接；同时 `settings.json`（API key）、
+     `bots.json`（Bot token）等 0600 私有文件对**同 UID 沙箱进程**本来不设防（0600 挡不住拥有者自己），
+     tmpfs 遮蔽顺带把它们也隔离了。注意 bwrap 挂载按顺序生效，遮蔽写在 cwd 绑定之前会被覆盖；
+     仅当 `cwd` 恰好落在 `dataDir` 内部（用户把工作区选进了数据目录）时退回单文件 `/dev/null` 遮蔽，别把用户工作区遮没。
+     回归：`terminal_bwrap_align_test.go`（参数顺序 + 真实 bwrap 内 Python connect 返回 FileNotFoundError）。
+- **沙箱边界本来就有意留出的口，排查时不要当 bug 报**：`sandboxFor` 只对 `workspaceEdit` / `readOnly`
+  启用沙箱（`bypassPermissions` 返回 nil 是有意跳出沙箱）；`AllowUnsandboxed`（`allowUnsandboxedCommands`）
+  允许模型申请 `dangerouslyDisableSandbox` 经审批卡由用户放行；`FailIfUnavailable: false` 在 bwrap 不可用时
+  退回逐条权限审批而非隔离执行（不静默全放行）。Agent 终端用请求 `conversation` 查沙箱档位时，
+  `cwd` 必须与该存活会话 `info.Cwd` 对齐（只允许其下子目录，防档位属于 A 而目录是 B 的错配）。

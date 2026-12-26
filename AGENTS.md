@@ -164,6 +164,11 @@
 - **轮末是两张卡**：改动（`+N −N`，为 0 的一侧不显示、新建带标）与交付
   （Office/图片/PDF，只认模型声明的 `present_files`）。别合并，也别按扩展名猜交付。
   见坑库 frontend/docs/pitfalls/conversation-flow.md 规则 42。
+- **沙箱分三层，unix 免密是本机可信边界而非跨用户安全线**：claude Bash 沙箱有内嵌 `apply-seccomp`
+  拦 unix socket（实测 `EPERM`），ccweb 装的 `bwrap` 只是底层隔离二进制；Agent 终端的裸 bwrap
+  **没有 seccomp 且沙箱档预放行**，必须在可写 `--bind` 之后用 `--tmpfs <dataDir>` 遮住控制 socket
+  与数据目录（只读 `--ro-bind` 挡不住 connect、单文件 `/dev/null` 遮蔽挡不住硬链接别名，均已实测）。
+  不要为此给 unix 通道加访问密码，详见坑库 [sandbox.md](docs/pitfalls/sandbox.md) 末节。
 - **「进行中」的提示必须配收尾**（`clearOngoing`），「还在等某状态」的提示要问
   「那个状态会不会永远不出现」。
 - **实时流里会造出「刷新之后就消失」的东西的，就不该在实时流里造**（典型：回合进行中的

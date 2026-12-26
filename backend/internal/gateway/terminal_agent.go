@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"ccweb/backend/internal/agent/manager"
@@ -126,7 +128,16 @@ func (s *Server) terminalActive() bool {
 //
 // workspace-write：只读根 + 工作区目录、/tmp、/dev/shm 可写；read-only：只读根，
 // 不挂任何可写目录。网络与 CLI 的沙箱策略一致（AllowedDomains ["*"]）。
-func buildBwrapArgv(bwrapPath, shell, cwd, mode string) []string {
+func buildBwrapArgv(bwrapPath, shell, cwd, mode, controlSock string) []string {
+	return buildBwrapArgvForDataDir(bwrapPath, shell, cwd, mode, controlSock, "")
+}
+
+// buildBwrapArgvForDataDir 同 buildBwrapArgv，额外接收数据目录 dataDir：
+// Agent 终端在沙箱档下是**预放行**的，而这里走的是裸 bwrap、没有 claude Bash 沙箱自带的
+// apply-seccomp unix-socket 拦截——不遮控制 socket，模型就能用 terminal_open + terminal_send
+// 免审批往 shell 里发命令，直连 `ccweb.sock` 调内部 RPC（如借 bypassPermissions 会话 id 开
+// 无沙箱终端），把「免审批沙箱」变成「免审批宿主 shell」。
+func buildBwrapArgvForDataDir(bwrapPath, shell, cwd, mode, controlSock, dataDir string) []string {
 	args := []string{
 		bwrapPath,
 		"--die-with-parent",
@@ -143,6 +154,37 @@ func buildBwrapArgv(bwrapPath, shell, cwd, mode string) []string {
 			"--bind", "/tmp", "/tmp",
 			"--bind", "/dev/shm", "/dev/shm",
 		)
+	}
+	// 遮蔽控制面必须在所有 cwd / tmp 可写 --bind **之后**追加，否则会被后面的 bind 覆盖。
+	// 优先用 `--tmpfs <dataDir>` 空目录遮整个数据目录：
+	//   1) 只遮 socket 单文件（--ro-bind /dev/null）挡不住 `ln` 硬链接别名（inode 共享监听，已实测绕过）；
+	//   2) 顺带让 `settings.json`（API key）、`bots.json`（Bot token）、会话转录等私有数据在 Agent 终端里不可读
+	//      （同一 UID 下 0600 文件权限挡不住沙箱内进程，只有挂载遮蔽能挡）。
+	// 兜底：只有当 cwd 恰好落在 dataDir 内部（把工作区选进了数据目录）时才退回单文件遮蔽，避免工作区被遮没。
+	if dataDir != "" {
+		cleanData := filepath.Clean(dataDir)
+		cleanCwd := filepath.Clean(cwd)
+		rel, rerr := filepath.Rel(cleanData, cleanCwd)
+		cwdInsideData := rerr == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
+		dataMaskedByTmpfs := false
+		if !cwdInsideData {
+			if st, err := os.Stat(cleanData); err == nil && st.IsDir() {
+				args = append(args, "--tmpfs", cleanData)
+				dataMaskedByTmpfs = true
+			}
+		}
+		if dataMaskedByTmpfs {
+			// 整个数据目录已被 tmpfs 遮蔽：文件不存在、硬链接也不可建，无需再叠加单文件 bind。
+		} else if controlSock != "" {
+			// 退回单文件遮蔽：仅当 controlSock 确实存在且是 socket 时添加（bwrap 遇到不存在目标会拒绝启动）。
+			if fi, err := os.Stat(controlSock); err == nil && fi.Mode()&os.ModeSocket != 0 {
+				args = append(args, "--ro-bind", "/dev/null", controlSock)
+			}
+		}
+	} else if controlSock != "" {
+		if fi, err := os.Stat(controlSock); err == nil && fi.Mode()&os.ModeSocket != 0 {
+			args = append(args, "--ro-bind", "/dev/null", controlSock)
+		}
 	}
 	args = append(args, "--chdir", cwd, "--", shell)
 	return args
@@ -308,10 +350,23 @@ func (s *Server) handleInternalTerminalOpen(w http.ResponseWriter, r *http.Reque
 		writeErr(w, err.Error(), http.StatusConflict)
 		return
 	}
+	// 若 conversation 对应存活会话，cwd 必须与该会话当前目录对齐（不能由请求体错配到别的目录）：
+	// 沙箱档位取的是这个会话的档位，cwd 却是调用方指定的另一个授权目录会导致隔离边界不一致。
+	if info, ok := s.conversationInfo(conv); ok && info.Cwd != "" {
+		if cwdRaw != "" && filepath.Clean(cwd) != filepath.Clean(info.Cwd) {
+			// 只允许该会话当前 cwd 的子目录（例如 shell 已在子目录里），其余退回会话 cwd。
+			rel, rerr := filepath.Rel(filepath.Clean(info.Cwd), filepath.Clean(cwd))
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				cwd = info.Cwd
+			}
+		} else if cwdRaw == "" {
+			cwd = info.Cwd
+		}
+	}
 	argv := []string{shell}
 	wrapped := false
 	if sandboxMode != "" {
-		argv = buildBwrapArgv(bwrap, shell, cwd, sandboxMode)
+		argv = buildBwrapArgvForDataDir(bwrap, shell, cwd, sandboxMode, s.d.Cfg.AdminSock, s.d.Cfg.DataDir)
 		wrapped = true
 	}
 	info, err := s.terminals.Spawn(terminal.CreateRequest{
