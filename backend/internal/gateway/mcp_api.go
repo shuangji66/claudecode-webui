@@ -567,14 +567,23 @@ func maskHeaders(h map[string]string) {
 //
 // **按名字白名单，不按「看起来像密码」猜**：query 里还有很多无害参数
 // （`?transport=sse`、`?mcpId=1050`），掩掉它们会让用户认不出这是哪个服务。
+// urlSecretKeys 存的是归一化后的名字（去掉 `-`/`_` 并转小写），
+// 因此能同时覆盖 access_token / accessToken / api-key / x-api-key 等常见变体。
 var urlSecretKeys = map[string]bool{
 	"apikey":       true,
-	"api_key":      true,
 	"key":          true,
 	"token":        true,
-	"access_token": true,
+	"accesstoken":  true,
+	"refreshtoken": true,
+	"authtoken":    true,
 	"secret":       true,
+	"clientsecret": true,
 	"password":     true,
+	"xapikey":      true,
+}
+
+func normalizeURLSecretKey(k string) string {
+	return strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(k))
 }
 
 // rawQueryReplace 逐段改原始 query，**只替换命中的键的值**，其余一个字节都不动。
@@ -621,20 +630,32 @@ func rawQueryReplace(raw string, want func(key, val string) bool, next func(key,
 // maskURLSecrets 把 URL 里敏感 query 的值换成掩码；其余**逐字节原样保留**。
 func maskURLSecrets(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.RawQuery == "" {
+	if err != nil {
 		return raw
 	}
-	masked, changed := rawQueryReplace(u.RawQuery,
-		func(k, v string) bool { return urlSecretKeys[strings.ToLower(k)] && v != "" },
-		func(_, _ string) string { return mcpSecretMask },
-	)
+	out := *u
+	changed := false
+	// HTTP Basic 的 userinfo 密码也是凭据：不能因 RawQuery 为空就原样回给前端。
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
+			out.User = url.UserPassword(u.User.Username(), mcpSecretMask)
+			changed = true
+		}
+	}
+	if u.RawQuery != "" {
+		masked, qChanged := rawQueryReplace(u.RawQuery,
+			func(k, v string) bool { return urlSecretKeys[normalizeURLSecretKey(k)] && v != "" },
+			func(_, _ string) string { return mcpSecretMask },
+		)
+		if qChanged {
+			out.RawQuery = masked
+			out.ForceQuery = false
+			changed = true
+		}
+	}
 	if !changed {
 		return raw
 	}
-	// 重新拼回原样的 URL（只换 RawQuery，其余字段照抄解析结果）。
-	out := *u
-	out.RawQuery = masked
-	out.ForceQuery = false
 	return out.String()
 }
 
@@ -651,6 +672,18 @@ func mergeURLSecrets(inURL, oldURL string) string {
 		return inURL
 	}
 	oldU, _ := url.Parse(oldURL)
+	// 还原 userinfo 密码掩码。
+	if newU.User != nil {
+		if pw, ok := newU.User.Password(); ok && pw == mcpSecretMask {
+			if oldU != nil && oldU.User != nil {
+				if oldPw, hasOld := oldU.User.Password(); hasOld {
+					newU.User = url.UserPassword(newU.User.Username(), oldPw)
+				} else {
+					newU.User = url.User(newU.User.Username())
+				}
+			}
+		}
+	}
 	var oldQ url.Values
 	if oldU != nil {
 		oldQ = oldU.Query()

@@ -11,9 +11,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -219,7 +221,113 @@ func probeClient() *http.Client {
 	return &http.Client{
 		Timeout:   probeTimeout,
 		Transport: &http.Transport{Proxy: netproxy.Func(currentProxy())},
+		// 自定义鉴权头（X-Api-Key 等）默认会跟着 302 跳到新主机：必须跨源剥离。
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("mcp: 探测重定向超过 5 跳")
+			}
+			if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
+				return fmt.Errorf("mcp: 探测拒绝跳转到非 http(s) 地址")
+			}
+			if len(via) == 0 || sameOriginURL(next.URL, via[0].URL) {
+				return nil
+			}
+			// 跨源（含 scheme / 端口不同）：只保留无凭据的内容协商头。
+			keep := http.Header{}
+			for _, k := range []string{"Accept", "Content-Type", "User-Agent"} {
+				if v := next.Header.Values(k); len(v) > 0 {
+					keep[k] = v
+				}
+			}
+			next.Header = keep
+			return nil
+		},
 	}
+}
+
+func sameOriginURL(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if u.Port() != "" {
+			return u.Port()
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		port(a) == port(b)
+}
+
+// 探测错误与远端回显脱敏：*url.Error.Error() 会带完整 URL（含 query 中的真密钥）。
+var probeSecretKeys = map[string]bool{
+	"apikey": true, "key": true, "token": true, "accesstoken": true,
+	"refreshtoken": true, "authtoken": true, "secret": true, "clientsecret": true,
+	"password": true, "authorization": true, "xapikey": true, "auth": true,
+}
+
+func probeSecretKeyName(k string) string {
+	return strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(k))
+}
+
+// scrubProbeText 把 srv.URL 里敏感 query 的真值从任意回显文本里抹掉。
+func scrubProbeText(text, rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return text
+	}
+	for k, vals := range u.Query() {
+		if !probeSecretKeys[probeSecretKeyName(k)] {
+			continue
+		}
+		for _, v := range vals {
+			if len(v) >= 3 {
+				text = strings.ReplaceAll(text, v, "redacted")
+			}
+		}
+	}
+	return text
+}
+
+// scrubProbeURL 把 URL 本身脱敏后放进错误消息（不暴露原始 query 与 userinfo 密码）。
+func scrubProbeURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "(invalid url)"
+	}
+	out := *u
+	if out.User != nil {
+		if _, ok := out.User.Password(); ok {
+			out.User = url.UserPassword(out.User.Username(), "redacted")
+		}
+	}
+	q := out.Query()
+	changed := false
+	for k := range q {
+		if probeSecretKeys[probeSecretKeyName(k)] {
+			q.Set(k, "redacted")
+			changed = true
+		}
+	}
+	if changed {
+		out.RawQuery = q.Encode()
+	}
+	return out.String()
+}
+
+// probeErrString 把 *url.Error 拆出内层原因，避免原样输出带凭据的完整 URL。
+func probeErrString(err error, rawURL string) string {
+	msg := err.Error()
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		inner := scrubProbeText(ue.Err.Error(), rawURL)
+		return scrubProbeText(scrubProbeURL(rawURL)+": "+inner, rawURL)
+	}
+	return scrubProbeText(msg, rawURL)
 }
 
 // probeRemote 探测 http / sse 类型的远端 server。
@@ -240,7 +348,7 @@ func probeRemote(ctx context.Context, srv Server) ProbeResult {
 		}
 	}
 	if err != nil {
-		return ProbeResult{Error: err.Error()}
+		return ProbeResult{Error: scrubProbeText(err.Error(), srv.URL)}
 	}
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	for k, v := range srv.Headers {
@@ -252,7 +360,7 @@ func probeRemote(ctx context.Context, srv Server) ProbeResult {
 	resp, err := client.Do(req)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
-		return ProbeResult{Error: err.Error(), LatencyMs: latency}
+		return ProbeResult{Error: probeErrString(err, srv.URL), LatencyMs: latency}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -261,7 +369,7 @@ func probeRemote(ctx context.Context, srv Server) ProbeResult {
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
 		}
-		return ProbeResult{Error: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg), LatencyMs: latency}
+		return ProbeResult{Error: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, scrubProbeText(msg, srv.URL)), LatencyMs: latency}
 	}
 	if srv.Type == TypeSSE {
 		// 事件流不会自己结束，握手成功就算连通；serverInfo 只在 initialize 里有。
@@ -276,7 +384,7 @@ func probeRemote(ctx context.Context, srv Server) ProbeResult {
 		// 200 但不是 JSON-RPC：多半是地址填成了普通网页或首页。
 		// 以前这里会返回 OK，用户以为配好了，直到会话里工具全不可用。
 		return ProbeResult{
-			Error:     "响应不是 MCP 的 JSON-RPC（可能地址填错）：" + clipTail(string(body), 200),
+			Error:     "响应不是 MCP 的 JSON-RPC（可能地址填错）：" + scrubProbeText(clipTail(string(body), 200), srv.URL),
 			LatencyMs: latency,
 		}
 	}
