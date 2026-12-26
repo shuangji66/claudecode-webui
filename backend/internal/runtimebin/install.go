@@ -98,6 +98,15 @@ func (m *Manager) startInstall(target, version string, pruneOld bool) error {
 		m.mu.Unlock()
 		return ErrBusy
 	}
+	// Python 解释器与 Python 库共享 uv / venv：并发跑会互相删 uv 或并发改同一个 venv，互斥保护。
+	other := TargetLibs
+	if target == TargetLibs {
+		other = TargetPython
+	}
+	if j := m.jobs[other]; j != nil && j.running {
+		m.mu.Unlock()
+		return ErrBusy
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	job := &installJob{phase: PhaseDownloading, running: true, cancel: cancel, note: "准备安装"}
 	m.jobs[target] = job
@@ -250,7 +259,7 @@ func (m *Manager) installNode(ctx context.Context, job *installJob, version stri
 	_ = os.RemoveAll(stage)
 	defer os.RemoveAll(stage)
 	// 官方 tarball 顶层是 `node-v<版本>-linux-<arch>/`，解包时去掉这一层。
-	if err := extractTarXZ(archive, stage, true); err != nil {
+	if err := extractTarXZ(ctx, archive, stage, true); err != nil {
 		return err
 	}
 	if !isRegularFile(filepath.Join(stage, "bin", "node")) || !isRegularFile(filepath.Join(stage, "bin", "npm")) {
@@ -298,15 +307,17 @@ func (m *Manager) installUV(ctx context.Context, job *installJob) error {
 	defer os.Remove(whl)
 
 	m.setPhase(job, PhaseExtracting, "正在解包 uv")
-	if err := os.RemoveAll(m.uvBinDir()); err != nil {
-		return fmt.Errorf("runtimebin: 清理旧 uv: %w", err)
+	// 先解到同级临时目录再 swapDir 原子替换：不要原地 RemoveAll 正在被别人使用的 uv 目录。
+	tmpUV := m.uvBinDir() + ".tmp-" + fmt.Sprint(time.Now().UnixNano())
+	_ = os.RemoveAll(tmpUV)
+	if err := os.MkdirAll(tmpUV, 0o755); err != nil {
+		return fmt.Errorf("runtimebin: 创建 uv 临时目录: %w", err)
 	}
-	if err := os.MkdirAll(m.uvBinDir(), 0o755); err != nil {
-		return fmt.Errorf("runtimebin: 创建 uv 目录: %w", err)
+	defer func() { _ = os.RemoveAll(tmpUV) }()
+	if err := extractUVFromWheel(whl, filepath.Join(tmpUV, "uv")); err != nil {
+		return err
 	}
-	// wheel 是个 zip；可执行文件在 `<包>-<版本>.data/scripts/uv`（少数轮子直接放
-	// 在包目录里）。解包后把它挪到 uvBinDir/uv。
-	if err := extractUVFromWheel(whl, m.UVBin()); err != nil {
+	if err := swapDir(tmpUV, m.uvBinDir()); err != nil {
 		return err
 	}
 	_ = os.Chmod(m.UVBin(), 0o755)
@@ -645,7 +656,7 @@ func extractTarGZ(archive, dst string, stripTop bool) error {
 	return extractTar(gz, dst, stripTop)
 }
 
-func extractTarXZ(archive, dst string, stripTop bool) error {
+func extractTarXZ(ctx context.Context, archive, dst string, stripTop bool) error {
 	// Go 标准库没有 xz。用系统 tar（Debian 自带，支持 -J）解一层，再交给 hash 校验。
 	// 为什么不用第三方库：一个只用来解一次归档的依赖不值得引进来。
 	//
@@ -654,7 +665,7 @@ func extractTarXZ(archive, dst string, stripTop bool) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return fmt.Errorf("runtimebin: 创建解包目录: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := commandContext(ctx, "tar", "-xJf", archive, "-C", dst, "--strip-components=1")
 	setPgid(cmd)
@@ -690,7 +701,15 @@ func extractTar(r io.Reader, dst string, stripTop bool) error {
 		if strings.HasPrefix(name, "..") || strings.HasPrefix(name, "/") {
 			return fmt.Errorf("runtimebin: 归档内路径非法: %q", hdr.Name)
 		}
-		target := filepath.Join(dst, filepath.FromSlash(name))
+		// 拦截 `name == ".."` 或 `../evil`（只判 HasPrefix("..") 会把 `..foo` 也误杀，改为精确分量判断）。
+		relClean := filepath.Clean(filepath.FromSlash(name))
+		if relClean == ".." || strings.HasPrefix(relClean, ".."+string(filepath.Separator)) || filepath.IsAbs(relClean) {
+			return fmt.Errorf("runtimebin: 归档内路径非法: %q", hdr.Name)
+		}
+		target := filepath.Join(dst, relClean)
+		if err := ensureTarParentSafe(dst, target); err != nil {
+			return err
+		}
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
@@ -698,6 +717,12 @@ func extractTar(r io.Reader, dst string, stripTop bool) error {
 				return fmt.Errorf("runtimebin: 创建目录: %w", err)
 			}
 		case tar.TypeSymlink:
+			// 符号链接目标也必须在解包目录内（且不能是绝对路径），否则后续同包文件会穿过它写到外面。
+			linkRel := filepath.Clean(filepath.Join(filepath.Dir(relClean), filepath.FromSlash(hdr.Linkname)))
+			if filepath.IsAbs(filepath.FromSlash(hdr.Linkname)) ||
+				linkRel == ".." || strings.HasPrefix(linkRel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("runtimebin: 符号链接目标越界: %q -> %q", hdr.Name, hdr.Linkname)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return fmt.Errorf("runtimebin: 创建目录: %w", err)
 			}
@@ -706,16 +731,26 @@ func extractTar(r io.Reader, dst string, stripTop bool) error {
 				return fmt.Errorf("runtimebin: 创建符号链接: %w", err)
 			}
 		case tar.TypeLink:
+			srcLink := filepath.Clean(filepath.Join(dst, filepath.FromSlash(hdr.Linkname)))
+			relSrc, rerr := filepath.Rel(dst, srcLink)
+			if rerr != nil || relSrc == ".." || strings.HasPrefix(relSrc, ".."+string(filepath.Separator)) ||
+				filepath.IsAbs(filepath.FromSlash(hdr.Linkname)) {
+				return fmt.Errorf("runtimebin: 硬链接源路径越界: %q -> %q", hdr.Name, hdr.Linkname)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return fmt.Errorf("runtimebin: 创建目录: %w", err)
 			}
 			_ = os.Remove(target)
-			if err := os.Link(filepath.Join(dst, filepath.FromSlash(hdr.Linkname)), target); err != nil {
+			if err := os.Link(srcLink, target); err != nil {
 				return fmt.Errorf("runtimebin: 创建硬链接: %w", err)
 			}
 		case tar.TypeReg:
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return fmt.Errorf("runtimebin: 创建目录: %w", err)
+			}
+			// target 本身若被前序条目建成指向目录外的软链，绝不跟随它写外部文件。
+			if fi, lerr := os.Lstat(target); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				_ = os.Remove(target)
 			}
 			mode := os.FileMode(0o644)
 			if hdr.Mode&0o111 != 0 {
@@ -763,7 +798,16 @@ func runtimeID() string { return platformID() }
 
 // 平台相关的进程属性（Linux：独立进程组，取消时整组杀）。
 func commandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...)
+	// 调用方都对返回的 cmd 调了 setPgid：取消时杀整个进程组，避免孙进程继续写目录。
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
 }
 
 func setPgid(cmd *exec.Cmd) {
@@ -816,3 +860,26 @@ func resolveRelative(index, href string) (string, error) {
 
 // zipOpen 是 archive/zip 的薄包装（单独列出来是为了让测试能替换成内存 zip）。
 func zipOpen(path string) (*zip.ReadCloser, error) { return zip.OpenReader(path) }
+
+// ensureTarParentSafe 校验 dst 到 target 的各级父目录不存在「指到 dst 外」的符号链接。
+func ensureTarParentSafe(dst, target string) error {
+	rel, err := filepath.Rel(dst, filepath.Dir(target))
+	if err != nil || rel == "." {
+		return nil
+	}
+	cur := dst
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("runtimebin: 归档目录路径穿过符号链接: %s", cur)
+		}
+	}
+	return nil
+}

@@ -652,7 +652,10 @@ func (m *Manager) runCapture(ctx context.Context, env []string, name string, arg
 	if ctx.Err() != nil {
 		return string(out), ctx.Err()
 	}
-	return string(out), err
+	if err != nil {
+		return string(out), err
+	}
+	return string(out), nil
 }
 
 // RunResult 是一次 Python 调用的结果。

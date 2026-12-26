@@ -517,12 +517,20 @@ func (m *Manager) PruneStale() ([]string, error) {
 // 让它立刻崩，但下一次要读新文件就会失败——所以界面上的文案是「新会话才生效」。
 func (m *Manager) Remove() error {
 	m.mu.Lock()
-	busy := m.job != nil && m.job.running
-	m.mu.Unlock()
+	busy := (m.job != nil && m.job.running) || m.fontRunning
 	if busy {
+		m.mu.Unlock()
 		return ErrBusy
 	}
-	if err := os.RemoveAll(filepath.Join(m.dir, "office")); err != nil {
+	// 持锁内原子挪到 trash，避免检查 busy 后解锁、另一个请求开始安装、随后 RemoveAll 删新目录的 TOCTOU。
+	target := filepath.Join(m.dir, "office")
+	trash := filepath.Join(m.dir, fmt.Sprintf(".office-remove-%d", time.Now().UnixNano()))
+	if err := os.Rename(target, trash); err != nil && !os.IsNotExist(err) {
+		m.mu.Unlock()
+		return fmt.Errorf("officebin: 移除运行时目录失败: %w", err)
+	}
+	m.mu.Unlock()
+	if err := os.RemoveAll(trash); err != nil {
 		return fmt.Errorf("officebin: 删除运行时: %w", err)
 	}
 	m.resetSizeCache()

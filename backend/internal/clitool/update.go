@@ -127,8 +127,14 @@ func (m *Manager) Remove() error {
 		m.mu.Unlock()
 		return ErrBusy
 	}
+	target := filepath.Join(m.dir, "versions")
+	trash := filepath.Join(m.dir, fmt.Sprintf(".versions-remove-%d", time.Now().UnixNano()))
+	if err := os.Rename(target, trash); err != nil && !os.IsNotExist(err) {
+		m.mu.Unlock()
+		return err
+	}
 	m.mu.Unlock()
-	if err := os.RemoveAll(filepath.Join(m.dir, "versions")); err != nil {
+	if err := os.RemoveAll(trash); err != nil {
 		return err
 	}
 	m.stateMu.Lock()

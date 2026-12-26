@@ -101,11 +101,18 @@ func (m *Manager) Cancel() error {
 func (m *Manager) Remove() error {
 	m.mu.Lock()
 	busy := m.job != nil && m.job.running
-	m.mu.Unlock()
 	if busy {
+		m.mu.Unlock()
 		return ErrBusy
 	}
-	if err := os.RemoveAll(filepath.Join(m.dir, "playwright")); err != nil {
+	target := filepath.Join(m.dir, "playwright")
+	trash := filepath.Join(m.dir, fmt.Sprintf(".playwright-remove-%d", time.Now().UnixNano()))
+	if err := os.Rename(target, trash); err != nil && !os.IsNotExist(err) {
+		m.mu.Unlock()
+		return fmt.Errorf("browserbin: 移除运行时目录失败: %w", err)
+	}
+	m.mu.Unlock()
+	if err := os.RemoveAll(trash); err != nil {
 		return fmt.Errorf("browserbin: 删除运行时: %w", err)
 	}
 	m.clearRuntimeState()

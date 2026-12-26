@@ -59,6 +59,23 @@ var reservedBins = map[string]bool{
 	"pip": true, "pip3": true, "uv": true,
 	"bwrap": true, "bubblewrap": true,
 	"ccweb": true, "claude": true,
+	// 宿主基础命令：custom/bin 排在系统 PATH 前面（位于托管 node/python 之后），
+	// 如果允许注册 git/sh/sed/curl 这类名字，会顶掉主进程 exec.LookPath("git") 与后续会话的
+	// 基础 shell 命令（持久命令劫持）。模型可以用非冲突名注册或用绝对路径。
+	"sh": true, "bash": true, "dash": true, "zsh": true, "fish": true, "ash": true, "ksh": true, "csh": true, "tcsh": true,
+	"env": true, "git": true, "curl": true, "wget": true, "tar": true, "gzip": true, "gunzip": true,
+	"bzip2": true, "bunzip2": true, "xz": true, "unxz": true, "zstd": true, "unzstd": true, "unzip": true, "zip": true,
+	"cat": true, "ls": true, "cp": true, "mv": true, "rm": true, "rmdir": true, "mkdir": true,
+	"chmod": true, "chown": true, "chgrp": true, "ln": true, "readlink": true, "realpath": true,
+	"basename": true, "dirname": true, "pwd": true, "echo": true, "printf": true, "test": true,
+	"sed": true, "awk": true, "gawk": true, "mawk": true, "grep": true, "egrep": true, "fgrep": true, "rg": true,
+	"find": true, "xargs": true, "tee": true, "head": true, "tail": true, "cut": true, "tr": true,
+	"sort": true, "uniq": true, "wc": true, "which": true, "id": true, "whoami": true, "uname": true,
+	"hostname": true, "date": true, "sleep": true, "kill": true, "pkill": true, "ps": true, "top": true,
+	"df": true, "du": true, "mount": true, "umount": true, "touch": true, "stat": true, "file": true,
+	"diff": true, "patch": true, "make": true, "gcc": true, "cc": true, "clang": true, "ld": true,
+	"ssh": true, "scp": true, "sftp": true, "rsync": true, "sudo": true, "su": true,
+	"ip": true, "ss": true, "ping": true, "openssl": true, "jq": true, "nohup": true, "timeout": true,
 }
 
 // 合法的 source_type。
@@ -371,12 +388,24 @@ func (m *Manager) checkStaging(dir string) (string, error) {
 		return "", fmt.Errorf("%w: staging_dir 必须是绝对路径", ErrBadRequest)
 	}
 	clean := filepath.Clean(dir)
-	if clean == "/" || clean == m.root || strings.HasPrefix(clean, m.root+string(os.PathSeparator)) {
-		return "", fmt.Errorf("%w: staging_dir 不能是 ccweb 自己的运行时目录", ErrBadRequest)
+	if clean == "/" {
+		return "", fmt.Errorf("%w: staging_dir 不能是根目录", ErrBadRequest)
 	}
 	real, err := filepath.EvalSymlinks(clean)
 	if err != nil {
 		return "", fmt.Errorf("%w: staging_dir 不存在: %v", ErrBadRequest, err)
+	}
+	// 双向包含都必须拒绝：只挡「staging 在 m.root 内」不够，若传 m.root 的祖先目录（如 /tmp），
+	// 落位临时目录 .staging-* 建在 m.root 内部、物理上也在 staging 里面，copyTree 会把自己
+	// 正在写入的文件再次复制，无限自复制并一直占着 m.mu 卡死所有运行时接口。
+	// 用 EvalSymlinks 后的真实路径比较，防止经软链绕过。
+	realRoot := m.root
+	if r, rerr := filepath.EvalSymlinks(m.root); rerr == nil {
+		realRoot = r
+	}
+	sep := string(os.PathSeparator)
+	if real == realRoot || strings.HasPrefix(real, realRoot+sep) || strings.HasPrefix(realRoot, real+sep) {
+		return "", fmt.Errorf("%w: staging_dir 不能与 ccweb 运行时目录重叠（也不要传它的祖先目录），请放到独立子目录如 /tmp/ccweb-rt-<name>/payload", ErrBadRequest)
 	}
 	info, err := os.Stat(real)
 	if err != nil || !info.IsDir() {
@@ -525,7 +554,24 @@ func dirSize(root string) int64 {
 }
 
 // copyTree 递归复制目录（保留权限与符号链接本身；EXDEV 也不怕，因为根本不用跨设备 rename）。
+const (
+	maxCopyDepth    = 64
+	maxCopyBytesSum = 2 << 30 // 单次复制总量上限 2 GiB，防异常巨型目录撑满磁盘并长期锁死
+)
+
+type copyBudget struct {
+	files int
+	bytes int64
+}
+
 func copyTree(src, dst string) error {
+	return copyTreeBudget(src, dst, 0, &copyBudget{})
+}
+
+func copyTreeBudget(src, dst string, depth int, budget *copyBudget) error {
+	if depth > maxCopyDepth {
+		return fmt.Errorf("staging 目录嵌套过深（超过 %d 层）", maxCopyDepth)
+	}
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -550,13 +596,17 @@ func copyTree(src, dst string) error {
 				return err
 			}
 		case e.IsDir():
-			if err := copyTree(sp, dp); err != nil {
+			if err := copyTreeBudget(sp, dp, depth+1, budget); err != nil {
 				return err
 			}
 		default:
 			fi, err := e.Info()
 			if err != nil || !fi.Mode().IsRegular() {
 				continue // 跳过 socket / 管道等特殊文件
+			}
+			budget.bytes += fi.Size()
+			if budget.bytes > maxCopyBytesSum {
+				return fmt.Errorf("staging 目录体积超过单次上限（2 GiB），请精简后重试")
 			}
 			if err := copyFile(sp, dp, fi.Mode().Perm()); err != nil {
 				return err

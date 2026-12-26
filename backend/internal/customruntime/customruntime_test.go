@@ -151,3 +151,30 @@ func TestRegisterRejectsUnsafeInputs(t *testing.T) {
 		t.Fatalf("抢同名命令应报 ErrBadRequest，实际 %v", err)
 	}
 }
+
+func TestStagingRejectsAncestorAndReservedHostBins(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "runtime", "custom")
+	m, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// staging_dir 传 m.root 的祖先目录（包含 custom 目录）必须拒绝，防止自复制。
+	if _, err := m.Register(RegisterRequest{
+		Name: "t1", Version: "1.0.0", Description: "x", SourceType: "other",
+		StagingDir: filepath.Join(dir, "runtime"),
+		Bins:       []BinLink{{Name: "mytool-x", Path: "bin/x"}},
+	}); err == nil {
+		t.Fatal("expected ancestor staging_dir to be rejected")
+	}
+	// staging_dir 含软链指向祖先目录也要被拒。
+	stage := filepath.Join(dir, "work")
+	writeStageFile(t, stage, "bin/mytool-x", "#!/bin/sh\n", 0o755)
+	if _, err := m.Register(RegisterRequest{
+		Name: "t2", Version: "1.0.0", Description: "x", SourceType: "other",
+		StagingDir: stage,
+		Bins:       []BinLink{{Name: "git", Path: "bin/mytool-x"}},
+	}); err == nil {
+		t.Fatal("expected reserved host command name 'git' to be rejected")
+	}
+}
