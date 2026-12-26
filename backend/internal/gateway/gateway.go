@@ -46,6 +46,7 @@ import (
 	"ccweb/backend/internal/skills"
 	"ccweb/backend/internal/terminal"
 	"ccweb/backend/internal/translate"
+	"ccweb/backend/internal/turnresume"
 	"ccweb/backend/internal/usagestat"
 	"ccweb/backend/internal/workspace"
 )
@@ -286,6 +287,9 @@ type Server struct {
 	// translation 是思考翻译服务（匿名端点 + 按对话落盘缓存）。
 	translation *translate.Service
 
+	// turnResume 记录回合进行中的标记，重启后用于「上次有 N 个会话被中断」提醒（只提醒，不自动跑）。
+	turnResume *turnresume.Store
+
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
@@ -332,6 +336,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		proxy = func() string { return d.Settings.Get().ProxyURL }
 	}
 	s.translation = translate.New(translate.Config{CacheDir: cacheDir, Proxy: proxy})
+	s.initTurnResume()
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
 	// 而不是启动时快照一份。unix socket 通道本来就不校验它。
 	if d.Guard != nil && d.Settings != nil {
@@ -514,6 +519,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/schedules", s.authed(s.handleDeleteSchedule))
 	s.mux.HandleFunc("POST /api/schedules/action", s.authed(s.handleScheduleAction))
 	s.mux.HandleFunc("GET /api/schedules/deliveries", s.authed(s.handleScheduleDeliveries))
+	// 重启后「上次被中断的会话」提醒：只读列表 + 忽略，绝不自动 spawn。
+	s.mux.HandleFunc("GET /api/session/interrupted", s.authed(s.handleInterruptedTurns))
+	s.mux.HandleFunc("POST /api/session/interrupted/dismiss", s.authed(s.handleDismissInterrupted))
 	// IM 机器人（BOT 页）：钉钉 Stream / QQ 官方机器人。配置里的密钥只进不出，
 	// 列表接口一律脱敏（见 bot.PublicBot）。
 	s.mux.HandleFunc("GET /api/bots", s.authed(s.handleListBots))

@@ -114,6 +114,8 @@ export type WireEventKind =
    * （一个 json 文件，收到就重拉，比在推送里抄一份任务列表便宜）。
    */
   | "schedules.changed"
+  /** 系统通道：上次中断会话的待决定列表变了，重拉一次 `/api/session/interrupted`。 */
+  | "turnresume.changed"
   /** 系统通道：内置或自定义运行时清单变了，重拉一次 `/api/runtimes/registry`。 */
   | "runtimes.changed"
   /** 会话通道：模型打开了一个侧栏可见的 agent 终端（`data` 是终端 Info）。 */

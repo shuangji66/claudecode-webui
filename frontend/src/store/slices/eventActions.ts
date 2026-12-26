@@ -28,6 +28,7 @@ import { notifyGitChanged } from "../gitWatch";
 import { forgetLocalWork, forgetSilence, localWork, noteFrame, setLocalWork } from "../liveState";
 import { useRuntimeRegistryStore } from "../useRuntimeRegistryStore";
 import { useScheduleStore } from "../useScheduleStore";
+import { useTurnResumeStore } from "../useTurnResumeStore";
 import { useSidebarStore } from "../useSidebarStore";
 import { rekeyTimelineEntry, useTimelineStore } from "../useTimelineStore";
 
@@ -128,6 +129,10 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
         case "runtimes.changed": {
           // 走 store 自身 load 重拉：本页没打开时调用无副作用，打开时更新到最新清单。
           void useRuntimeRegistryStore.getState().load();
+          return;
+        }
+        case "turnresume.changed": {
+          void useTurnResumeStore.getState().load();
           return;
         }
         case "conversation.title": {

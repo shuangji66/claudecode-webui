@@ -3,6 +3,7 @@
 import { ClaudeClient, SYSTEM_RETRY } from "../transport/client";
 import { attachGitWatchVisibility, bindGitWatchSender, notifyGitChanged, sendGitWatch, watchedGitCwds } from "./gitWatch";
 import { useScheduleStore } from "./useScheduleStore";
+import { useTurnResumeStore } from "./useTurnResumeStore";
 import { token } from "./appStorage";
 import { sysChanBox } from "./wsRegistry";
 import { runtimeSync, appStore } from "./sessionSync";
@@ -38,6 +39,8 @@ export function openSystemChannel(): void {
         // 「自动化任务列表变了」：别的设备增删改、到点投递记账、模型通过
         // mcp-ccweb 建任务，都要让开着这一页的设备重拉一次（见坑库 schedule-titles）。
         ev.kind === "schedules.changed" ||
+        // 上次被中断会话的候选变化（别的设备忽略/继续了其中几条，或本条会话开始新回合自动出列）。
+        ev.kind === "turnresume.changed" ||
         // 模型 terminal_open 打开的 agent 终端：载荷自带对话 id，切到那条对话时补开标签。
         ev.kind === "terminal.open" ||
         // 模型通过 runtime_register 注册、或别的设备删了运行时：重拉运行时注册表。
@@ -64,6 +67,7 @@ export function openSystemChannel(): void {
       void appStore.getState().loadSettings();
       // 自动化任务同理：断线期间的增删改与投递记账都不会补推。
       void useScheduleStore.getState().load();
+      void useTurnResumeStore.getState().load();
       // 断线期间的仓库变化不会有推送补上，重新连上时主动把每个订阅的仓库刷一次。
       for (const cwd of watchedGitCwds()) notifyGitChanged(cwd);
     },

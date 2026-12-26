@@ -386,6 +386,7 @@ func main() {
 		switch ev.Kind {
 		case session.KindSessionState:
 			srv.NoteSessionState(sid, ev.Data)
+			srv.ObserveTurnResume(sid, ev)
 		case session.KindSessionAgents:
 			// 「这条对话还有几个后台活在跑」变了：推一条单行到系统通道，没打开这条
 			// 对话的设备也能把侧栏那一行对齐（转圈点上 / 收掉）。
@@ -478,6 +479,7 @@ func main() {
 			// 标题补写与列表刷新都不会发生，还留下一条永不消费的残项。
 			if srv != nil {
 				srv.NoteSessionReplaced(from, to)
+				srv.NoteTurnResumeReplaced(from, to)
 			}
 			var notify func()
 			if srv != nil {

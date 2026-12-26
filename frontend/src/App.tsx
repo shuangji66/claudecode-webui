@@ -10,6 +10,7 @@ import { checkAttachmentUsage } from "./lib/attachmentUsage";
 import { Sidebar } from "./components/layout/Sidebar";
 import { ChatPane } from "./components/chat/ChatPane";
 import { ClaudeInstallPrompt } from "./components/layout/ClaudeInstallPrompt";
+import { TurnResumeCard } from "./components/layout/TurnResumeCard";
 import { ShortcutsDialog } from "./components/layout/ShortcutsDialog";
 import { TokenGate } from "./components/layout/TokenGate";
 import { SystemDialogs } from "./components/common/SystemDialogs";
@@ -501,6 +502,8 @@ function AppShell() {
           openDeploy();
         }}
       />
+      {/* 上次退出被中断的会话提醒：只列出来，点「继续」才发消息起进程。 */}
+      <TurnResumeCard onOpenChatView={() => setView(null)} />
       {/* 快捷键速查（`Mod+/` 或设置 → 通用那一行）。挂在这里而不是设置抽屉里：
           抽屉关着的时候它也要能打开。 */}
       <ShortcutsDialog

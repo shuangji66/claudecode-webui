@@ -192,3 +192,33 @@
 - **别在页面挂载时拉**：模型页挂载时拉一次只能修一个页面，而且会和本地未保存草稿
   打架（`ModelsSettings` 的 `dirty` 已经挡了 store 变化，但「一进页面就换掉表单」
   本身就不对）。同步走系统通道，与打开了哪一页无关。
+
+## 上次中断会话的提醒（turnresume，只提醒不自动跑）
+
+对齐 DSH `session-auto-resume` 的提醒侧，**刻意去掉了自动恢复**（不做 `resume`/`ask` 策略、
+不自动 spawn、不自动发消息）。代码：`internal/turnresume/store.go`、
+`gateway/turn_resume_api.go`、前端 `store/useTurnResumeStore.ts` 与
+`components/layout/TurnResumeCard.tsx`。
+
+- **标记只认 `busy` 写、非交棒 `ready` 清，`closed` 绝不清**：正常结束、上游报错、
+  手动中断（Esc）在 `session_stream.go` 都会回一条非交棒 `result` 并转 `ready`；
+  插话交棒那条 result 不转 `ready`，所以不会误清。优雅退出 SIGTERM/SIGINT 走
+  `mgr.CloseAll()` → 每个会话 `Close()` → `StateClosed`，若在 `closed` 清标，
+  正常重启就会把标记清光、永远报不出中断。claude 子进程单独崩溃（管道 EOF → Close）
+  同理保留标记。
+- **`Open` 把磁盘 `running` 读进内存 `interrupted` 后立即清空磁盘 `running`**：
+  候选只代表「上一次启动留下的中断」，本次运行若再正常退出，不能把上次的旧候选
+  原封不动又写回磁盘。候选在以下三种情况从内存快照消失：用户点「忽略」
+  （`Dismiss`）、某候选在本次运行真的 `MarkBusy` 开跑了新一轮、重启重开。
+  `Dismiss` 只动内存快照（不落盘）是正确的，因为磁盘 `running` 已在 `Open` 清空。
+- **`/clear` 换 id 要同步 `Rekey`**（挂在 `KindSessionReplaced` 旁路）。
+- **列表接口的过滤**：墓碑（`Deleted`）、已归档、`SupersededBy != ""`、
+  `!hasTranscript(id)` 一律不返回（`--resume` 一个没有转录的会话会让 CLI 直接退出）。
+  标题优先取 `conversations.json` 的 `Title`，退回转录摘要缓存。
+- **新接口必须挂 `s.authed`**：`GET /api/session/interrupted` 与
+  `POST /api/session/interrupted/dismiss`（dismiss 只改内存快照，接口极小但同样鉴权）。
+- **多设备一致靠 `turnresume.changed` 系统通道推送**（不带载荷，前端收到重拉
+  `GET`）：候选在某条会话开始新回合时自动出列，靠这条推送让其他开着卡片的设备同步收掉。
+- **前端「继续」按钮只走 `openConversation(id, true)` → `sendPrompt(text)`**：
+  先切到目标会话铺好历史再发送，避免把续跑提示词发进当时正打开的别的对话；
+  点标题只 `openConversation` 不发送。
