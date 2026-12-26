@@ -1,6 +1,6 @@
 # 对话流：回放 / 队列 / 草稿 / @引用
 
-> 从 frontend/AGENTS.md「不可破坏的约定」拆出（规则 2、16、17、18、19、24、28、29、30、34）。每一条都已在代码里修好——**别改回去**。
+> 从 frontend/AGENTS.md「不可破坏的约定」拆出。每一条都已在代码里修好——**别改回去**。
 
 2. **`lib/normalize` 的「替换而非追加」不能退化**。流式增量与完整消息是两套数据，
    追加会导致每句话重复显示。
@@ -337,12 +337,13 @@
     投递时机由 store 决定：**只有「本轮正常结束的 `result`」发队首**（判定在
     `lib/queue.shouldFlushAfter`），被中断/出错时留在队列里；`session.state ready`、切对话、
     重连都**不**触发——那会在用户按 Esc 之后偷偷把消息发出去。队列跟着对话走（`queued[sid]`），
-    上限 `MAX_QUEUED`（8 条，附件是 base64 常驻内存），只在内存里、刷新即丢。
+    上限 `MAX_QUEUED`（8 条；队列项在内存里、刷新即丢；附件字节在服务端，见坑库 queue-interject）。
     **输入框草稿相反**：正文按对话存 localStorage（见规则 30），重进前端还在。
 
-28. **会话起不来 ≠ 历史读不到**：`openConversation` 在 `POST /api/session` 失败
-    （claude 未安装 / 版本被删 / 409 并发冲突）时仍然要 `loadTranscript()` 回放转录，
-    然后再报错。少了这一步，界面会显示「开始新的对话」，看起来像整段对话被弄丢。
+28. **会话起不来 ≠ 历史读不到**：`openConversation` 只读 `/api/history/transcript` 回放
+    转录、不依赖 `POST /api/session` 成功；进程未起、claude 未安装或目录未授权都不妨碍翻历史
+    （目录未授权在发送时由 `startSession` 的 403 写进 `store.blocked`，见下）。少了这条分离，
+    进程起不来时界面会显示「开始新的对话」，看起来像整段对话被弄丢。
 
 29. **正文图片走 `![]()` → `/api/fs/raw`，不做「裸路径自动变链接」**：`lib/markdownMedia.ts`
     是唯一解析入口。相对路径按**会话 cwd** 解析（实测：模型在 cwd 等于工作区时写

@@ -1,21 +1,22 @@
 # 右侧栏：文件树 / Git / 预览
 
-> 从 frontend/AGENTS.md「不可破坏的约定」拆出（规则 13、21、32、33、35）。每一条都已在代码里修好——**别改回去**。
+> 从 frontend/AGENTS.md「不可破坏的约定」拆出。每一条都已在代码里修好——**别改回去**。
 
 13. **右侧栏是「开始页 + 标签页」**：没有标签时显示开始页——工作区文件 / Git /
-    执行轨迹 / 新建终端 / 浏览器五张卡片，**不要自动打开「文件」标签**；栅格用**容器查询**（`@container` +
-    `@min-[21rem]:grid-cols-2`）而不是视口断点：右侧栏宽度是拖出来的，与 viewport 无关，
-    窄了排成一列，否则描述会被折成「浏览工作区文 / 件」这种断字。描述仍要短到一行放得下；
-    点卡片才开标签。顶部一排标签（文件 / Git / 轨迹 / 浏览器 / 每个终端各一个），
-    标签自带 × 关闭；文件、Git、轨迹与浏览器是单例，终端每次都新建（上限 8，标签名 `bash`、`bash 2`…）。
+    执行轨迹 / （开启时间线时还有「时间线」）/ 新建终端 / 浏览器卡片，底部有「设置」入口与
+    「终端会话 N」下拉（有保留终端时），**不要自动打开「文件」标签**；栅格用**容器查询**
+    （`@container` + `@min-[21rem]:grid-cols-2`）而不是视口断点，描述短到一行放得下，点卡片才开标签。
+    顶部一排标签（含文件 / 本轮改动 / 子代理 / 持久终端等各自类型），标签自带 × 关闭；
+    文件、Git、轨迹、时间线与审阅每栏一份（id 带 `-a`/`-b`），浏览器与终端每次新建
+    （终端上限 8，标签名 `bash`、`bash 2`…）。
     **轨迹标签不新起数据源**：`TracePanel` 只消费 `items[activeId]`，经 `lib/trace.traceTurns`
-    折成「一轮一条时间线」。三条口径别改（详见根 AGENTS 坑库 [`4.5`](../../../docs/pitfalls/sidebar-terminal.md)）：模型请求的落盘判定要把
+    折成「一轮一条时间线」。三条口径别改（详见根坑库 [sidebar-terminal](../../../docs/pitfalls/sidebar-terminal.md)）：模型请求的落盘判定要把
     `tool_use` 算进去、工具耗时认 `ToolItem.doneAt`（不是 `ts`）、段间空隙**不填**。
     时间轴的分段用 `layoutLane` 排行：顺序的工具挤一行，只有真正并行的调用才另起一行。
     顶部 `+` **直接回到开始页、不弹菜单**（`active === ""` 就是开始页；开始页里自己不显示
     这颗按钮）。**它必须待在标签横向滚动区的外面**（固定动作区，与分栏 / 全屏并列）：
     终端一多标签条会滚出去，`+` 跟着滚走就再也回不到开始页了。开始页是盖在标签面板上面的一层，**标签面板照旧只隐藏不卸载**：
-    终端里挂着 PTY，卸载等于杀 shell；关标签才结束进程。
+    终端里挂着服务端 PTY，卸载会让画面断开重连；**关标签也只解除附着、不杀进程**（结束进程走开始页「终端会话 N」菜单）。
     **选中的标签要自己横向滚进视野**（`revealTabInStrip` + `data-tab-id`，激活项变化时跑）：
     滚动条是藏起来的（`dsh-scroll-none`），而新标签接在最右、子代理标签从对话里打开，
     窄栏里露不全甚至整条在视野外，看起来就是「点了没反应」。只走**最小距离**（已在视野里
@@ -124,7 +125,7 @@
     **30x 由 iframe 自己跟随**，但跨域下 `contentWindow.location` 不可读，地址栏停在
     「你请求的地址」——别为了让它跟着跳去加 `fetch` 预检（每个页面会加载两次）。
     后退 / 前进只挪历史指针（`travel`），**不要复用会入栈的 `apply`**；刷新靠独立的
-    `reload` 计数改 `key`（同一地址重设 `src` 浏览器会短路）。完整口径见根坑库 4.5。
+    `reload` 计数改 `key`（同一地址重设 `src` 浏览器会短路）。完整口径见根坑库 [sidebar-terminal](../../../docs/pitfalls/sidebar-terminal.md)。
 14. 文件树/Git 面板的所有请求走 `useSidebarStore`；路径使用后端返回的 POSIX 相对路径，
     不要自己拼绝对路径。切换工作区由 `RightSidebar` 统一 `setCwd`，子面板不要重复调用。
 15. Git 的 `MM` 文件必须同时出现在暂存与更改两组，各自用本侧行数；不要把两侧相加。
@@ -154,9 +155,9 @@
    可用。判据是「排除 tcp」而不是「等于 unix」，所以这里不用改；新增同类判断时照此办理。
 
 
-33. **右侧栏预览里，md / html 有「源码 ↔ 渲染」两视图**（标题栏左侧那颗按钮，`FilesPanel` 的
-   `FilePreview`）：`previewKind` 给出 `markdown` / `html`，其余类型只有一种看法、不摆按钮。
-   **默认都先给源码**（md 与 html 一致）：打开文件先看它到底写了什么，渲染是显式的第二下
+33. **右侧栏预览里，md / html / csv 有「源码 ↔ 渲染」两视图**（标题栏左侧那颗按钮，`FilesPanel` 的
+   `FilePreview`）：`previewKind` 给出 `markdown` / `html` / `csv` 时才摆切换按钮，其余类型只有一种看法。
+   **md 与 html 默认先给源码，csv 默认先给表格**：打开文件先看它到底写了什么，渲染是显式的第二下
    ——反过来会让工作区里的页面一打开就执行。html 的渲染视图用 `<iframe sandbox="" srcDoc={content}>`：
    `sandbox=""` 同时禁掉脚本与 `allow-same-origin`，页面拿到的是不透明源，读不到本页
    localStorage（token 在那儿），也发不出同源请求；**内容走已经取回的文本，不走
@@ -168,7 +169,7 @@
    只写 `break-words` 不够——无空格的长串（base64 / 长路径 / 长 URL）不会断。
    **顶栏有一颗「自动换行」开关**（`common/WrapToggle`，与 Git 面板那枚是同一个组件）：
    关掉才退回 `whitespace-pre` + 容器 `min-w-max` 的横向滚动，容器与代码行一起切。
-   只有**源码视图**才摆（渲染出的 md / html、图片、PDF、Office、二进制占位摆了也不改变任何东西）。
+   只有**源码视图**才摆（渲染出的 md / html / csv、图片、PDF、Office、二进制占位摆了也不改变任何东西）。
    状态在 `lib/previewWrap.ts`（模块级 + `useSyncExternalStore`），**不放组件 state**：
    `FilePreview` 的两个调用方都按 `key={path}` 挂载，换文件就重挂一次，组件内的状态会让
    开关自己弹回默认值（「关掉换行，切到下一个文件又折行了」）。**不落盘**，与 33.1 同一条规矩。
@@ -221,11 +222,12 @@
 
 33.3 **Office 预览是三条懒加载路径**（`components/right/preview/`）：
 
-   - `OfficePane` 是外壳：用 `store.readBytes`（→ `GET /api/fs/blob`）取字节，再渲染
-     `React.lazy` 的 `DocxPreview` / `XlsxPreview` / `PptxPreview`。**三个渲染器各自一个
-     chunk**，`OfficePane` 本身很轻、静态 import 到 `FilesPanel` 没问题（右侧栏整体是
-     静态 import 进入口包的，见 ui-motion-settings 规则 25）。不要为了「少一个文件」把
-     docx-preview 这类重库提到静态 import。
+   - `OfficePane` 是外壳：先按 `officeRenderer` 判走引擎还是内置解析；引擎那一路由
+     `useOfficeEngineStore.convert` 取 PDF 交给懒加载的 `OfficePdf`（pdf.js 画 canvas），
+     内置解析那一路才用 `store.readBytes`（`/api/fs/blob`）取字节并渲染 `React.lazy` 的
+     `DocxPreview`（docx-preview 库）/ `XlsxPreview` / `PptxPreview`。**渲染器各自懒加载**，
+     `OfficePane` 本身静态 import 到 `FilesPanel` 没问题（右侧栏整体静态 import 进入口包，
+     见 [ui-motion-settings](ui-motion-settings.md) 规则 25）。不要把这些重库提到静态 import。
    - `FilePreview` 里**先判 Office 类型、再判 `file.binary`**：Office 文件的 binary 一定是
      true，顺序反了显示成「二进制文件，不支持文本预览」。
    - **docx 用 docx-preview**（样式还原值得体积，只解析不执行宏/不取外部关系）；它的
@@ -242,7 +244,7 @@
      `/api/fs/file` 拿**文本**（后端校验过 UTF-8），不走 `/api/fs/blob`。
      数字格式走 `lib/numfmt.ts`（`0.125` + `0.0%` → `12.5%`），不套格式时退回原值。
      表格的坑（sticky 与 overflow 的冲突、冻结格要自己加背景、1904 日期、隐藏行列）
-     记在 [office-preview.md 4.28.4](../../../docs/pitfalls/office-preview.md)。
+     记在 [office-preview](../../../docs/pitfalls/office-preview.md) 的「表格预览」一节。
    - **pptx 按每页自己的坐标画**（`lib/pptx.ts` → `PptxElement`，`PptxPreview` 渲染）：
      不再把 `txBody` 抽成一段文字流——那样位置、字号、颜色、图片框全丢，读起来跟幻灯片
      没关系。实测三份真实演示文稿（14/23/35 页）：**slide 自己的 XML 里 178 个形状只有
@@ -302,15 +304,9 @@
      完整口径见 [office-preview.md](../../../docs/pitfalls/office-preview.md)。
      引擎那一路由 **pdf.js 画 canvas**（不是 iframe + 浏览器阅读器：Android WebView
      会把引擎 PDF 的中文整段丢掉），底栏不放任何东西（页数 / 缺字体 / 下载）。
-   - **三种内置解析的底部都有「非完整渲染」**（`data-office-partial`，只在
-     真的用了内置解析器时出现）：三个解析器
-     都只还原「一眼能看见什么」，动画/图表/阴影/精确字体度量各有缺口。放在**底部**是
-     因为顶栏要留给动作（源码 / 换行 / 新窗口），而它是「看的时候心里有数」的长效说明，
-     不是要点的东西；底部那条正是移动端安全区，横排一行也不会被文件名挤掉。
-     它与「仅显示前 N 页/行」那类**截断提示**不是一回事（后者是内容真的少了一段）。
-     **这条提示自己不加安全区留白**：`FilePreview` 有两个挂载点，`FilesPanel` 的根节点
-     已经垫过一次（见 4.7 的安全区那条），`FileTabPanel` 的那次补在它自己的根节点上
-     （上一版漏了，PDF/Office 会贴着屏幕底边）。
+   - **内置解析的底部说明**：内置解析器只还原「一眼能看见什么」，动画/图表/阴影/精确字体度量有缺口，
+     所以保留底部提示；**表格例外**（xlsx/csv 底部不摆「非完整渲染」）。安全区只在面板根节点垫一次
+     （`FilesPanel` 或 `FileTabPanel` 各自根节点），提示自身不再加安全区留白。
    - 解析失败要显示原因（不吞成空白）；用户还能用文件行菜单的「下载」打开。
 
 

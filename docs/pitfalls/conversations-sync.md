@@ -20,7 +20,7 @@
      重扫一遍转录。空对话走 `StartFresh` 同 id 新建也走这里且同样要推。③④ 是一对：
      只推「结束」不推「起来」，别的设备上那一行会一直停在「未运行」；
   ⑤ **重命名 / 置顶 / 归档 / 删除 / 分叉**（`conversations_api.go` / `conversations_fork.go` 的几个 handler）、
-     `/clear` 换了对话 id（见 [`4.7`](./frontend-streaming.md)）。
+     `/clear` 换了对话 id（见 [frontend-streaming](./frontend-streaming.md)）。
 - **进程结束必须无条件推，不能只靠 `pendingTurns` 那层节流**：`closed` 事件由
   `h.Broadcast(sid, …)` 只发给订阅了**该会话 topic** 的连接，别的设备没打开这条对话
   就永远收不到，侧栏那一行会一直显示「活跃」。触发它的路径全都低频（用户点停止、

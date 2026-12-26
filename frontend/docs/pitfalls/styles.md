@@ -284,7 +284,7 @@
     那一段——收起态下过渡正文多半看不见，不带上就等于复制不全。**思考过程（thinking）不进
     复制内容**（那是推理不是输出），CLI 包的 API 错误消息也不算正文。收起藏的是「过程」
     （思考 + 工具调用）；过渡正文在 `all` 档照常显示，在 `final` 档随过程一起收起（见上一条）。
-    **没有正常结论的轮（被中断 / 出错）这颗按钮在轮末**，见下面 4.7 的「整条动作行移到轮末」。
+    **没有正常结论的轮（被中断 / 出错）这颗按钮在轮末**，见坑库 [frontend-streaming](../../../docs/pitfalls/frontend-streaming.md) 的「整条动作行移到轮末」。
   - **回显去重必须往回找整轮，不能只看最后一条**（`normalize.echoAlreadyShown`）：
     `applyUser`（CLI 回显）与 `appendPromptEcho`（后端广播）原来都只在「最后一条是 user」
     时才去重。插话发生在**回合进行中**，本地气泡后面早就跟上了 thinking / tool，尾巴不是
@@ -785,7 +785,7 @@
   **不打开目录、不标目录徽章、不写说明**，列表 `w-full` + 路径 `truncate`（完整值进 `title`），
   撤销前 `askConfirm`。后端给 `error` 时说原因（不在统一网关下 / 缺 token / scope 未声明），
   不能当成「还没有授权目录」；**`protected` 里的路径（应用自己的安装目录 / 数据目录）不给撤销按钮**
-  ——后端也会拒绝，见根 AGENTS.md 坑库 [`4.6.2`](../../../docs/pitfalls/fnos-acl.md)；
+  ——后端也会拒绝，见根坑库 [fnos-acl](../../../docs/pitfalls/fnos-acl.md)；
   「访问」页管**端口访问开关（默认关闭）**、TCP 端口（默认 3141，保存后立即换监听）、
   访问密码与**登录有效期**：
   开启后经 TCP 访问必须用密码登录（单密码、无用户名），unix socket 入口免密；
@@ -921,7 +921,7 @@
   它还有三条必须守住的性质：① **同一 id 只跑一份**（`restartPromises`，连点两次模型菜单
   时两次 DELETE+POST 会互相关掉对方刚起的进程）；② **DELETE 的 404 不算失败**（进程可能
   已被空闲回收或别的设备关掉，照样要按同一 id 拉起来）；③ **起不来要把状态放回 `closed`**
-  （`starting` 只由新的 `connect` 收掉，不放下来输入框会一直禁用、连接横幅一直转）。
+  （`starting` 只由新的 `connect` 收掉，不放下来输入框会一直禁用、状态一直卡在 starting）。
   动手前顺手 `forgetSilence(id)`：沉默计时不清的话，新进程一上来就报「上游 Ns 没有响应」。
 - 右上角「更多」是下拉菜单（复制会话为 Markdown / 下载 Session 日志），不要直接打开设置。
 - **全局禁用浏览器自动填充**：`lib/autofill.ts` 在 `App` 挂载时给所有
@@ -1012,7 +1012,7 @@
   不要再往这个菜单里加设置（曾经重复过一次）。下载走 `lib/download.ts`（token 放头里），
   后端是 `GET /api/history/export`，返回的 zip 里是 claude 原始转录，不经二次加工。
 - **应用级快捷键是固定键位，不可自定义**（`lib/shortcuts.ts` + `components/layout/ShortcutsDialog`，
-  理由与拒绝规则见根 AGENTS.md 坑库 [`4.26`](../../../docs/pitfalls/shortcuts.md)）：速查面板同时是**唯一**的键位说明处，新增全局键位
+  理由与拒绝规则见根坑库 [shortcuts](../../../docs/pitfalls/shortcuts.md)）：速查面板同时是**唯一**的键位说明处，新增全局键位
   必须两处一起改（表 + 面板的分组行），否则就是「有这个键、但没人查得到」。
   - **键位一律 `Mod+Alt+字母`**（`Mod`：macOS ⌘，其余 Ctrl），速查自己用 `Mod+/`：
     `Mod+字母` / `Mod+数字` / `Mod+Shift+字母` 在浏览器与飞牛宿主里被占掉太多。

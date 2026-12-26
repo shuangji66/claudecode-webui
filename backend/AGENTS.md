@@ -41,7 +41,11 @@ internal/attachstore  附件字节：内容寻址（sha256）+ 按草稿键记�
                      清理交给用户在「设置 → 附件」里做，见 `ListAll` / `Delete` /
                      `DeleteOrphans`
 internal/fsapi       工作区内文件树/文本预览/原始字节（路径围栏 + 符号链接校验）
-internal/gitctl      Git 面板后端：repos/status/diff/stage/commit/log/branch/pull
+internal/gitctl      Git 面板后端：repos/status/diff/stage/commit/log/branch/pull/push/sync
+internal/clitool     托管 gh / glab 安装、版本与配置目录（只调 InstalledPath 的二进制）
+internal/forge       GitHub PR / GitLab MR 适配（只调托管 CLI，不查 PATH）
+internal/bot         IM 机器人（飞书 / 钉钉 / QQ / Telegram / 微信，凭据判定与媒体收发）
+internal/timeline    时间线与任务树（schedule 等配套域见根 AGENTS 坑库索引）
 internal/terminal    Linux PTY 会话（/dev/ptmx + ioctl，零依赖）
 internal/authz       通道鉴权：令牌、密码摘要（PBKDF2）、TCP 登录会话
 internal/settings    持久化配置（第三方端点/密钥/模型）+ 端点探测
@@ -52,11 +56,11 @@ internal/officebin   内置 Office 引擎：npm 装 libreoffice-kit + 预编译�
                      `dsoffice`（render / convert / recalculate）。装好才注册 MCP 服务
 internal/officefonts  中文字体：下载 Debian fonts-noto-cjk、抽出 SC face（TTC → 独立 OTF）、
                      校验字族名。不装的话中文文档整页豆腐块，而引擎的 missingFonts
-                     会说「没缺」（见根 AGENTS 坑库 [`4.28`](../docs/pitfalls/office-preview.md)）
+                     会说「没缺」（见坑库 [office-preview.md](../docs/pitfalls/office-preview.md)）
 internal/officepreview 右侧栏 Office 预览：把 Word / 演示文档用上面那个引擎转成 PDF，
                      带磁盘缓存（键含文件指纹与引擎版本）、并发合并与体积回收。
                      引擎缺席时回 ErrNoEngine，网关答 503、前端退回内置解析器
-                     （见根 AGENTS 坑库 [`4.28`](../docs/pitfalls/office-preview.md)）
+                     （见坑库 [office-preview.md](../docs/pitfalls/office-preview.md)）
 internal/skills      技能管理：SKILL.md 的列出/读写/删除（个人 + 项目，synced 只读）
 internal/mcp         MCP 配置：用户级 .claude.json / 项目级 .mcp.json 的读写、停用暂存、连通性探测
 internal/plugin      插件与 marketplace：驱动 `claude plugin --json`（真源是 CLI，不碰状态文件）
@@ -66,9 +70,10 @@ internal/fetch       网页直连抓取：HTTP GET + 拒绝内网的 SSRF 围栏
                      + 只认 UTF-8 + HTML→文本（零依赖标签扫描器），`web_fetch` 的免费档
 internal/customruntime 自定义命令行运行时落位：复制模型备好的 staging（不删源目录）、重写 shebang、
                      原子替换 custom/bin 软链并原子写 manifest.json；只暴露声明的 bins，保留底座命令名黑名单
-internal/runtimereg  内置七项托管运行时的注册表适配层：把 runtimebin / sandboxbin / browserbin /
-                     officebin 统一成 BuiltinItem（id / version / installed / job / can_* 能力位）
-internal/sandboxbin  命令沙箱依赖 bubblewrap：探测 + 从 Debian 镜像装一份托管的（见根 AGENTS 坑库 [`4.27`](../docs/pitfalls/sandbox.md)）
+internal/runtimereg  内置九项托管运行时（bubblewrap、Node、Python、Python 库、浏览器、Office、
+                     gh、glab、中文字体）的注册表适配层：统一成 BuiltinItem（id / version /
+                     installed / job / can_* 能力位）
+internal/sandboxbin  命令沙箱依赖 bubblewrap：探测 + 从 Debian 镜像装一份托管的（见坑库 [sandbox.md](../docs/pitfalls/sandbox.md)）
 internal/trimapi     飞牛应用开放 API（apiscope unix socket）：已授权目录的查询/撤销
 internal/webui       go:embed 前端产物
 ```
@@ -83,14 +88,10 @@ internal/webui       go:embed 前端产物
   鉴权手写。需要新依赖先讨论。
 - 导出的类型/函数必须有文档注释，首行以名字开头。
 - 并发：共享状态用 `sync.Mutex` + 明确的字段注释；**不要在持锁时做 I/O**
-  （`manager.reapIdle` 就是先在锁内收集受害者再在锁外关闭）。
-  **已知的一处例外**：`session.emitTo` 在 `emitMu` 内调上层回调，而装配层的回调会
-  做磁盘记账（`conversations.json` 整份重写 + 两次 fsync、插话落盘），这条链路跑在
-  **读循环**上。数据目录在网络盘 / 磁盘满 / fsync 卡住时，读循环会停止 `sc.Scan()`，
-  CLI 的 stdout 管道被写满 → 整轮无帧，界面报「上游 N 秒没有响应」，而真相是我们在
-  等磁盘。修它需要把「广播顺序」与「磁盘记账」解耦（单消费者队列），试过一版：
-  `emit` 改成异步后 4 个既有测试的同步假设被打破（它们依赖「emit 返回即已广播」）。
-  真要动就先给 `Session` 加一个「等待队列排空」的测试钩子，别直接改。
+  （`manager.reapIdle` 先在锁内收集受害者再在锁外关闭）。
+  **已知例外**：`session.emitTo` 在 `emitMu` 内调上层回调，装配层回调会在**读循环**上做磁盘记账
+  （`conversations.json` 重写 + fsync），磁盘卡顿时会堵住读循环、CLI stdout 写满导致整轮无帧。
+  要改成异步 `emit` 需先给 `Session` 加「等待队列排空」测试钩子（4 个既有测试依赖「emit 返回即已广播」）。
 - 超时：所有网络/进程写操作都要有上限（`writeTimeout`、`InitTimeout`、`WriteDeadline`）。
 - 日志：只记失败/降级，`log.Printf` 不要出现在正常路径。
 
@@ -193,7 +194,9 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 
 数据模型（对齐 DSH 模型页）：
 
-- `Provider`：id / name / 协议 / baseURL / 密钥 / models[]（该提供商下已添加的模型）
+- `Provider`：id / name / baseURL / 密钥 / auth（x-api-key 或 bearer）/ models[]（该提供商下已添加的模型）。
+  **没有 `protocol` 字段**（只有只读兼容常量 `ProtocolAnthropic` 与迁移即清的 `LegacyProtocol`），
+  对话协议恒为 Anthropic Messages（见坑库 providers）。
 - `Selection{Provider, Model, Effort}`：**新建会话的默认模型 + 推理强度**，注入后就是新
   CLI 进程的默认模型。已有对话按各自 `conversations.json` 里的 `provider/model/effort`
   起进程（`manager.ModelRef`），**不要拿全局这份去重开它们**——那会让所有对话的模型
@@ -294,9 +297,9 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `process.CleanEnv` 必须剔除继承的代理变量，保证空值=直连。
 - 模型列表解析的显示名只取 `display_name` / `displayName` / `title` / `label` / `name`，
   绝不能把 `description` 当显示名；`name` 等于 ID 时按空处理，前端回落 ID。
-- **对话地址与列表地址不是同一个**：CLI 自己拼 `/v1/messages`，而 OpenAI/Gemini 协议的
-  base 习惯带 `/v1`。`Provider.ChatBaseURL()` 对非 Anthropic 协议剥掉尾部 `/v1`，
-  `Env()` 必须用它，否则会拼成 `/v1/v1/messages`（404）。
+- **对话地址统一走 `ChatBaseURL()`**：CLI 自己拼 `/v1/messages`，而用户填的 base 常带 `/v1`。
+  `ChatBaseURL()` 剥掉尾部 `/v1`（`ListBaseURL()` 同样先剥再拼 `/v1/models`），`Env()` 必须用它，
+  否则会拼成 `/v1/v1/messages`（404）。
 - **交互式会话要快速失败**：`Env()` 固定注入 `CLAUDE_CODE_MAX_RETRIES=2`、
   `CLAUDE_CODE_OVERLOADED_RETRY_MAX_WAIT_MS=5000`、
   `CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES=0`。CLI 默认对 429/529 重试 10 次，
@@ -308,10 +311,8 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `stream idle: no bytes for 20000ms`）。改这个值前先按这条实测，别再被名字误导。
 - `Env()` 只注入选中提供商的值：`ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`，密钥按
   `Provider.Auth` 二选一注入——`x-api-key` → `ANTHROPIC_API_KEY`，`bearer` →
-  `ANTHROPIC_AUTH_TOKEN`（空值按 x-api-key，旧配置因此不用改写）。**不要两个都注入**：
-  官方 CLI 的优先级是 AUTH_TOKEN 压过 API_KEY，官方端点会因此连不上；而且对话由 CLI
-  发请求，我们没法在 401 之后换头重试，所以「用哪个头」必须在起进程前定下来。
-  三个别名变量也指向同一模型，使 CLI「固定使用默认模型」。
+  `ANTHROPIC_AUTH_TOKEN`（空值按 x-api-key）。**不要两个都注入**（AUTH_TOKEN 优先级压过
+  API_KEY，且对话由 CLI 发请求、401 后无法换头重试）；三个别名变量也指向同一模型。
 - **读响应体上限要按用途区分**：错误体 4KB 够用，模型列表要 4MB（真实中转条目带
   description / modalities，一份列表常超 4KB）。被截断时要明说「被截断」，
   不要伪装成解析失败。
@@ -320,8 +321,9 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 
 ## 5.2 对话持久化（`conversation` / `history` / `manager`）
 
-- 新建会话生成 UUID，同时作为 manager id 与 claude `--session-id`；恢复用同一个 UUID
-  `--resume`。`Manager.Resume` 对已在运行的 id 直接返回现有 info，并在 createMu 内串行化。
+- 新建会话生成 UUID，同时作为 manager id 与 claude `--session-id`；恢复用 `Manager.ResumeWithModel`
+  带同一个 UUID `--resume`。去重走 `createOnce`（`"id:"+id` 键，`Manager.Resume` 只是它的薄包装），
+  不在 `createMu` 里包住整个 spawn/握手。
 - `conversation.Store` 只存应用增量（标题/归档/置顶/删除/last_active/模型/用量快照），转录仍由 claude 写。
   `pinned` 只是侧栏排序偏好（前端 `pinnedFirst` 用），后端不替它排序；PATCH
   `/api/conversations {id,pinned}` 改，列表原样带出去。
@@ -352,9 +354,8 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `session.Event.CLIType` 带出，不用再解析整行 JSON），`ObserveCLIFrame` 同时喂
   decode 统计与 `observeUsageCLI`。`usage`（投影本体）与 `session_stats`（decode 原料）
   在记录里分开存，下发时由网关合成一份——不要在存储层把 decode 再抄进 `usage`。
-  删除先结束进程、再删转录（`history.DeleteTranscript`：主 jsonl + 会话目录），
-  最后写墓碑；列表必须跳过 deleted/archived。
-  先删文件的话 CLI 收尾时会把它重新建出来，所以 `Manager.Close` 必须在前（它会等进程退出）。
+  删除必须先 `Manager.Close` 结束进程（它会等进程退出）、再删转录（`history.DeleteTranscript`：
+  主 jsonl + 会话目录），最后写墓碑；顺序反了 CLI 收尾会重建转录。列表跳过 deleted/archived。
   老版本软删除留下的残骸（墓碑在、转录也还在）由
   `GET /api/conversations/orphans` 列出、`POST /api/conversations/orphans/purge` 清掉
   （转录 + `conversation.Purge` 掉墓碑本身）；`Purge` 只给这条兜底路径用，
@@ -412,11 +413,8 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - `--resume` 不会回放 transcript；`GET /api/history/transcript` 返回原始事件行，
   前端用 `applyCLI` 回放并保留 `timestamp`。`history.LoadTranscript` 过滤
   `isSidechain`/`isMeta` 与 queue-operation 等非消息类型，最多保留最近 20k 行/16MB。
-- **后端没有任何「启动预热」**（`CCWEB_AUTO_START` 已删除）：进程启动后不恢复、
-  不 `--resume` 任何对话。以前那个预热块会在每次重启时把「当前工作区最近一条」拉起来
-  ——重启一次就凭空多一个约 176MB 的常驻进程，而用户可能几小时都不碰那条对话。
-  起进程的入口只有前端发消息（`POST /api/session {resume}`）、侧栏的「重开」与定时任务投递。
-  **不要把它加回来**：那与「打开历史 = 看，不是跑」直接冲突。
+- **后端没有任何「启动预热」**（`CCWEB_AUTO_START` 已删除）：重启不 `--resume` 任何对话，不要加回来。
+  起进程的入口只有发消息（`POST /api/session {resume}`）、侧栏的「启动/重启进程」与定时任务投递。
 
 ## 5.3 右侧栏后端（`fsapi` / `gitctl` / `terminal`）
 
@@ -490,9 +488,8 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   兼容行为。PTY 输出必须走 WS 二进制帧，上行命令才用 JSON 文本；附着时先发 `ready` +
   `snapshot` + 服务端输出重放，再走实时事件。
 - 单进程最多 `maxTerminals`（32）个终端（含已退出未关闭的；槽位在创建时占用）；超限返回
-  429，前端创建前先查 `GET /api/terminal/slots` 给出可读提示。**前端标签数另有一道上限**
-  （`lib/rightTabs.MAX_TERMINALS` = 8，一个页面最多 8 个标签），与后端那 32 个槽位不是
-  同一个数——后者是「多设备加起来」的池子，别把两边改成同一个常量。
+  429，前端创建前先查 `GET /api/terminal/slots` 给出可读提示。**前端标签数另有一道上限**（`lib/rightTabs.MAX_TERMINALS` = 8，一个页面最多 8 个终端标签），
+  与后端 32 槽位（多设备共享的池子）不是一个数，别改成同一个常量。
   终端的 HTTP/WS 操作都要过 `s.authed` / token 校验，并按终端记录的 `cwd` 复核授权；对话删除 /
   归档会关闭归属该对话的终端，`/clear` 换 id 时同步迁移归属（`NoteSessionReplaced`）。
 - **持久终端 Agent 工具**（`terminal_agent.go` + `cmd/ccweb/mcpterminal.go`）：设置
@@ -584,18 +581,18 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   **`/test` 目前没有界面入口**：它与 `/models` 发的是同一个 `GET /v1/models`，
   正常路径上结论完全一样（都过 `doAuth` 与换头重试），留着只会让人再摆一颗重复的按钮。
   界面上的对话级验证走 `/verify`（指定单个模型发一次 `max_tokens: 1`，见模型页的 ✓）。
-- 技能路由：`GET /api/skills`、`GET/PUT/DELETE /api/skills/doc`（写入见根 AGENTS.md 坑库 [`4.10`](../docs/pitfalls/claudebin-skills-mcp.md)）。
+- 技能路由：`GET /api/skills`、`GET/PUT/DELETE /api/skills/doc`（写入见坑库 [claudebin-skills-mcp.md](../docs/pitfalls/claudebin-skills-mcp.md)）。
 - MCP 路由：`GET /api/mcp`、`POST /api/mcp`、`DELETE /api/mcp`、`POST /api/mcp/enabled`、
   `POST /api/mcp/probe`。项目级操作先过 `authorizedCwd`；探测只接受已保存的服务名
-  （不许把命令塞进请求体，否则等于免审批执行任意命令）。细节见根 AGENTS.md 坑库 [`4.11`](../docs/pitfalls/claudebin-skills-mcp.md)。
+  （不许把命令塞进请求体，否则等于免审批执行任意命令）。细节见坑库 [claudebin-skills-mcp.md](../docs/pitfalls/claudebin-skills-mcp.md)。
 - 内置浏览器运行时路由：`GET /api/browser`、`POST /api/browser/install|cancel|prune`、
   `DELETE /api/browser`。安装是后台任务（接口立即返回，进度靠轮询 status，和 claude 版本
   下载同一形态）；`Deps.Browser` 为 nil 时 503。`prune` 只删升级后留下的**旧版本**运行时，
-  `DELETE` 删整个 `playwright/`——两个动作不能合并（见坑库 [`4.23`](../docs/pitfalls/browser.md)）。
+  `DELETE` 删整个 `playwright/`——两个动作不能合并（见坑库 [browser.md](../docs/pitfalls/browser.md)）。
 - 插件路由：`GET /api/plugins`、`GET /api/plugins/available`（目录分页/搜索，服务端过滤）、
   `POST /api/plugins/refresh|install|enabled|update|uninstall|marketplace`、
   `GET /api/plugins/details`。变更动作是**单槽后台任务**（并发回 409），project 作用域先过
-  `authorizedCwd`；`plugin details` 只认已安装插件，未安装时回 `inspect`（清单文件）。细节见根 AGENTS.md 坑库 [`4.13`](../docs/pitfalls/plugins.md)。
+  `authorizedCwd`；`plugin details` 只认已安装插件，未安装时回 `inspect`（清单文件）。细节见坑库 [plugins.md](../docs/pitfalls/plugins.md)。
 - 内置搜索路由：`GET /api/search`、`POST /api/search/config|test`。配置走
   `settings.Patch`（校验与密钥语义不重复实现）。**没有 attach/detach，也没有 `search_enabled`
   开关**，而且**密钥也不再是开关**：填了走 DeepSeek，没填/失败降级到免费引擎
@@ -603,16 +600,17 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   命令用 `os.Executable()` 的绝对路径），**无条件注册**——免费兜底之后「没密钥就摘掉服务」
   会让免费引擎永远用不到；要关掉只有 MCP 页的「停用」。`/test` 没密钥也能打（测的是免费档）。
   细节（反爬、mkt 与语言必须配对、相关性校验、冷却落盘）见根
-  AGENTS.md 坑库 [`4.12`](../docs/pitfalls/search-browser-oauth.md)。
+  AGENTS.md 坑库 [search-browser-oauth.md](../docs/pitfalls/search-browser-oauth.md)。
 - 飞牛授权目录路由：`GET /api/dirs`（列表）、`POST /api/dirs/remove`（撤销）。uid **只认 unix
   socket 通道上网关注入的 `X-Trim-Userid`**（不信客户端）：TCP 通道一律拒收这个头（那条路上
   没有网关，浏览器可以随便写，认它就能查/撤销别人的授权），拿不到就回空列表 + 原因；
   `Deps.Dirs` 为 nil 时同样只报原因。**没有 add 接口**：授权必须由用户在选择器/授权页确认
-  （前端 `lib/fnos.ts`）。细节见根 AGENTS.md 坑库 [`4.6.2`](../docs/pitfalls/fnos-acl.md)。
+  （前端 `lib/fnos.ts`）。细节见坑库 [fnos-acl.md](../docs/pitfalls/fnos-acl.md)。
 - 工作区路由：`GET/POST/DELETE /api/workspaces`、`POST /api/workspaces/current`、
   `POST /api/workspaces/rename`（只改显示名）、`GET /api/fs/list`、`POST /api/fs/mkdir`
-  （只接受单层目录名）、`POST /api/fs/access`（写探测）、`POST /api/fs/host-file`（宿主文件
-  读取，唯一不受工作区围栏约束的接口）。目录浏览是只读但能枚举宿主目录，必须保持鉴权。
+  （只接受单层目录名）、`POST /api/fs/access`（写探测）、`POST /api/fs/host-file`（工作区外文件
+  读取；`host-file` 与下方 `GET /api/fs/host-*` 一组都不受工作区围栏约束，但只收绝对路径、
+  挂 `s.authed`）。目录浏览只读但能枚举宿主目录，必须保持鉴权。
   右侧栏文件树的浏览走 `/api/fs/tree|file|raw`，下载走 `/api/fs/download`（文件原样流式、
   目录打包成 zip；一律 `Content-Disposition: attachment`，与 raw 的 inline 白名单分开，
   见下方「右侧栏路由」）。目录打包进度走 `POST /api/fs/download/job` +
@@ -669,10 +667,11 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   agent id 走 `[A-Za-z0-9_-]` 白名单，会话 id 走 `validSessionID`，不能拼路径。
   `POST /api/session` 带 `resume` 时：有转录走 `manager.Resume`，没有转录走
   `manager.StartFresh`（同 id `--session-id`），不带 `resume` 才 `Create`。
-- 右侧栏路由：`GET /api/fs/tree|complete|search|file|raw|download|blob`、
+- 右侧栏路由：`GET /api/fs/tree|complete|search|file|raw|download|blob` 与
+  `GET /api/fs/host-{read,raw,blob,download,office,stat}`（工作区外只读预览，见上一条）；
   `POST/GET /api/fs/download/job`、`GET /api/fs/download/archive`、`GET /api/git/repos|status|diff|show|log|branches`、
-  `POST /api/git/stage|unstage|discard|commit|checkout|pull`、`GET /ws/terminal`。
-  全部先过 `authorizedCwd`（`project.Validate` + `workspace.Allows`），再做路径围栏；
+  `POST /api/git/stage|unstage|discard|commit|checkout|pull`（推送/同步/工作树/PR 路由见坑库 sidebar-terminal）、
+  `GET /ws/terminal` 与 `/api/terminals*`。除 `host-*` 组外都先过 `authorizedCwd`（再 `EvalSymlinks` 查授权），做路径围栏；
   原始字节只放行图片/PDF 并带 `CSP: sandbox`，HTML/SVG 不得同源 inline。
   `blob` 是给前端 Office 解析器取的字节：只放行 docx/docm/xlsx/xlsm/pptx/pptm、
   ≤32MB、固定 `application/octet-stream` + nosniff（不走 inline 语义，也不扩 raw 白名单），
@@ -685,10 +684,10 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   部署状态统一走 `s.claudeStatus()`（在 claudebin 的快照上补 `installed[].in_use`
   ——运行中会话数只有 manager 答得出来），不要直接 `writeJSON(w, s.d.Claude.Status())`。
   `DELETE` 的顺序是「挡生效版本 → `Manager.CloseSessionsUsing(bin)` → `claudebin.Delete`」：
-  有会话还在跑的旧版本允许删，但必须先把进程结束掉再删二进制（见根 AGENTS.md 坑库 [`4.9`](../docs/pitfalls/claudebin-skills-mcp.md)）。
+  有会话还在跑的旧版本允许删，但必须先把进程结束掉再删二进制（见坑库 [claudebin-skills-mcp.md](../docs/pitfalls/claudebin-skills-mcp.md)）。
   `Deps.Claude` 为 nil 时返回 503，且 `/api/info` 不带 `claude_installed`。
 - `POST /api/session` 与 `/api/session/ensure` 必须先 `project.Validate`，再
-  `s.ensureCwdAuthorized`；移除工作区时若仍有会话在用要返回 409。
+  `s.ensureCwdAuthorizedReal`；移除工作区时若仍有会话在用要返回 409。
 - SPA：`index.html` 注入 `<base href>`，缓存头用 **`no-store`**；`assets/**` 用 `immutable` 强缓存。
 - **带扩展名的请求找不到时必须 404，不能回退到 index.html**：否则浏览器会拿到
   200 + `text/html` 的"JS"，拒绝按模块执行，整页**白屏**，而且原因极难看出
@@ -723,7 +722,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - 新增导出的行为必须带测试；修 bug 先写复现测试。
 
 ```bash
-cd backend && GOCACHE=$PWD/../.gocache GOMODCACHE=$PWD/../.gomodcache go test ./...
+make test-backend    # 在仓库根目录跑，GOCACHE/GOMODCACHE 已由 Makefile 设好
 ```
 
 ## 8. 常见错误对照
@@ -735,4 +734,4 @@ cd backend && GOCACHE=$PWD/../.gocache GOMODCACHE=$PWD/../.gomodcache go test ./
 | 握手超时 | `initialize` 的 response 被当成不需要的响应丢弃，或 `request_id` 取错位置 |
 | 会话结束时进程残留 | 只关了管道没 Kill；检查 `Proc.Close` |
 | 环境变量不生效 | 继承环境里有同名项，按「后者生效」被覆盖 |
-| `go build` 报 embed 找不到 | `internal/webui/embed/` 被删空；`git checkout -- backend/internal/webui/embed` |
+| `go build` 报 embed 找不到 | `internal/webui/embed/` 被删空（仓库只跟踪 `.gitkeep`，缺了就 `mkdir -p backend/internal/webui/embed && touch backend/internal/webui/embed/.gitkeep`） |

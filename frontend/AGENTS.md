@@ -30,13 +30,9 @@ src/
   lib/providerForm.ts  提供商/模型元数据表单转换
   lib/providerCatalog.ts 预置第三方提供商目录（对齐 DSH 的 pi-ai catalog）
   lib/attachments.ts   附件类型/读取。**选择器不设 `accept`**（无扩展名的文本文件
-                       在 `accept` 里没有可写的匹配项，加了就选不到），类型判定先按
-                       名字/MIME、认不出再按文件头嗅探（`sniffAttachmentType`）；
-                       **不再拒收任何类型、不设大小上限**（对齐 dsh），字节走流式
-                       上传通道（`POST /api/attachments/upload`），发送只带内容地址
-  lib/platform.ts      平台判定（纯函数，UA 可注入）与 file input 的两件套：
-                       `acceptForPlatform`（Android 只给 MIME，桌面/iOS 给扩展名 + MIME；
-                       **只剩技能导入在用**，附件选择器已不设 accept）、
+                       里没有可写的匹配项），先按名字/MIME 再按文件头嗅探；不拒收类型、
+                       不设大小上限，字节走流式上传 `POST /api/attachments/upload`，发送只带内容地址
+  lib/platform.ts      平台判定（纯函数，UA 可注入）与 `acceptForPlatform`（只剩技能导入在用）、
                        `HIDDEN_FILE_INPUT`（视觉隐藏的类名——**所有** file input 都用它，
                        不能用 `hidden`，否则移动端点不动）
   lib/imageRef.ts      转录图片的地址解析：内联 base64 与「外置内容地址」统一成 src
@@ -54,7 +50,7 @@ src/
   lib/autofill.ts      全局禁用浏览器/密码管理器自动填充（App 挂载时补属性）
   lib/clipboard.ts     复制文本（Clipboard API → execCommand 回退）
   lib/touchTap.ts      触屏「抬手即生效」（不等兼容 click）：move/cancel 判划动、pointer 与 touch
-                       两路、挡掉穿透到下一格的那次 click。见 ../../../docs/pitfalls 的触屏条目
+                       两路、挡掉穿透到下一格的那次 click。见 [坑库 sidebar-terminal](../docs/pitfalls/sidebar-terminal.md)
   lib/password.ts      访问密码复杂度判定（与后端 authz.ValidatePassword 同一规则）
   lib/access.ts        端口访问的端口范围校验（1025–65535，与后端 settings 一致）
   lib/download.ts      带鉴权的文件下载：普通浏览器先 HEAD 校验再走隐藏 iframe（收到响应头即
@@ -76,7 +72,7 @@ src/
   lib/workspaceExpand.ts 工作区展开/收起状态（模块级快照 + localStorage，两个侧栏实例共用）
   lib/fnosAuth.ts      飞牛路由授权：回调页路径判定、state、回包解析（纯函数）
   lib/fnosRouteAuth.ts 路由授权在发起方这一侧的等待（按 state 收 postMessage、盯窗口关闭、
-                       超时），见 docs/pitfalls/workspace-fnos.md 规则 20
+                       超时），见 [workspace-fnos](docs/pitfalls/workspace-fnos.md) 规则 20
   lib/dirs.ts          已授权目录页的受保护路径判定（等于/祖先/子路径，镜像后端）
   lib/ooxml.ts         OOXML 公共件：fflate 解 zip、部位路径归一、rels 解析、按本地名找元素
   lib/xlsx.ts          只读 Excel：共享字符串 / 日期格式 / 内联字符串 → 二维表（自写解析）
@@ -105,14 +101,14 @@ src/
   lib/workspace.ts     文件路径/porcelain 分组/unified diff 解析（纯函数）
   lib/previewPlacement.ts 悬停预览卡的落点：优先右侧、放不下翻到左侧、纵向夹在视口内（纯函数）
   lib/terminalTouch.ts 内置终端的触摸滚动：单指纵向拖动 → scrollLines（备用屏发方向键）；
-                       补的是 xterm 6 的回归，见 ../../../docs/pitfalls/sidebar-terminal.md
+                       补的是 xterm 6 的回归，见 [坑库 sidebar-terminal](../docs/pitfalls/sidebar-terminal.md)
   lib/terminalKeypad.ts 触屏辅助键栏的键码与修饰键折算：方向键/Shift 上档序列、一次性
                        Ctrl·Alt 的字节折算（纯函数）
   lib/terminalIme.ts   中文输入：xterm 把组合提交丢成空串时补发候选字（判重按窗口内拼接），
                        组合期间让 xterm 忽略物理键盘（第三方键盘会把「、」打成 `\`）
   lib/touchLayout.ts   「这是不是触屏」：窄视口 / coarse 指针 / 触屏平台 UA+maxTouchPoints
                        三选一（**不按宽度断点摆辅助键栏**，iPad 会被判成桌面）
-  lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
+  lib/markdownMedia.ts 正文媒体地址解析：`![]()` 的路径归一化成工作区相对路径（纯函数）
   lib/fileRef.ts       正文文件引用识别：行内代码只认本轮产出/交付且非代码的文件（精确路径 /
                        唯一 basename），显式相对链接另走 parseFileRef；再经 `/api/fs/stat`
                        确认是普通文件（对齐 DSH，纯函数 + stat 缓存）
@@ -183,19 +179,14 @@ src/
   store/gitWatch.ts    系统通道上的 Git 订阅集合（watch/unwatch、`git.changed` 转达、
                        切前台补刷）。连接由 useAppStore 管，这里只借一条发命令的路径
   store/useSidebarStore.ts 右侧栏数据（文件树/Git/预览，所有 fetch 收敛在这里）
-  store/useSkillsStore.ts  设置页技能数据（/api/skills 的列表与正文）
-  store/useMcpStore.ts     设置页 MCP 数据（/api/mcp 的列表、探测结果、停用开关）
-  store/useSearchStore.ts  内置搜索数据（/api/search 的配置、测试结果、停用状态）
-  store/useBrowserStore.ts 内置浏览器运行时数据（/api/browser 的安装/进度/内核可用性）
-  store/usePluginStore.ts  设置页插件数据（/api/plugins 的列表/任务轮询/详情）
-  store/useDirsStore.ts    设置页「目录」数据（飞牛已授权目录的列表/撤销）
-  store/useModelsStore.ts  设置页「模型」的两个问答：拉可用目录（全局单份）、单模型验证
+  store/useSkillsStore.ts / useMcpStore.ts / useSearchStore.ts / useBrowserStore.ts / usePluginStore.ts /
+                       useDirsStore.ts / useModelsStore.ts  各功能区页面的独立 store
   components/common/   共享 UI 原语：Dialog / SystemDialogs / Select / Menu / Button / Switch（设置页的开关，只有这一份）/ Icons / StateDot
                        / Collapsible（折叠块）/ FileIcon（按扩展名给颜色的文件图标 + 文件夹图标）
                        / ErrorBoundary（渲染异常兜底，挂在 main.tsx 最外层）
-                       / LoadingDots（首屏加载态末尾三颗依次亮起的点，见 docs/pitfalls/ui-motion-settings.md 规则 11）
+                       / LoadingDots（首屏加载态末尾三颗依次亮起的点，见 [ui-motion-settings](docs/pitfalls/ui-motion-settings.md) 规则 11）
                        / Zoomable（ZoomBar + ZoomableImage：图片缩放条与按 zoom 撑开的图）
-  components/layout/   Sidebar（工作区/对话列表）/ HoverPreview（悬浮概览外壳）/ ConversationPreview、WorkspacePreview（会话/工作区的概览内容）/ TopBar / TokenGate（访问鉴权页）/ SettingsDrawer（只留导航壳；**常加载**，不 lazy——切页签不再等 chunk，见 docs/pitfalls/ui-motion-settings.md 规则 25）
+  components/layout/   Sidebar（工作区/对话列表）/ HoverPreview（悬浮概览外壳）/ ConversationPreview、WorkspacePreview（会话/工作区的概览内容）/ TopBar / TokenGate（访问鉴权页）/ SettingsDrawer（只留导航壳；**常加载**，不 lazy——切页签不再等 chunk，见 [ui-motion-settings](docs/pitfalls/ui-motion-settings.md) 规则 25）
                        / AuthCallbackPage（飞牛授权回调页，不挂应用壳层）
                        / FeaturePage（功能区整页视图的外壳与分派：模型 / 插件 / MCP / 技能四页自己渲染
                        PageShell，调度页与历史页各自渲染）
@@ -234,7 +225,7 @@ src/
                        / HeroDotsBackdrop（新对话页背景人像点阵：延迟→渐入→停留→渐出→移除）
                        / HistoryLoading（历史回放的占位提示：**延迟 200ms** 才出现，
                          快过阈值的回放不闪；不是骨架——历史行高度差异太大，见
-                         docs/pitfalls/conversation-flow.md 规则 17）
+                         [conversation-flow](docs/pitfalls/conversation-flow.md) 规则 17）
   components/tools/    ToolCardHost（注册表）/ useFileOpener（点开文件的三条落点：右侧栏 / 就地弹窗 / 宿主；
                        `openInSidebar` 是「强制落成右侧栏文件标签」那一版，交付卡的预览按钮用它）
                        / ToolFileRow / PresentFilesCard（交付声明）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
@@ -261,14 +252,14 @@ src/
 
 ## 2. 不可破坏的约定
 
-42 条规则按主题拆在 [`docs/pitfalls/`](docs/pitfalls/)（每条都已在代码里修好——**别改回去**）。
-改到哪个域先读哪份；编号沿用拆分前的规则号，git blame 仍可对照。
+规则按主题拆在 [`docs/pitfalls/`](docs/pitfalls/)（每条都已在代码里修好——**别改回去**）。
+改到哪个域先读哪份；条目编号为原规则号（含子号），文件间引用直接链 `.md`。
 
 | 文件 | 覆盖域（原规则号） |
 |---|---|
 | [security-rendering.md](docs/pitfalls/security-rendering.md) | 路径运行期解析 1 · GenericCard 兜底 3 · 未知类型忽略 4 · XSS 与白屏诊断兜底 6 |
 | [global-prefs.md](docs/pitfalls/global-prefs.md) | 凭据只存 localStorage 5 · 文案走 useT() 与 hover 媒体查询 7（7.2 悬停显形按钮用 `md-hover`）· 主题与强调色 8 |
-| [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 · 轮末两张卡 42 · Bash 卡空输出判据 43 |
+| [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 · 选中引用 35 · 轮末两张卡 42 · Bash 卡空输出判据 43 |
 | [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 · 侧栏「新标签独立打开」44 |
 | [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含每对话一份标签面、请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
 | [ui-motion-settings.md](docs/pitfalls/ui-motion-settings.md) | 强调色 9 · 安全区 10 · 动画三处 11 · 添加菜单 12 · 危险权限标红 22 · 侧栏分组排序 23 · 按需加载 25 · 设置页导航 26 · 键盘焦点 27 |
@@ -283,11 +274,9 @@ src/
 - **不要用 `dangerouslySetInnerHTML`**，白屏兜底页也只能 `textContent`（规则 6）。
 - **用户可见文案走 `useT()`**，不要硬编码单语（规则 7）。
 - **强调色只用语义令牌 `bg-brand` 等陶土色系**，不要写死 slate/blue（规则 8、9）。
-- **移动端屏幕最下沿的横栏都要留底部安全区，统一读 `var(--ccweb-safe-bottom)`**
-  （不要写 `env(safe-area-inset-bottom)`，规则 10）；这个变量还会被两处清零：
-  **右侧栏在 `md` 以上**（`RightSidebar` 那一栏的底边不再等于屏幕底边，规则 10.1）
-  与**软键盘弹起时全站**（Home Indicator 被键盘盖住，`lib/keyboardInset.ts` 写
-  `data-keyboard-open`，规则 10.2）。
+- **移动端屏幕最下沿的横栏都要留底部安全区，统一读 `var(--ccweb-safe-bottom)`**（不要写
+  `env(safe-area-inset-bottom)`，规则 10）；该变量在两处清零：`md` 以上的右侧栏（规则 10.1）
+  与软键盘弹起时全站（`lib/keyboardInset.ts` 写 `data-keyboard-open`，规则 10.2）。
 - **循环动画只有三处、都是「正在干活」的语汇**，`prefers-reduced-motion` 下静止；呼吸灯/pulse 禁止（规则 11）。
 
 ## 3. 状态管理（zustand）
@@ -300,52 +289,25 @@ src/
   `pointer-events-none` 不挡点按。**不要用它报错误**——错误走 `error` 那条（要用户处理、
   带关闭键、不自动收）；也不要为一句提示去弹 `Dialog`。
   再次 `showToast` 会覆盖上一条并重新计时（`seq` 区分，旧计时器不会收掉新的）。
-- **对话列表**存 `conversations`（后端合并转录+元数据+live）。**打开对话只回放历史，
-  不起进程**：`openConversation(id)` 拉 `/api/history/transcript`、切工作区，**不发
-  `POST /api/session`**——打开是「看」不是「跑」，以前每点开一条历史对话就 spawn 一个
-  约 176MB 的常驻进程（切十次就是十个，全占常驻槽位）。进程只在**发消息**时起
-  （`sendPrompt` → `store.startSession`，幂等）与侧栏菜单显式的「重开」。
-  例外：进程已经在跑（`sessions` 里有它）时 `openConversation` 接上 WS，实时流才看得到。
-  组件不要自己调 `/api/session`。
-  **顶部没有连接横幅**：`closed` 是「这条对话的进程没在跑」，那是正常状态不是错误；
-  红条 + 「重连」按钮已删（`CONN_BAR_DELAY` 一并删）。`sendBlocked` 只认「目录未授权」，
-  不认连接状态——`conns[sid]` 缺席是常态，按它禁用等于永远发不出第一条消息。
-  **重连不设次数上限**（两条通道都是，退避顶到 10 秒），且 `retryNow` 对 OPEN 的 socket
-  也要探活——锁屏回来常见的是半开连接（`OPEN` 但没字节、也不触发 `onclose`）。
-  **但界面状态不靠 WS**：`store.reconcileLive` 用 `/api/sessions` 核对「本机以为在跑的
-  那些后端还认不认」，触发点是 WS 重连成功、**页面重新可见 / 网络恢复**
-  （`bindLiveReconcile`）、`conversations.changed`。判据与豁免见
-  [docs/pitfalls/conversation-flow.md](docs/pitfalls/conversation-flow.md)。
-- 新建对话用 `createSession`；空对话等首条 prompt 才由后端落元数据，前端不要提前 touch。
-  **`createSession` 只摆「草稿态新对话页」，不 spawn、不生成 id**：进函数就
-  `openNewChatDraft()`（`activeId = null` + 写 `ccweb-new-chat` 标记）。claude 进程与
-  对话 id 都要等**首条消息**（`materializeNewChat`）。为什么：
-  ① 每按一次「+」就 spawn 一个约 176MB 的常驻进程、占一格常驻槽位，关标签页后变成
-  没人管的空壳（实测攒下 6 条无转录/无标题/无消息时间的记录）；
-  ② 起进程就得定下模型/提供商/推理档位/权限档位/会话模式五个启动参数，于是在这张页上
-  每改一次选择器都要 `restartSession`（先关进程再重启，几秒白等）；
-  ③ 一旦拿到 id，权限档位那类 PATCH 就会把空对话写成 `--resume` 不起来的幽灵记录。
-  零 id 期间**四个选择器天然免费**：`selectModel` / `setPermissionMode` 本来就有
-  「没有活跃会话就只写 settings」的分支，后端 `createWith` 在没有 `ref.Set` 时正是从
-  `settings` 取这几项——所以请求体不需要多带字段，`newChatMode` 走 `mode` 字段。
-  **侧栏要有一条虚拟的「新对话」行**（`Sidebar.renderDraftRow`，由 `store.newChatDraft`
-  驱动）：草稿态在**后端列表里根本不存在**（没有进程、没有 id），不补这一行的话用户点完
-  「+」看到侧栏毫无变化、像没生效。它钉在**当前工作区**那组最前（落地用的就是该 cwd），
-  不可拖拽、没有管理菜单、不参与「最近更新」排序；搜索时不摆。
-  **不要造一条假的 `ConversationInfo` 塞进 `conversations`**：它会流进排序、拖拽、菜单、
-  归档/置顶那些都需要真实对话 id 的路径，漏一处就是一次 404。
-  `newChatDraft` 与 localStorage 的 `ccweb-new-chat` 是**同一个事实的两份表示**（前者给
-  本次渲染、后者给刷新），只在 `openNewChatDraft` / `setActive` 两处写，别另起写入点。
-  **`bootstrap` 只恢复「上次打开的那条」**（`ccweb-active-session`，且必须未归档），
-  **没有「回落到当前工作区最近一条」这一步**：那条回落会把「记忆里的对话已经不存在 /
-  被归档 / 被删」变成「悄悄站进另一条旧对话」，用户接着说的时候上下文是别人的。
-  恢复不出来就摆新对话页（`openNewChatDraft`，刷新后还停在这儿）。
-  `bootstrap` 同时必须认 `ccweb-new-chat` 标记，且**先判它**：`activeId === null`
-  分不清「用户要新对话」与「什么都没有」，不认的话刷新一次就换了落点。
-  这个标记与 `ccweb-active-session` **互斥写入**：`setActive(id)` 清掉它。
-  旧版本留下的空壳仍然复用（否则用户会同时看到两条「新对话」），那条路径会随空壳消亡。
-  `ensureSession` 只服务 `addWorkspace` / `removeWorkspace` 的「切工作区顺手接上上次那条」
-  ——「打开该目录最近一条」只在这里成立；**不要在「新对话页上发消息」时用它**。
+- **对话列表**存 `conversations`。**打开对话只回放历史、不起进程**：`openConversation(id)` 拉
+  `/api/history/transcript`、切工作区，**不发 `POST /api/session`**（进程已在 `sessions` 里时才接 WS）。
+  进程只在发消息（`sendPrompt` → `materializeNewChat` / `startSession`）或侧栏菜单「启动/重启进程」时起。
+  **顶部没有连接横幅**（`closed` 是正常状态）；`sendBlocked` 只认「目录未授权」，不认 `conns[sid]`。
+  **重连不设上限**（`SESSION_RETRY` / `SYSTEM_RETRY`，退避顶到 10 秒），`retryNow` 对 OPEN 的 socket 也探活。
+  **界面状态不靠 WS 独撑**：`store.reconcileLive` 用 `/api/sessions` 核对运行态，触发点为 WS 重连、
+  切回前台/网络恢复、`conversations.changed`。详见
+  [conversation-flow](docs/pitfalls/conversation-flow.md)。
+- **`createSession` 只摆草稿态新对话页**（`openNewChatDraft()`：`activeId = null` + 写
+  `ccweb-new-chat` 标记），不 spawn、不生成 id；首条消息才由 `materializeNewChat` 落地。
+  好处：不白占常驻进程槽位、切模型/档位/模式无需 `restartSession`、不会提前写出 `--resume` 失败的幽灵记录。
+  零 id 期间选择器只写本地状态（`store.newChatMode` / `newChatPermission` 等），随 `POST /api/session` 带上。
+  **侧栏虚拟的「新对话」行**（`Sidebar.renderDraftRow`，由 `store.newChatDraft` 驱动）钉在当前工作区组首，
+  不可拖拽/无菜单/搜索不摆；**不要往 `conversations` 塞假 `ConversationInfo`**。
+  `newChatDraft` 与 `ccweb-new-chat` 只在 `openNewChatDraft` / `setActive` 两处写（互斥于 `ccweb-active-session`）。
+  **`bootstrap` 只恢复 `ccweb-active-session` 里未归档的那条**（且先判 `ccweb-new-chat`），恢复不出
+  就摆新对话页；**没有「回落到当前工作区最近一条」**。
+  `ensureSession` 只服务 `addWorkspace` / `removeWorkspace` 切工作区时接上该目录最近一条，
+  **新对话页发消息不用它**（走 `materializeNewChat`）。
 - **`/` 指令只显示本部署白名单 + 技能**（`lib/commands.visibleCommands`）：
   CLI 的 `initialize` 会报几十条内置命令（2.1.337 实测 52 条），绝大多数对这个部署没意义
   （cloud 会话 / design / plugin 作者工具 / workflow），而且**清单随版本漂移**。白名单是
@@ -386,45 +348,12 @@ src/
   - 会话中换了工作区 → 展开新那一组（点开另一组的对话却看不见它在哪，比收起更让人
     迷惑）。原来那一组不动。「上一次看见的当前工作区」记在**模块级**而不是组件 ref：
     抽屉卸载后 ref 就没了。
-- **全局只有一条空对话**（`lib/newChat.blankConversations`）：`createSession` 一进来先找
-  「新建了但一条消息都没发」的对话，分成两份：
-  - `reusable`：cwd **就是**目标工作区的那条 → 直接进去（`openConversation`）、不再新建；
-    正站在这条空对话上再点一次才是 no-op（先关连接再重连会让界面闪一下）。
-  - `stale`：其它工作区的空壳，以及本工作区多出来的堆叠 → **进入新对话页时逐个
-    `closeSession` 掉**（**只关 `live` 的那些**：`DELETE /api/session` 只能结束进程，
-    对没有进程的空壳发它必定 404，而且列表里那一行由转录/元数据决定、根本关不掉，
-    于是同一个 id 每次点「新对话」都被点名一次、报一次 `manager: 会话 … 不存在`）。
-    它们没有转录、没有标题，结束后后端列表连展示都不展示
-    （`handleListConversations` 跳过「无转录 + 无标题 + 没在跑」），等于彻底消失。
-    （新版本不再产生空壳，这条只服务旧版本留下的那些。）
-    `closeSession` 自己按**幂等**处理 404：结束一个不在跑的进程就是成功，
-    只有真失败才报红条（与 `restartSession` 里 DELETE 那段同一口径）。
-    注意 `isNewChat` 的判据是「`messages === 0` 且没有标题」，所以**只跑过本地斜杠命令**
-    （`/goal`、`/model`、`/context`…）的对话也会落进 `stale`——它的转录里全是
-    `<command-name>` 回显与 `system/local_command`，被两边一起过滤掉。这类对话
-    `live` 为假时现在会被跳过（不再反复 404），但关掉一个还活着的这种对话仍是
-    可能发生的（转录不受影响）。
-  **空壳不能跨工作区复用**：它的 cwd 是创建时那个目录，拿它去接另一个目录的活会让 claude
-  在错的地方跑（后端 `handleCreateSession` 对 cwd 与记录不符的 resume 直接回 409）。所以
-  「全局唯一」是靠**收掉别处的**达成的，不是靠复用别处的。
-  判定复用的就是侧栏 blank 行与对话区居中布局那一套（元数据 `messages === 0` 且没有标题，
-  再叠加本机有没有消息流），所以「看起来是同一条新对话」与「点进来是不是它」永远一致。
-  **cwd 按工作区精确匹配、不走 `belongs`**（`lib/conversations.samePath`）：子目录里的
-  对话被复用过来会让新对话的 cwd 悄悄换个目录。`samePath` 里**空路径不算相同**——
-  「两边都没有 cwd」是「无从比较」，拿它当「就是这里」会复用错对话。
-  `openConversation` 会自动切当前工作区，所以工作区行尾「+」那条入口也不必自己再判一次
-  （它已经先切了）。
-  走这条「进去」的路径要和新建那条**同样先摆「新对话页」再等后端**（`openNewChatDraft()`
-  + 失败回滚到原来那条）：`openConversation` 也可能要冷启动握手，停在旧对话上用户会以为
-  点击没生效。**不要用 `setActive(null)` 代替 `openNewChatDraft()`**：前者不会写
-  `ccweb-new-chat` 标记，刷新后会被 `bootstrap` 按「记忆」换成另一条落点。
-  以前只判「当前打开的那条正好是空对话」，于是从一条有内容的对话上连点几次「新对话」/
-  工作区行尾的「+」就会堆出一串同名空对话（截图复现过），每一条都占一个常驻会话槽位。
-  两个边界不能省：① **只在成功之后收**——放在 `POST /api/session` 之前，失败回滚过去
-  就是一条已被关掉的会话；② **stale 只能来自扫出来的空对话**，不要顺手用
-  `isNewChat(undefined, 0)` 去判一个查不到的 id——那是 true（「刚创建、还没落元数据」），
-  会把一条有内容的对话关掉。
-  有内容的对话任何情况下都不自动关（这条一直没变）。
+- **旧版本留下的空壳清理**（`lib/newChat.blankConversations`）：`createSession` 会把空对话分成
+  `reusable`（cwd 精确等于目标工作区 `samePath`、且模式与当前所选一致）与 `stale`。`reusable` 直接
+  `openConversation` 进去（模式不一致则并进 `stale`）；`stale` **只关 `live` 的**（`closeSession` 幂等，
+  404 算成功；非 live 空壳没有进程，`DELETE` 只会反复 404）。`reclaim` 只在**成功之后**执行，搬草稿
+  （`moveDraft` / `moveDraftAttachments`）后再进。有内容的对话（`isNewChat` 为假）永不自动关。
+
 - **历史回放期间不下「这是新对话」的结论**（`ChatPane` 的 `settling`，对齐 DSH 的
   `ConversationMainPanel` 同名字段）：`openConversation` 的转录是异步拉的，回来之前
   `itemList` 是空的，`isNewChat` 会把**有内容的旧对话**误判成空对话——界面先闪一下
@@ -459,10 +388,8 @@ src/
   正中甩到最下面（见上面那条）。
   上方 `WorkspacePicker` 选中工作区走既有的 `startConversationIn`（切当前工作区 +
   在该目录新建对话）：只切不建会让首条消息落到旧对话里，用户明明选了工作区却进了旧对话。
-  **新对话页上 `sendPrompt` 也必须走 `createSession`**（不是 `ensureSession`）：后者的
-  语义是「打开这个目录最近一条对话」，归档当前对话（activeId 被置空、摆出新对话页）之后
-  输入的第一句话会因此被投进工作区里最近的那条旧对话。`ensureSession` 只留给
-  `addWorkspace` / `removeWorkspace` 那两处「切工作区时顺手接上它上次那条」。
+  **新对话页上 `sendPrompt` 走 `materializeNewChat`**（不是 `ensureSession`）：后者的语义是
+  「打开这个目录最近一条对话」，会把归档后输入的第一句话投进旧对话。
 - **右侧栏桌面全屏与分栏**：`RightSidebar` 的 `fullscreen` 只存浏览器
   （`ccweb-right-fullscreen`），只在停靠（`docked`）时生效；全屏用 `fixed inset-0 w-full`
   盖住对话区，对话区只 hidden 不卸载。分栏状态是 `tabs[].pane` + `activeA/activeB`，
@@ -473,7 +400,7 @@ src/
   也能各开一份文件；在另一栏点同一入口是**新建那一栏的副本**，不是把原标签搬走。
   并栏时 B 栏的同类副本丢掉、其余改回 `-a`；终端 id 不变只改归属（不重挂 PTY）。
   **模型打开的 Agent 终端自动开标签**：会话通道与系统通道的 `terminal.open` 事件 → `useSidebarStore.requestOpenTerminal`（按会话 + 终端 id 去重排队）→ `ChatPane` 在**停靠态**（视口 ≥ `DOCK_MIN`）且当前对话有请求、右侧栏收着时先展开右侧栏；**移动窄屏（浮层态）不自动展开**（全屏抽屉会盖住对话，请求留在队列里等用户自己打开右侧栏时由 `RightSidebar` 消费，也不弹提示）；`RightSidebar` 开绑定 `terminalId` 的标签（按对话排队，切过去补开；超过 `MAX_TERMINALS` 时消费请求并 toast）；`TerminalView` 只把真实手势后的输入标 `typed`（250ms 窗口，排除焦点上报），用于 Agent 终端的首次键入接管；接管后显示「交还给 Agent」。
-  **关闭终端标签只隐藏、不杀进程**（与切走/收起侧栏同一口径）：关标签只从当前面摘掉标签，服务端终端继续运行；开始页的紧凑下拉入口「终端会话 N」（`listTerminals`，按当前对话查询，菜单内部滚动）可重新附着已有 `terminalId`，菜单只显示服务端保存的终端标题（用户终端创建时把标签名作为 `title` 传入；不显示 cwd），菜单行尾「结束终端」（行内二次确认后 `deleteTerminal`）才显式终止进程并移除绑定标签。新终端标签的显示编号（`bash`/`bash 2`…）复用空位且避开隐藏终端标题，内部 tab id 仍单调递增。
+  **关闭终端标签只隐藏、不杀进程**（与切走/收起侧栏同一口径）：服务端终端继续运行；开始页的紧凑下拉入口「终端会话 N」（`listTerminals`，按当前对话查询，菜单内部滚动）可重新附着已有 `terminalId`，菜单只显示服务端保存的终端标题（用户终端创建时把标签名作为 `title` 传入；不显示 cwd），菜单行尾「结束终端」（行内二次确认后 `deleteTerminal`）才显式终止进程并移除绑定标签。新终端标签的显示编号（`bash`/`bash 2`…）复用空位且避开隐藏终端标题，内部 tab id 仍单调递增。
   **每个对话一份标签面**（对齐 DSH 的 retained Session views，`lib/rightTabs.rightTabsScope`）：
   `surfaces: Record<作用域, Surface>`，作用域 = `s:<对话 id>`（新对话页按工作区分桶为
   `c:<cwd>`）。切对话 / 切工作区**只换显示**：非当前那份整块 `hidden`，面板照旧挂着
@@ -573,23 +500,10 @@ src/
   **置顶项与非置顶项之间拖不出落点**（`sidebarView.canDrop`）：`pinnedFirst` 是最后一道排序，
   允许落位就成了「提示线画在最上面、松手却被拉回置顶项之后」。拖拽只改组内相对顺序；
   要换位置就先取消置顶，不要为此去掉这层排序。
-- **「复制 Session ID」已暂时下线**（`Sidebar.tsx` 的 `SHOW_COPY_SESSION_ID = false`）：
-  菜单项藏起来了，但 `copySessionId`、剪贴板失败回落与实现都**没删**，恢复时改回 `true`
-  并恢复它的组件测试。下线的理由：这个 id 只服务 `--resume` / 排查，粘进对话不会让模型
-  回看别的会话，容易让人误以为它是跨会话寻址。
-- **关于这个 id 的事实**：它就是 `--resume`、转录文件名、`conversations.json`、
-  前端 `activeId` 的同一个值；在**右侧栏终端**里接管要显式换 HOME，否则 claude 找的是
-  应用用户的 `~/.claude/projects`、必然报 "No conversation found"：
-  `HOME=$CCWEB_DATA_DIR/claude $CCWEB_DATA_DIR/claude/versions/<版本>/claude --resume <id>`
-  （ccweb 给子进程的 HOME 是 `CCWEB_CLAUDE_HOME`，默认就是 `<数据目录>/claude`；
-  `HOME=$CCWEB_DATA_DIR/claude <版本>/claude` 少了一层 `versions/`，路径根本不成立）。
-  另外这个 id 只属于 `--resume` /
-  转录这一套：claude 自己的多会话（`ListAgents` / `SendMessage`、Remote Control）用的是
-  「自动生成的会话名 + 6 位 ref」（如 `claudecode-5c [11a448]`），与 UUID 无法互转
-  （实测不是它的哈希；claude 用 `-n/--name` 设显示名、`--remote-control-session-name-prefix`
-  设名字前缀）。菜单项把完整
-  id 写进剪贴板、`hint` 给前 8 位（让人确认复制的是哪条）；剪贴板被拒（局域网 http / 非安全
-  上下文）时回落 `askPrompt` 让用户手抄，不要做成「点了没反应」。
+- **「复制 Session ID」已暂时下线**（`SHOW_COPY_SESSION_ID = false`）：`copySessionId` 与剪贴板失败
+  回落保留未删（复制的是 UUID，也就是 `--resume`、转录文件名、`activeId`；与 CLI 多会话的「名字+6位ref」
+  无关，容易误导成跨会话寻址）。在右侧栏终端手动接管要显式换 HOME：
+  `HOME=$CCWEB_DATA_DIR/claude $CCWEB_DATA_DIR/claude/versions/<版本>/claude --resume <id>`。
 - **分叉会话**：菜单项 → `store.forkConversation(id, title)`（`POST /api/conversations/fork`），
   后端建好新会话并返回 id，前端 `refreshConversations()` 后直接 `openConversation(newId)`。
   标题**必须**由调用方给成「原名（N）」（`lib/forkTitle` 的 `forkTitle`）：fork 出来的转录
@@ -623,18 +537,12 @@ src/
   ——子代理没有自己的转录文件可截断。
   截断处的半截工具调用由后端 `closeOpenToolCalls` 补一条合成结果（否则模型看到
   「调了工具没有返回」，工具调用协议也不完整）。
-- **重启进程**：会话「更多 / 右键」菜单里，**只在 `live` 时出现**（没有进程时「重开」
-  等于新建，是另一件事），排在「结束进程」之上。**重启与结束这两项都用主题色**
-  （`MenuItem.brand`，图标 `text-brand`）：它们动的是正在跑的进程，跟上面一堆改列表属性的
-  灰条目不是一类。走 `store.restartSession(id)`：按同一 id
-  `close → POST /api/session {resume:id}`，转录与上下文都不丢；还没发过消息的空对话走新建
-  分支（`restartSession` 自己判断；换 id 时不抢焦点，见下）。**必须 `askConfirm` 二次确认**，文案写明「正在进行的一轮
-  会被中断」。切推理等级也一样：那条在改了档位之后**立刻**按同一 id 重开（只有
-  `none` / `restart` 两种判定，**没有「等这一轮结束再重开」这一档**，见
-  `lib/providerForm.effortApply` 与 `frontend/docs/pitfalls/styles.md`）——
-  延迟重开是逐会话状态，和逐对话的档位一叠加就会让别的对话挂上一条假提示。
-  空对话重开必然换 id，`setActive`/`connect` 只在
-  `activeId === id` 时才做：从侧栏重启一条**后台**的空对话，不该把正在看的那条顶掉。
+- **重启进程**：会话菜单里**只在 `live` 时出现**（排在「结束进程」之上），这两项用主题色 `MenuItem.brand`
+  并必须 `askConfirm` 二次确认（写明会中断当前轮）。走 `store.restartSession(id)`：按**同一 id**
+  `DELETE`（404 忽略）+ `POST /api/session {resume:id}`——有转录走 `--resume`，没发过消息的空对话
+  由后端 `StartFresh` 用同一 UUID 新建（**换 id 是错的**，会丢上下文并多出一条「新对话」）。
+  后台重启不抢焦点（`setActive`/`connect` 只在 `activeId === id` 时做）。切推理等级同理立刻按同一 id
+  重开（`lib/providerForm.effortApply` 只有 `none` / `restart`，**没有「等本轮结束再重开」**）。
 - **启动进程**：同一个菜单里，**只在 `!live` 且未归档时出现**（与「重启 / 结束」互斥：
   进程在跑就没有东西可启动；归档等价于杀进程、归档后的对话也点不进去，给它起一个
   发不了消息的进程只是白占常驻槽位）。走 `store.startSession(id)`——**就是发送消息时
@@ -836,7 +744,7 @@ npx tsc --noEmit                   # 类型检查（构建也依赖它）
 - **`lib/` 下的纯函数必须有单测**：`normalize`（流式去重、tool 配对、ANSI 清洗、
   未知类型忽略）、`diff`（结构化补丁 / old-new 兜底 / null 降级）、`runtime`（base、wsUrl、token）、
   `providerForm`（模型元数据/补丁/强度回落）、`theme`（system 解析/字号夹取）、`labels`（中英）、
-  `attachments`（类型/大小/格式化）、`sessionExport`（Markdown 导出）、`newChat`（按元数据判定）、
+  `attachments`（类型判定与格式化）、`sessionExport`（Markdown 导出）、`newChat`（按元数据判定）、
   `permissionModes`（危险模式标记）、`sidebarView`（偏好合并/手动顺序）、`clipboard`（回退路径）、
   `queue`（入队/上限/删除/编辑保序/中断或出错不自动发）、
   `autofill`、`providerCatalog`、`subagents`、`usage`、`turnChanges`（按轮汇总文件改动：
@@ -893,7 +801,7 @@ npx tsc --noEmit                   # 类型检查（构建也依赖它）
 | 工具卡片永远「运行中…」 | `tool_use_id` 没对上，或结果消息被当成纯文本 |
 | 新工具显示空白 | 忘了 `GenericCard` 兜底 / 没注册 |
 | 部署到子路径后资源 404 | 用了绝对路径，没走 `runtimeBase()` |
-| 审批按钮点了没反应 | WS 未连接（`conn !== "open"`），或 `request_id` 传丢 |
+| 审批按钮点了没反应 | 会话 WS 未连接（`conns[sid]` 非 `open`），或 `request_id` 传丢 |
 | 类型检查报 CSS 导入 | 缺 `src/vite-env.d.ts` |
 | 弹窗/下拉在深色主题下跟页面脱节 | 用了 `window.confirm` / `<select>` 等原生控件 |
 | 关闭弹窗时整屏「界面出错了」（React #300） | 有 hook 排在 `if (!open) return null` 之后 |

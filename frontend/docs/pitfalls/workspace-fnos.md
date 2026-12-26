@@ -30,7 +30,7 @@
     （重复信息，完整路径留在 `title` 里悬浮可见）。
 
 31. **飞牛「设置 → 目录」只在两端做**：**列表与撤销**走后端（`/api/dirs`、`/api/dirs/remove`，
-   uid 只认网关注入的 `X-Trim-Userid`，见根 AGENTS.md 坑库 [`4.6.2`](../../../docs/pitfalls/fnos-acl.md)）；**授权（添加）只能在前端**做——
+   uid 只认网关注入的 `X-Trim-Userid`，见根坑库 [fnos-acl](../../../docs/pitfalls/fnos-acl.md)）；**授权（添加）只能在前端**做——
    宿主内 `pickUserFile({directory:true})`，独立浏览器 `openAppAuth("pickUserFile", …)`。
    **宿主外的回包必须由回调页接住**：`redirectUri = <baseurl>/callback`，`main.tsx` 用
    `isAuthCallbackPath` 把它从 `App` 分流成 `AuthCallbackPage`（不经过令牌门、不建 WS），

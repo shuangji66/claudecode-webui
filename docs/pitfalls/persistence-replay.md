@@ -221,7 +221,7 @@
 - **`<task-notification>` 是 CLI 注入的 user 行，`isMeta` 是 `null` 不是 `true`**：
   后台命令 / 子代理结束时它被当成一条普通用户消息写进转录，顶上的 meta 过滤挡不住。
   **不能渲染成用户气泡**——那就是一坨原始 XML（`<task-id>`、`<output-file>`、英文
-  `<note>`）；**但也不能整条丢掉**：它是**新的一轮**（见 [`4.8`](./subagents.md) 的 `WakeItem`，CLI 的
+  `<note>`）；**但也不能整条丢掉**：它是**新的一轮**（见 [subagents](./subagents.md) 的 `WakeItem`，CLI 的
   `turnPosition.turnIndex` 在通知处递增）。前端把它变成一条 `wake`（轮次触发条），
   所以「轮次计数」**确实**会多一格——这是对的，与 CLI 一致；错的是一格都不多。
   前端 `lib/normalize.isTaskNotification` 与后端 `history.isTaskNotification`
@@ -257,7 +257,7 @@
   版本一改就失配；`isSynthetic` / `isMeta` 是结构化字段，跟着它走。
   同理，`isSynthetic: false` 是普通消息（CLI 显式写 false 而不是省略），不能当成注入。
 
-## 4.4.2 转录保留期（`cleanupPeriodDays`）与「一次误删 567 条对话」
+## 转录保留期（`cleanupPeriodDays`）与「一次误删 567 条对话」
 
 - **清理我们不做，只是把天数交给 CLI**：claude 自己按 `cleanupPeriodDays`（settings 的
   `cleanup_period_days`，默认 180、范围 1–3650）定期扫 `~/.claude/projects` 删旧转录。
@@ -327,7 +327,7 @@
   「下一次随便哪个 claude 进程启动时，一次删掉一大批还能用的历史」（sweep 每进程
   每天只跑一次）。要腾空间请用逐条删除，不要用这个旋钮。
 
-## 4.4.3 写 claude 用户级 settings.json 的两个键（保留期 / 提交署名）
+## 写 claude 用户级 settings.json 的两个键（保留期 / 提交署名）
 
 设置 → CLI 页有两项在**同一个文件**里动手：`cleanupPeriodDays` 与 `attribution`
 （`gateway/claude_settings.go` 的 `applyUserRetention` / `applyUserAttribution`）。
@@ -343,7 +343,7 @@
 - **署名必须写对象形态 `{"commit":"","pr":"","sessionUrl":false}`**，不能写
   `"attribution": false`：标量形式要到 **2.1.281** 才被接受，更早的 CLI 会把**整份**
   settings.json 判成坏文件跳过——连带 `cleanupPeriodDays` 失效，于是转录被按 CLI
-  默认的 30 天清掉（正是 4.4.2 那 567 条的同类故障）。同理「开启」时**删键**而不是
+  默认的 30 天清掉（正是转录保留期误删那 567 条的同类故障）。同理「开启」时**删键**而不是
   写 `true`（写 `true` 同样只有新版认，缺省就是默认署名）。
 - **`attribution` 只管 git 提交与 PR 文案**（`Co-Authored-By` 与 PR 描述里的
   `Generated with …`），**管不到模型写进文档正文的徽章**——后者是提示词产物，

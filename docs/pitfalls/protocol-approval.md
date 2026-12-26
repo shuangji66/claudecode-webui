@@ -145,7 +145,7 @@
   收到的一方直接当作废。我们回一条 `control_response` 等于在回答一条已经取消的请求。
 - `session.handleLine` 认这个类型 → `forgetPermission(request_id)`，复用已有的
   `permission.resolved` 广播链路（多设备撤卡靠的就是它）。**不处理的话，卡片会永远挂着**，
-  和 4.2 里记的「多设备卡片永远挂着」是同一类问题的另一半。
+  和上面「审批链路」里记的「多设备卡片永远挂着」是同一类问题的另一半。
 - 顺手也收掉我们自己发的、被撤回的控制请求（`pending[id]` 立刻回 error），
   否则那个 `request()` 会一直挂到超时。
 
@@ -160,7 +160,7 @@
 
 - **`permission` / `permission.resolved` 只走会话 topic**：只发给订阅了那条对话的连接。
   而「当前打开的不是这条对话」恰恰是最常见的处境——用户切到 B 里干活，A 的回合却卡在
-  `can_use_tool` 上。CLI 不会超时，空闲回收也不碰 `busy` 的会话（见 [`4.19.1`](./session-pool.md)），
+  `can_use_tool` 上。CLI 不会超时，空闲回收也不碰 `busy` 的会话（见 [session-pool](./session-pool.md)），
   不说一声的话，A 会一直挂着，用户要等自己点回去才发现。
 - **系统通道推 `session.attention {id, pending}`**（`Server.BroadcastSessionAttention`，
   装配层在 `KindPermission` / `KindPermissionResolved` / `KindClosed` 时调用）：

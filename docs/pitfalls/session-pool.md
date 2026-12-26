@@ -32,7 +32,7 @@
   单测装配里，那时才回落到 `settings.DefaultIdleMinutes`。
 - **扫描周期固定 1 分钟**（`manager.reapLoop`），所以实际回收发生在「阈值 ~ 阈值+1min」之间。
 - **只回收 `StateReady` 的会话**：`busy`（正在跑，含审批挂起）与 `starting`（握手中）一律不动——
-  审批挂起时状态是 `busy`，即使 `LastActive` 过去几小时也不会被回收（见 [`4.2`](./protocol-approval.md) 的内存占用那条）。
+  审批挂起时状态是 `busy`，即使 `LastActive` 过去几小时也不会被回收（见 [protocol-approval](./protocol-approval.md) 的审批链路）。
 - **新建的空对话不参与回收**（`session.IsBlank`）：`--session-id` 新开的进程在 CLI 那边
   没有转录、也没有上下文，回收之后「下次打开重新接上」根本不成立——用户回到那一页只会
   看到「连接已关闭」，而那一页正是他马上要打字的地方（截过图：停留在「新对话」十几分钟，
@@ -62,5 +62,5 @@
 - `LastActive`（`session.Session.LastActive`，底层是 `idle` 原子时间戳）在三处刷新：
   创建时、每次往 claude 写（`writeNow`）、每次读到 claude 的一行输出（含 `keep_alive`）。
 - 回收走 `Manager.Close` → `Session.Close` → `KindClosed` → `NoteSessionClosed`，
-  所以**别的设备的侧栏会同步变成灰点**（见 [`4.18`](./conversations-sync.md) 的「进程结束必须无条件推」）。
+  所以**别的设备的侧栏会同步变成灰点**（见 [conversations-sync](./conversations-sync.md) 的「进程结束必须无条件推」）。
 

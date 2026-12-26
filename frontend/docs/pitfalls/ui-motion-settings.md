@@ -229,7 +229,7 @@
     **权限模式菜单没有「空模式」**：`""` 与 `default` 在 CLI 侧等价（不传参数就是 default），
     以前并排列出「标准模式 / 默认模式」两项，既重复、选中空值还会让后端报「mode 为空」。
     **列哪些档位由沙箱开关决定**（`permissionModesFor` / `sandboxModesUsable`，见根 AGENTS 坑库
-    [`4.27`](../../../docs/pitfalls/sandbox.md)）：沙箱开着时是「仅查看 / 工作区内修改 / 完全权限」，
+    坑库 [sandbox](../../../docs/pitfalls/sandbox.md)）：沙箱开着时是「仅查看 / 工作区内修改 / 完全权限」，
     关掉退回原生那四档（默认 / 接受编辑 / 不询问 / 跳过权限）。
     **「自动审查」（`auto`）由「设置 → CLI」的 `auto_mode_enabled` 开关单独控制（默认关闭）**：
     开启后只加进**会话**权限菜单（`permissionModesFor(sandbox, autoEnabled)`），切换前弹确认
@@ -238,7 +238,7 @@
     `defaultPermissionModesFor` / `defaultPermissionModeOptionsFor` / `resolveDefaultPermissionMode`
     （后端 `IsValidDefaultPermissionMode` 同时拒绝把 `auto` 写进默认权限）。开关关掉后，
     已选过 auto 的当前对话要如实显示它（与 `plan` 同一套「当前值补进选项」逻辑）。
-    **「计划」两套菜单里都没有**（撤档的理由见 4.27）：它承诺的强制只读进程层面做不到。
+    **「计划」两套菜单里都没有**（撤档的理由见坑库 [sandbox](../../../docs/pitfalls/sandbox.md)）：它承诺的强制只读进程层面做不到。
     但 `resolvePermissionMode` / `permissionModeOptionsFor` 仍要认得 `plan`——老记录里可能
     还躺着它、CLI 也会自己报它，那时下拉要把它补进选项，否则 `Select` 拿不到选中项。
     当前值一律走 `resolvePermissionMode` 回落到**当前那一套**集合里——沙箱开关一变，
@@ -279,7 +279,7 @@
     摆会让人在一个页签里找不到另一半），不在「通用」页。它改的是**当前开关对应
     那一份**：`permission_mode`（沙箱开）/ `permission_mode_no_sandbox`（沙箱关）
     两份各存各的，切开关不动任何一份（见根 AGENTS 坑库
-    [`4.27`](../../../docs/pitfalls/sandbox.md)）。
+    坑库 [sandbox](../../../docs/pitfalls/sandbox.md)）。
     **切换动到沙箱时要重开当前这条会话**（`sandboxProfile` 指纹变了才算）：沙箱是进程
     启动参数，只发控制请求的话界面写着「仅查看」而进程仍能写。重开前要等那个 PATCH
     的回包，否则后端按**旧记录**把进程拉起来。
@@ -289,7 +289,7 @@
     界面写着「关闭」而正在跑的那几条照样免审批跑命令，而且权限菜单已经掉回原生那套，
     屏幕与进程说的相反。`CliSettings.changeSandbox` 先 `askConfirm`（说清重开几个、
     这一轮会中断），一条会话都没在跑时不问；运行时页「安装」成功后也走它（有会话时同样
-    先问，取消就只留着依赖装好、沙箱仍关着）。见根 AGENTS 坑库 [`4.27`](../../../docs/pitfalls/sandbox.md)。
+    先问，取消就只留着依赖装好、沙箱仍关着）。见根 AGENTS 坑库 坑库 [sandbox](../../../docs/pitfalls/sandbox.md)。
     **「跳过权限」要求会话启动时带 `--allow-dangerously-skip-permissions`**
     （`process.Args` 里按版本探测后一直带；它只开能力、不会以 bypass 启动），
     没带的会话切过去会被 CLI 拒绝——后端现在已经等回包，错误会原样显示在对话里。
@@ -408,13 +408,13 @@
     新对话页也下一份 396 KB（gzip 77 KB）的引擎与语法。现在挂在 `App` 的 `activeId`
     上（`App.tsx`），代码块本身仍按需触发。
 
-26. **设置页的导航在移动端是横向滚动条**（桌面是竖列）：七项在 360px 宽里放不下，
+26. **设置页的导航在移动端是横向滚动条**（桌面是竖列）：九项在 360px 宽里放不下，
     切页签后把当前项 `scrollIntoView({ block: "nearest", inline: "nearest" })` 滚进视野
     （对齐 DSH 的 navCell）——从侧栏「有更新」直接落到「部署 / 访问 / 关于」时，
     选中项可能整颗在屏幕外，用户看不到「现在在哪一页」。调用前判一下 `scrollIntoView`
     是否存在（jsdom / 老 WebView 没有）。
     **设置页的代码常加载、挂载仍按页签**：`SettingsDrawer` 只剩导航壳（外壳是
-    `settings/SettingsSurface.tsx` 的 `SettingsSurface` + `SettingsPane`），七个页面
+    `settings/SettingsSurface.tsx` 的 `SettingsSurface` + `SettingsPane`），各页面
     都是静态 import；每页仍在**首次被访问时**才挂载（`visited` 集合）。两件事分开：
     代码进包（切页签不再等 chunk、不再闪白），子树按需（各页 `useEffect` 一挂载就发请求，
     全部常驻会让「打开设置」变成一次并发拉取）。

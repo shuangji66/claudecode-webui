@@ -164,7 +164,7 @@
   屏幕和进程说的相反，比少一个功能更糟。
   - **不要把它做成 `PUT /api/settings` 的一个字段就完事**：那条路是所有设置页共用的，
     改个字号、改个语言不能顺手重启会话。这条单独的接口与改代理（`handleApplyProxy`）
-    共用 `restartAllSessions`：同一个 id、模式与档位都跟着对话记录走（约定 16 与 4.24）。
+    共用 `restartAllSessions`：同一个 id、模式与档位都跟着对话记录走（根 AGENTS 约定 16 与坑库 [session-modes](./session-modes.md)）。
   - **前端要二次确认**（`CliSettings.changeSandbox`，与对话里切档位、改代理同一套）：
     确认框说清「会重开几个会话、这一轮会被中断、对话记录保留」。**一条会话都没在跑时
     不问**——没有进程要重开，弹出来只是问了个不用问的问题。
@@ -197,7 +197,7 @@
   `saveSettings({permission_mode})`，于是用户在某条对话里切一次档，所有新建对话的
   默认值跟着变了——两处本来就允许不同（默认只决定新建时用哪一档）。
   - **草稿态新对话页 / 还没落元数据的空壳**既没有记录可 PATCH（空对话不落元数据，
-    AGENTS 4.4），也不该写设置：用户这次选择只作用于**这一次新建**，记在
+    见 [persistence-replay](./persistence-replay.md)），也不该写设置：用户这次选择只作用于**这一次新建**，记在
     `store.newChatPermission`，由 `materializeNewChat` / `startSession` /
     `restartSession` 在起进程时作为 `permission_mode` 带给后端（后端只在没有记录时
     采用）。判据用 `isNewChat`——空壳在列表里是有 id 的。
@@ -237,7 +237,7 @@
   - **必须去重**：`system/init` 每个回合都带一遍同一个 `mode`，而
     `conversations.json` 的每次 mutate 都是「整份复制 + 原子替换全部记录」，
     无条件写就是每轮一次全量落盘。
-  - **只写已有记录**：空对话按约定不落元数据（AGENTS 4.4），顺手造一条会让
+  - **只写已有记录**：空对话按约定不落元数据（见 [persistence-replay](./persistence-replay.md)），顺手造一条会让
     「新对话」变成「有记录的对话」，再点「+」就多堆一条同名空行。
   - 值要过 `manager.IsValidPermissionMode`：认不出的值落盘之后，下一次拉起进程
     要么被静默折成 default，要么让会话起不来。

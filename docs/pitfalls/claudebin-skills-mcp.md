@@ -133,7 +133,7 @@
   标记（网关算，`internal/mcp` 不认识「哪些名字是内置的」），前端据此不给编辑/删除按钮，
   `POST /api/mcp` 与 `DELETE /api/mcp` 也都回 409。想临时关掉用「停用」（写进暂存文件，
   重启后保持）。内置搜索同样在 `builtinUserMcpServers` 里，但它的日常开关不是这里——
-  填没填搜索密钥就决定了它注不注册（见坑库 4.12）。
+  填没填搜索密钥就决定了它注不注册（见坑库 [search-browser-oauth](./search-browser-oauth.md)）。
 - **内置服务的摘要不显示可执行文件路径**：`ccweb-web` / `ccweb-browser` / `ccweb`
   的 `command` 是 `Ensure*MCP` 里的 `selfPath()`（本应用自己的绝对路径），摆到设置页上
   等于把安装位置写进界面——用户改不了、看了也没用，截图/录屏/远程求助时却是泄漏。

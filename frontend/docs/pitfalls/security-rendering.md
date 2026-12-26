@@ -1,6 +1,6 @@
 # 安全底线与渲染兜底
 
-> 从 frontend/AGENTS.md「不可破坏的约定」拆出（规则 1、3、4、6）。每一条都已在代码里修好——**别改回去**。
+> 从 frontend/AGENTS.md「不可破坏的约定」拆出。每一条都已在代码里修好——**别改回去**。
 
 1. **路径必须经 `runtimeBase()`**。不要写 `/api/...` 绝对路径，也不要用 `import.meta.env.BASE_URL`
    —— 前缀是运行期由后端 `<base href>` 注入的。

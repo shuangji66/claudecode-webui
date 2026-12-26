@@ -6,8 +6,8 @@
 
 - 功能总览与分层架构图：[docs/architecture.md](docs/architecture.md)
 - 子目录规范：[backend/AGENTS.md](backend/AGENTS.md)、[frontend/AGENTS.md](frontend/AGENTS.md)
-- 「踩过的坑」按功能域拆在 [docs/pitfalls/](docs/pitfalls/)（见下面第 2 节索引）：
-  每一条都已在代码里修好——**别改回去**。改到对应功能域前先读那份文件。
+- 坑库：[docs/pitfalls/](docs/pitfalls/) 与 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)，
+  索引见两份子目录规范的第 2 节；每一条都已在代码里修好——**别改回去**。改到哪个域先读哪份。
 
 部署约定：**只部署 `ccweb` 本身**。`claude` 不随包分发、也不回退 PATH、也不接受环境变量覆盖：
 只能由「设置 → 部署」从 npm 平台包按版本下载到
@@ -64,16 +64,15 @@
     常驻进程）。起进程的入口只有 `store.startSession`（发送时、侧栏菜单的「启动进程」）
     与 `store.restartSession`（侧栏菜单的「重启进程」）。
 13. **右侧栏的所有路径都必须过授权**。`/api/fs/*`、`/api/git/*`、`/ws/terminal` 都先校验
-    `cwd` 在授权目录内；相对路径解析符号链接后仍要留在工作区内。原始字节预览只放行
-    图片/PDF 白名单，并带 `CSP: sandbox`——不要让工作区的 HTML/SVG 以同源页面执行脚本。
-    **唯一的例外是工作区外只读预览那一组**（`/api/fs/host-read` / `host-raw` / `host-blob` /
-    `host-download` / `host-office` / `host-stat`）：思维链里读写的常常是 `/tmp` 下的临时产物，而**飞牛
-    文件管理器只认存储卷、打不开系统盘上的路径**——把这类文件交给宿主等于打不开。它们与
-    工作区内那几条**共用同一段实现**（白名单 / 沙箱 / 截断 / 大小上限一条都不放宽），差别
-    只有「收绝对路径、不做工作区围栏」，边界靠 `s.authed` + 「绝对路径 / 普通文件」。
-    `host-stat` 只回「还在不在 + 元数据」（不读内容、目录也算存在），是轮末改动卡剔除
-    已删除文件用的；它同样只认绝对路径、挂 `s.authed`，不存在回 404。
-    不要拿这个先例去放宽 `/api/fs/raw` 或新增别的免围栏接口；清单见坑库 fnos-acl。
+    `cwd` 在授权目录内（`ensureCwdAuthorizedReal`：先 `EvalSymlinks` 再查授权）；相对路径解析
+    符号链接后仍要留在工作区内。原始字节预览只放行图片/PDF 白名单，并带 `CSP: sandbox`——不要让
+    工作区的 HTML/SVG 以同源页面执行脚本。
+    **例外只有工作区外只读预览那一组**（`/api/fs/host-*`：`host-file` / `host-read` / `host-raw` /
+    `host-blob` / `host-download` / `host-office` / `host-stat`）：思维链读的临时产物常在系统盘
+    `/tmp` 下，而飞牛文件管理器打不开系统盘路径。它们与工作区内版本**共用同一段实现**（白名单 /
+    沙箱 / 截断 / 大小上限不放宽），差别只有「收绝对路径、不做工作区围栏」，边界靠 `s.authed` +
+    「绝对路径 / 普通文件」（`host-stat` 允许目录、只回存在性与元数据，供轮末改动卡剔除已删文件）。
+    不要拿这个先例去放宽 `/api/fs/raw` 或新增免围栏接口；清单见坑库 fnos-acl。
 14. **Git 只调 CLI、不经 shell**。路径参数前加 `--literal-pathspecs`，rev/hash/分支前加
     `--end-of-options`；提交沿用用户全局身份，禁止设置 `user.name/email`。
     侧栏 Git 支持**拉取（`pull --ff-only`）、推送（`push`）与同步（先拉后推）**，以及**远程分支管理**
@@ -113,49 +112,43 @@
 18. **本地 AI 开发禁止开分支提交**。所有改动直接提交到当前分支（`master`），
     不要 `git checkout -b` / `git switch -c`、不要建 worktree、不要开 PR 走分支流程。
     这是单人本地开发。注意这与「AI 默认先开分支」的通用习惯相反——那条习惯**不适用于本仓库**。
-19. **改完代码不许直接提交**。交给人看过 diff 之后再动 `git commit`。
-    具体做法：改完 → 跑 `make test` / `make vet` → 把改动清单与验证结果**报给用户**，
-    由用户明确同意（"提交" / "commit"）之后才提交。用户没说就停在「改动完成」这一步。
-    这条覆盖任何「顺手提交一下」的冲动：**提交是对用户工作区的写操作**，而 AI 看到的
-    `git status` 只是快照——用户在别处可能还有未完成的手工改动、正在切的分支、
-    或者只是想让改动先放着。实测代价很高：曾经在未给看 diff 的情况下直接提交过一轮
-    分叉功能，用户当场指出「修改也没审核就提交了」，只能 `git reset --soft HEAD~1` 撤回。
-    「简单审查」也不等于「允许提交」——审查完仍然要等一句明确的同意。
-    例外只有：用户在同一条消息里既要求改又要求提交（那才算授权）。
+19. **改完代码不许直接提交**。流程固定：改完 → 跑 `make test` / `make vet` → 把改动清单与验证结果
+    **报给用户** → 等用户明确说「提交 / commit」之后才动 `git commit`。用户没说就停在「改动完成」；
+    「简单审查」不算授权。例外只有：用户在同一条消息里既要求改又要求提交。
 
 ## 2. 坑库索引（docs/pitfalls/）
 
 每个文件覆盖一个功能域。**改到哪个域就读哪个文件**；文件内的条目都带「为什么」与回归路径。
-文件内互相引用用 4.x 编号链接（编号沿用拆分前的章节号，历史提交与 git blame 仍可对照）。
+文件内互相引用直接链到目标 `.md` 文件。
 
-| 文件 | 覆盖域（原 4.x） |
+| 文件 | 覆盖域 |
 |---|---|
-| [protocol-approval.md](docs/pitfalls/protocol-approval.md) | 协议时序 4.1 · 审批链路 4.2 · 模型提问 4.2.1 · CLI 撤回审批 4.2.2 · keep_alive 4.2.3 · 跨对话审批提示 4.2.4 |
-| [persistence-replay.md](docs/pitfalls/persistence-replay.md) | Go 侧坑 4.3 · 对话持久化 4.4 · 转录保留期 4.4.2 · WS 重连补事件（sync/replay）4.4.1 |
-| [sidebar-terminal.md](docs/pitfalls/sidebar-terminal.md) | 右侧栏 / 终端 / Git 面板 / 文件预览 4.5 |
-| [fnos-acl.md](docs/pitfalls/fnos-acl.md) | 工作区 ACL 4.6 · 从飞牛选择文件 4.6.1 · 已授权目录 4.6.2 |
-| [frontend-streaming.md](docs/pitfalls/frontend-streaming.md) | 前端流式渲染 / system 帧 / 用量 / 主题 / 代码块 / `/clear` 换 id 4.7 |
-| [subagents.md](docs/pitfalls/subagents.md) | 子代理（Agent / Task 工具）4.8 |
-| [claudebin-skills-mcp.md](docs/pitfalls/claudebin-skills-mcp.md) | claude 版本管理 4.9 · 技能管理 4.10 · MCP 管理 4.11 |
-| [search-browser-oauth.md](docs/pitfalls/search-browser-oauth.md) | 内置搜索 4.12 · 网页直连抓取 4.12.3 · MCP 页头 4.12.1 · 远程 MCP OAuth 与官方连接器 4.12.2 |
-| [plugins.md](docs/pitfalls/plugins.md) | 插件管理 4.13 |
-| [queue-interject.md](docs/pitfalls/queue-interject.md) | 插话 / 待发送队列 4.14 |
-| [access-auth.md](docs/pitfalls/access-auth.md) | 端口访问 / 密码摘要 / 登录会话 4.15 |
-| [mention-tasks.md](docs/pitfalls/mention-tasks.md) | `@` 文件引用 4.16 · 任务清单 4.17 |
-| [conversations-sync.md](docs/pitfalls/conversations-sync.md) | 跨设备列表同步 4.18 · 归档挡活跃 4.18.1 |
-| [session-pool.md](docs/pitfalls/session-pool.md) | 常驻会话数 4.19 · 空闲回收 4.19.1 |
-| [schedule-titles.md](docs/pitfalls/schedule-titles.md) | 自动化任务 4.20 · 会话标题 4.21 |
-| [providers.md](docs/pitfalls/providers.md) | 提供商没有「协议」选项 4.22 |
-| [browser.md](docs/pitfalls/browser.md) | 内置浏览器 4.23 |
-| [session-modes.md](docs/pitfalls/session-modes.md) | 会话模式（标准 / 极简）4.24 |
-| [debug-mode.md](docs/pitfalls/debug-mode.md) | 调试模式 4.25 |
-| [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
-| [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
+| [protocol-approval.md](docs/pitfalls/protocol-approval.md) | 协议时序 · 审批链路 · 模型提问 · CLI 撤回审批 · keep_alive · 跨对话审批提示 |
+| [persistence-replay.md](docs/pitfalls/persistence-replay.md) | Go 侧坑 · 对话持久化 · 转录保留期 · WS 重连补事件（sync/replay） |
+| [sidebar-terminal.md](docs/pitfalls/sidebar-terminal.md) | 右侧栏 / 终端 / Git 面板 / 文件预览 |
+| [fnos-acl.md](docs/pitfalls/fnos-acl.md) | 工作区 ACL · 从飞牛选择文件 · 已授权目录 |
+| [frontend-streaming.md](docs/pitfalls/frontend-streaming.md) | 前端流式渲染 / system 帧 / 用量 / 主题 / 代码块 / `/clear` 换 id |
+| [subagents.md](docs/pitfalls/subagents.md) | 子代理（Agent / Task 工具） |
+| [claudebin-skills-mcp.md](docs/pitfalls/claudebin-skills-mcp.md) | claude 版本管理 · 技能管理 · MCP 管理 |
+| [search-browser-oauth.md](docs/pitfalls/search-browser-oauth.md) | 内置搜索 · 网页直连抓取 · MCP 页头 · 远程 MCP OAuth 与官方连接器 |
+| [plugins.md](docs/pitfalls/plugins.md) | 插件管理 |
+| [queue-interject.md](docs/pitfalls/queue-interject.md) | 插话 / 待发送队列 |
+| [access-auth.md](docs/pitfalls/access-auth.md) | 端口访问 / 密码摘要 / 登录会话 |
+| [mention-tasks.md](docs/pitfalls/mention-tasks.md) | `@` 文件引用 · 任务清单 |
+| [conversations-sync.md](docs/pitfalls/conversations-sync.md) | 跨设备列表同步 · 归档挡活跃 |
+| [session-pool.md](docs/pitfalls/session-pool.md) | 常驻会话数 · 空闲回收 |
+| [schedule-titles.md](docs/pitfalls/schedule-titles.md) | 自动化任务 · 会话标题 |
+| [providers.md](docs/pitfalls/providers.md) | 提供商没有「协议」选项 |
+| [browser.md](docs/pitfalls/browser.md) | 内置浏览器 |
+| [session-modes.md](docs/pitfalls/session-modes.md) | 会话模式（标准 / 极简 / 聊天） |
+| [debug-mode.md](docs/pitfalls/debug-mode.md) | 调试模式 |
+| [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 |
+| [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 |
 | [runtimes.md](docs/pitfalls/runtimes.md) | 运行时注册制门面（内置托管统一接口）与自定义运行时（模型备货 + runtime_register 审批落位） |
-| [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器）4.28 |
-| [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接 / Telegram 长轮询、凭据错误判定、IM 侧审批、入站图片与文件、BOT 页展示） |
+| [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器） |
+| [bots.md](docs/pitfalls/bots.md) | IM 机器人（飞书 / 钉钉 / QQ / Telegram 长轮询 / 微信 iLink、凭据判定、IM 侧审批、入站媒体与文件回传、扫码绑定、群聊记录） |
 
-前端侧的 41 条规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
+前端侧的规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
 索引表在 [frontend/AGENTS.md](frontend/AGENTS.md) 第 2 节。**改到前端哪个域就读哪份**，别只看这一张表。
 
 几条横切的高频规则（在任何域都可能碰到）：
@@ -178,27 +171,15 @@
   回放里丢了**同样是 bug，症状是「刷新之后状态变了」（典型：后台子代理的通知在转录里是
   `attachment/queued_command` 的**字符串** prompt，只认数组形态就会整条丢掉、全部子代理
   变成「已停止」）。见坑库 subagents。
-- **「别的设备上发生了什么」分两条通道，别只做一条**：整份列表刷新
-  （`conversations.changed`，要重扫全部转录）只负责「列表里多一行/少一行/换顺序」；
-  而**进程状态流转**（busy / ready / starting / closed）、标题、权限模式各走一条只带
-  `{id, …}` 的单行推送（`conversation.state` / `conversation.title` /
-  `conversation.mode`）。只做整份刷新的话，**第二轮及以后的回合开始时别的设备收不到
-  任何通知**——侧栏那一行不转圈，用户得手动刷新（踩过）。单行推送还必须盖过在途的
-  列表快照（`conversationPatches`），否则旧快照回来会把刚写上的 `busy` 盖回 `ready`。
-  **`state` 回答不了「还有活在跑」**：主任务把活交给后台子代理之后 CLI 就把主会话标回
-  `ready` 了，而 `live` 也不变（子代理跑在同一个进程里）。所以还有第四条单行推送
-  `conversation.agents`（计数来自 `session.ActivityCounts`，与 `ArchiveBlockers`
-  那两档同一份口径），前端判据收在 `lib/conversations.conversationRunning`——
-  它**不等于** `sessionRunning`（后者回答「这一轮在不在跑」），别合并。
-  见坑库 conversations-sync / subagents。
-- **「这份数据会被别的进程写」就要盯文件，别只在写接口里广播**。自动化任务有三个写入方：
-  面板 HTTP、调度循环的投递记账、以及 `ccweb mcp-ccweb` 子进程（模型建的提醒，**另一个
-  进程**直接写 `schedules.json`，它没有 Hub）。只给 HTTP 接口加广播的话，「模型建了一条
-  提醒」在别的设备上永远看不见。所以统一由主进程 `StartSchedulesWatchLoop` 盯文件指纹
-  （mtime+size，与 `Store.reloadLocked` 同一对判据）再推 `schedules.changed`。
-  **别再给调度器挂 OnChange**：两条路都推会让一次投递惊动两遍。
-  前端侧还要补三处：断线重连后重拉、切回前台重拉（推送不补发）、页头留一颗刷新兜底。
-  见坑库 schedule-titles。
+- **跨设备同步走单行推送与整份刷新两条路**：列表增减/换序靠 `conversations.changed`（重扫转录）；
+  进程状态、标题、权限模式分别走只带 `{id, …}` 的 `conversation.state` / `conversation.title` /
+  `conversation.mode`，并盖过在途列表快照（`conversationPatches`），否则第二轮起别的设备收不到通知。
+  主任务交给后台子代理后 `state` 会回到 `ready`、`live` 也不变，所以还有第四条单行推送
+  `conversation.agents`（计数取 `session.ActivityCounts`，前端判据
+  `lib/conversations.conversationRunning` ≠ `sessionRunning`）。见坑库 conversations-sync / subagents。
+- **多进程共写的数据要盯文件**：`schedules.json` 会被面板 HTTP、调度投递记账和 `mcp-ccweb` 子进程
+  三处写入，由主进程 `StartSchedulesWatchLoop` 盯文件指纹推 `schedules.changed`（不要再挂调度器
+  `OnChange`）；前端重连后、切回前台时重拉。见坑库 schedule-titles。
 - **模型 / 提供商 / 推理档位 / 权限档位 / 会话模式都是逐对话的**，重开任何已有对话都读
   `conversations.json` 里的记录，不能回落全局默认。见坑库 session-modes / sandbox。
 
@@ -218,31 +199,21 @@ make clean
 CCWEB_DEBUG_ADDR=127.0.0.1:8080 ./bin/ccweb
 curl -s http://127.0.0.1:8080/_debug | jq .
 
-# 单独跑
-cd backend && go test ./...        # 需要 GOCACHE 可写，Makefile 已处理
-cd frontend && npx vitest run
+# 单独跑（后端仍需 Makefile 提供的 GOCACHE/GOMODCACHE）
+make test-backend
+make test-frontend
 cd frontend && npx tsc --noEmit
 ```
 
-**验收一律走 `make test` / `make vet` / `make test-frontend`，不要手拼带
-`GOCACHE=…` 前缀的复合命令。** 两个理由，都不是风格问题：
-
-- `Makefile` 已经设了 `GOCACHE ?= $(ROOT)/.gocache` 并在 build 里 mkdir，
-  手写前缀是在重复解决一个已经解决的问题——而默认的 `go env GOCACHE` 指向
-  claude 的 HOME，**工作区外**，沙箱里是只读的，绕不过去；
-- 那种「`cd … && VAR=… go vet … | head; VAR=… go test … | tail`」的形状**不命中
-  命令沙箱的自动放行**（`autoAllowBashIfSandboxed` 不是「沙箱内就跑」的通行证），
-  于是测试阶段会一条接一条弹审批。`make test` 是单条命令，实测不弹。
-
-`make test` 会让两边都跑完再汇总失败：写成 `test: test-backend test-frontend`
-的话 `make` 遇错即停，后端一有失败（本机 `internal/trimapi` 因沙箱里创建不了
-unix socket 而失败）前端两千多个用例根本不会跑。
+**验收一律走 `make test` / `make vet` / `make test-frontend`，不要手拼带 `GOCACHE=…` 的复合命令。**
+Makefile 已设好仓库内的 `GOCACHE` / `GOMODCACHE`（默认 `go env GOCACHE` 在工作区外、沙箱内只读），
+且单条 `make test` 命令命中沙箱自动放行、后端与前端都会跑完再汇总失败（后端因沙箱内建不了 unix socket
+失败时，前端用例也不会被 `make` 提前中断）。
 
 ## 4. 修改前自查
 
 - [ ] 提交是否落在**当前分支**（`master`）？没开分支、没建 worktree（约定 18）。
-- [ ] **有没有在用户同意之前提交？**（约定 19：改完 → 跑测试 → 报清单 → 等一句
-      明确的「提交」再动 `git commit`。「简单审查」不算授权。）
+- [ ] **有没有在用户同意之前提交？**（约定 19：报清单后等一句明确的「提交」再 `git commit`。）
 - [ ] 是否新增了硬编码路径 / 端口 / 前缀？
 - [ ] 新 HTTP 路由是否挂了鉴权？WS 是否校验 token？鉴权判定是否用了 `channelOf(r)`（而不是写死通道）？
       **新增的路由会不会被调试通道（`/_debug` 那种 mux 外的路径）绕过鉴权？**
@@ -256,29 +227,17 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 新增了官方连接器？`frontend/src/lib/mcpConnectors.ts` 与
       `backend/internal/gateway/connectors.go` 的名单是否同步？两侧对不上时表现是
       「装上了但每次调用都弹审批」，不会报错。
-      **更重要的是：那个厂商的 DCR 放行我们的回调地址吗？** 只验证「能拿到
-      authorize URL」是不够的——钉钉就是这样被收进目录、又在真机授权时报
-      `redirect_uri host is not in the whitelist`（只认 loopback 与自家域名，NAS
-      部署下无解，12 个条目已整组移除）。判定规则见坑库 search-browser-oauth。
-- [ ] 碰了 IM 机器人（`internal/bot`）？三个平台的长连接**不是同一种协议**：钉钉 Stream
-      与 QQ 是「文本帧 + JSON」，飞书是**二进制帧上的 protobuf**（`pbbp2.go`，字段号写错
-      不报错、只是收不到消息）。**Telegram 根本没有长连接**——它是 `getUpdates`
-      长轮询（HTTPS 请求挂着），别把它当第四个 WebSocket 平台接。新平台若也发
-      二进制帧，别套 `keepAlive`（它发的是 RFC 6455 控制帧，飞书回的是应用层 control
-      帧，套上去只会无限重连）。
-      凭据被拒必须**显式包 `ErrAuth`**，别让 supervisor 去猜错误文本（见坑库 bots.md）。
-      **IM 侧审批**：群聊永远只提醒、不发按钮（任何人点一下就是一次真实授权）；
-      回包必须走 `session.ReplyPermission`（抢占 + `permission.resolved` 广播）；
-      按钮的 value 跟着卡片走，所以回包前要核对「这张卡是为这个聊天发的」。
-      **入站媒体**：解析层只记描述（`downloadCode` / `url` / `fileKey` / `file_id`），
-      字节在读循环之外取（`Supervisor.fetchAttachments` → 适配器的 `Fetcher`）；纯媒体消息
-      （`Text` 空、`Media` 非空）必须能进对话，取不到的那几条要折成一句人话追加在
-      正文后面，**不能静默跳过**。投递走 `PromptWithAttachments` 而不是
-      `sess.Prompt(text)`，`prompt.echo` 也要带图片（见坑库 bots.md）。
-      **Telegram 独有的四处**：`callback_data` 只有 64 字节（按钮上放短 token +
-      服务端映射表）；429 的 `retry_after` 是「等一下」不是断线（轮询与发送都要等）；
-      长度上限按 **UTF-16 code unit** 算不是 rune（emoji 占 2 个）；`api.telegram.org`
-      走全局代理（`bot.SetProxySource`，见 `bot/proxy.go`）。
+      **更重要的是那个厂商的 DCR 是否放行我们的回调地址**（只拿到 authorize URL 不够：钉钉只认
+      loopback 与自家域名，NAS 部署下无解，已整组移除）。判定规则见坑库 search-browser-oauth。
+- [ ] 碰了 IM 机器人（`internal/bot`）？各平台长连接协议不同：钉钉 Stream 与 QQ 是文本帧 JSON，
+      飞书是二进制帧上的 protobuf（`pbbp2.go`）；Telegram 是 `getUpdates` 长轮询不是 WebSocket；
+      微信走 iLink 协议。二进制帧平台别套 RFC 6455 控制帧 `keepAlive`（飞书用应用层 control 帧）。
+      凭据被拒必须显式包 `ErrAuth`（见坑库 bots.md）。**IM 审批**：群聊不发按钮，回包走
+      `session.ReplyPermission`（抢占 + `permission.resolved` 广播）并核对按钮所属聊天。
+      **入站媒体**：解析层只记描述，字节在 `Supervisor.fetchAttachments`（读循环之外）取；纯媒体消息
+      必须进对话，取不到的折成人话附在正文后，投递用 `PromptWithAttachments`。**Telegram 细节**：
+      `callback_data` ≤64 字节、429 `retry_after` 必须等、长度按 UTF-16 code unit 算、API 走全局代理
+      （`bot.SetProxySource`）。完整细节见坑库 bots.md。
 - [ ] 流式路径是否仍满足「替换而非追加」？
 - [ ] 碰了「打开 / 新建对话」？**新对话页是草稿态**（`createSession` 不 spawn、无 id，
       首条消息才 `materializeNewChat`）。别把 `createSession` 当成「立刻起进程」用；
@@ -313,7 +272,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       （不是 500——装引擎是可选动作）？**中文字体**是否仍随引擎一起装、并仍通过
       `--font-directory` 传给引擎（不能改宿主 fontconfig：引擎的私有 fonts.conf
       明确排除宿主字体）；TTC 是否仍**抽出 SC face** 再放（直接喂 TTC 会选成日文
-      变体，而三种参数都纠正不了）？见坑库 office-preview 4.28.1.3。
+      变体，而三种参数都纠正不了）？见坑库 [office-preview](docs/pitfalls/office-preview.md)。
 - [ ] 碰了轮末的两张卡（改动 / 交付）？为 0 的一方是否仍不显示、新建标记是否仍只认
       `tool_use_result.type === "create"`、交付是否仍只认 `present_files`（别按扩展名猜）？
       改动卡点开是右侧栏「本轮改动」审阅（`GET /api/session/turn-diff`，轮初↔轮末内容源），
@@ -325,7 +284,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] **要跑「转录清理」相关的实验？保留期一律给 3650 天**，探针用新造的文件 + 明确
       mtime；**绝不要**为了「看得见效果」把 `cleanupPeriodDays` 调小——sweep 扫的是
       全库、用跑它那个进程自己那份保留期，实测一次 5 天窗口删掉了 567 条真实对话
-      （见坑库 persistence-replay 的 4.4.2）。
+      （见坑库 [persistence-replay](docs/pitfalls/persistence-replay.md) 的「转录保留期」）。
 - [ ] 动手碰 `user` 行/用量/标题的地方，是否也挡了**压缩后的续接提示**
       （`isCompactSummary` / `isVisibleInTranscriptOnly` / 正文前缀，见坑库 frontend-streaming）？
 - [ ] 动了会话标题？`conversation.Record.TitleSource` 的 `user` / `auto` 语义是否仍然成立
@@ -347,7 +306,8 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       碰了工作区外文件（工具卡片 / 交付卡 / 改动卡里点开）？那一档走 `/api/fs/host-*` +
       `openRequest` 的 `host: true`（`FileTabPanel` 的 `host` 标志），**不要再交回飞牛宿主**——
       飞牛文件管理器只认存储卷、打不开系统盘上的路径（见坑库 fnos-acl / styles 规则 33）。
-- [ ] 右侧栏标签切走、收起整条侧栏时是否都只隐藏不卸载（终端 PTY 不能被杀）？Git 推送/同步是否仍只在 gh/glab 开关开启时显示且无裸 `--force`？
+- [ ] 右侧栏标签切走、收起整条侧栏时是否都只隐藏不卸载（关标签只解除附着，不杀服务端终端）？
+      Git 推送/同步是否仍只在 gh/glab 开关开启时显示且无裸 `--force`？
 - [ ] 碰了历史页 / 提交图？泳道布局是**前缀稳定**的纯函数（`lib/gitGraph.ts`）：
       行高是常量、悬空父提交占着泳道、颜色归属两条规则、`--topo-order` 不能换成日期序；
       `branch` 参数是完整 refname 且过 `for-each-ref` 白名单；「查看分支」不等于 checkout
@@ -373,7 +333,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       `Mod+Shift+字母`，浏览器与飞牛宿主占掉了）？是否同时进了速查面板（否则「有这个键、
       没人查得到」）？会不会在输入法组合期 / AltGr / 终端里误触发（见坑库 shortcuts）？
 - [ ] 动了权限档位？新增的档位是否同时改了 `backend` 的 `sandboxFor` /
-      `claudePermissionMode` 与前端 `lib/permissionModes` 的两套集合？沙箱的自动放行
+      `session.ClaudePermissionMode` 与前端 `lib/permissionModes` 的两套集合？沙箱的自动放行
       **只管 Bash**，Write/Edit 仍由权限模式判定——别以为配了沙箱就什么都不问了
       （见坑库 sandbox）。沙箱缺失时的降级路径（`failIfUnavailable: false`）是否仍然
       弹审批而不是全放行？
@@ -384,7 +344,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       危险检查），前缀里的括号/冒号/星号会拼出被 CLI 静默忽略的畸形规则；**空格也不行**
       ——`--allowedTools` 是逗号拼接的单个参数，`git status` 这种带空格的前缀在 CLI 那边会被
       切分成两条规则、结果两条都失效（见坑库 sandbox）。
-- [ ] 碰了运行时页或自定义运行时？内置九项（七项 + `gh`/`glab`）走 `runtimereg` + 统一门面，**旧 `/api/browser` 等接口不删**
+- [ ] 碰了运行时页或自定义运行时？内置九项（含沙箱、字体、`gh`/`glab`）走 `runtimereg` + 统一门面，**旧 `/api/browser` 等接口不删**
       （MCP 页卡片与首屏横幅还在读）；删 Office / Node / Python 后仍跑 `EnsureOfficeMCP()`，删沙箱仍走
       `applySandbox(false)` 重开存活会话。`runtime_register` **绝不进 `ccwebAllowedTools`**，
       内部 RPC 只认 unix 通道；自定义区只展示信息 + 「删除」，绝不加安装/重装/更新按钮

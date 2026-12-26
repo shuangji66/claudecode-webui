@@ -2,15 +2,15 @@
 
 > 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
 
-## 4.28 Office 预览：引擎优先，内置解析器兜底
+## Office 预览：引擎优先，内置解析器兜底
 
 **两条路，一份判定**。`lib/workspace.ts` 的 `officeRenderer(name, engineUsable)` 是
 唯一入口，`OfficePane` 与 `FilePreview` 都读它：
 
 | 情况 | 渲染器 | 界面 |
 |---|---|---|
-| 引擎可用，docx / pptx / doc / ppt / odt / odp | `engine` | `/api/fs/office` 转出的 PDF，由 **pdf.js 画到 canvas**（见 4.28.1.1）；底部报「完整渲染 · N 页」或「缺字体」 |
-| 引擎可用，xlsx / xlsm / csv / tsv | `builtin` | 前端解析器（**表格这一轮不动引擎**） |
+| 引擎可用，docx / pptx / doc / ppt / odt / odp | `engine` | `/api/fs/office` 转出的 PDF，由 **pdf.js 画到 canvas**（见「PDF 由 pdf.js 画到 canvas」一节）；底栏不放 |
+| 引擎可用，xlsx / xlsm / csv / tsv | `builtin` | 前端解析器（**表格不走引擎，是有意的取舍**） |
 | 引擎不可用，docx / pptx / docm / pptm | `builtin` | 前端解析器；顶部一条「未启用引擎，这里是内置解析」 |
 | 引擎不可用，doc / ppt / odt / odp | `unavailable` | 「需要引擎」+ 下载；**不硬塞一份残缺解析** |
 
@@ -34,17 +34,15 @@
   `HiddenNote` 按**这份文件真的有什么**逐项说清楚（`XlsxDoc.hidden`）。在底部
   再补一句「图表可能不一致」，对一份纯数据表是假话，对一份有图表的表则是把
   「有什么」降级成「可能有什么」。`FilePreview` 里那个条件带 `kind !== "xlsx"`。
-- **缺字体必须报**（`X-Office-Missing-Fonts` → `EngineNotes`）。文档本身没错，但
-  用户看到的字形与同事在 Word 里看到的不同，不说就会变成「你这份文件排版错了」。
-  实测这台 NAS 上 `fc-list` 只有 124 个字体、中文只有 Droid Sans Fallback，
-  所以这条提示几乎每次都会出现——它是常态，不是异常。
+- **`X-Office-Missing-Fonts` 响应头仍在回**（`useOfficeEngineStore` 解析成 `missingFonts`），但
+  **界面底栏不展示缺字体提示**：引擎 PDF 已内嵌字体子集、字形可读，底部那条窄带整体已去掉（见「前端要点」）。
 - **先问引擎、再判类型**。`/api/fs/office` 在解析路径之前就答 503：
   「引擎没装」与「文件不在」是两件事，混在一起的错误信息会让人去检查文件。
 - **`/api/fs/blob` 与 `/api/fs/office` 的白名单是两份**。前者只列浏览器能解析的
   OOXML（`.docx/.docm/.xlsx/.xlsm/.pptx/.pptm`），后者按 `officepreview.Exts`
   多出老格式与 ODF。合并成一份必然有一边拿到自己处理不了的东西。
 
-## 4.28.1 后端（`internal/officepreview`）
+## 后端（`internal/officepreview`）
 
 - **缓存键 = 路径 sha256 + 大小 + mtime 纳秒 + kit 版本 + 引擎版本**，全编进**文件名**
   （`<key>.pdf`），不另存索引。理由是「索引与 PDF 不同步」的症状（改了文件还显示
@@ -65,7 +63,7 @@
 - **响应带 `CSP: sandbox`**（与 `/api/fs/raw` 同一条）。即便将来 PDF 阅读器出了
   脚本执行类漏洞，它拿到的也是不透明源。
 
-## 4.28.1.1 PDF 由 **pdf.js 画到 canvas**，不用浏览器自带阅读器
+## PDF 由 **pdf.js 画到 canvas**，不用浏览器自带阅读器
 
 这一条是用**真机实测**换出来的：移动端（飞牛 App 的 Android WebView）上，引擎转出来的
 PDF 中文**整段空白**，有时还会触发浏览器的「下载 PDF」。
@@ -153,7 +151,7 @@ PDF 中文**整段空白**，有时还会触发浏览器的「下载 PDF」。
   35×45 的缩略图，界面看起来像「每页一条白线」（实测）。所以量不到就等下一帧再量，
   `renderPage` 自己也直接报错而不是画一张小图。
 
-## 4.28.1.2 布局：一页一张 canvas 的三条硬约束
+## 布局：一页一张 canvas 的三条硬约束
 
 实测踩出来的，三条缺一条就变成「页面被压成一条白线」：
 
@@ -165,7 +163,7 @@ PDF 中文**整段空白**，有时还会触发浏览器的「下载 PDF」。
    也不能 `overflow-hidden`（20 页裁成一屏）。用 `flex flex-col` 把高度交下去，
    滚动由 `OfficePdf` 自己的根节点负责。
 
-## 4.28.1.3 中文字体：不装就是整页豆腐块（装箱代码见 internal/officefonts）
+## 中文字体：不装就是整页豆腐块（装箱代码见 internal/officefonts）
 
 **这一条是本功能最大的坑，而且引擎自己会说谎。**
 
@@ -294,7 +292,7 @@ $ dsoffice capabilities --json --font-directory /path
 - 模型自己装字体（MCP 写接口）：**没有做**。预置之后剩余场景极少，而多一个可写
   工具就多一条攻击面、还要审字体许可。
 
-## 4.28.1.4 缓存回收：三条规则缺一条就会「永远不清」
+## 缓存回收：三条规则缺一条就会「永远不清」
 
 预览缓存（`CCWEB_OFFICE_PREVIEW_DIR`，与运行时目录**分开**）的回收有三条独立规则：
 
@@ -324,7 +322,7 @@ $ dsoffice capabilities --json --font-directory /path
 - **只碰 `.pdf` / `.json` / `job-*`**：用户手工放进缓存目录的别的东西不替人删。
 - 残留的 `job-*` 目录（崩溃 / 取消留下的）在每次 `Trim` / `trimCache` 里顺手收掉。
 
-## 4.28.1.5 MCP 工具的临时产物：目录名不能落在「版本目录」那一层
+## MCP 工具的临时产物：目录名不能落在「版本目录」那一层
 
 `mcp-office` 的 render / convert / recalculate 都要一个临时父目录（`mcpoffice.go`
 的 `tempRoot`）。老版本把它建在 `<OfficeDir>/office/tmp`，而
@@ -356,7 +354,7 @@ $ dsoffice capabilities --json --font-directory /path
 `PruneStale` 不删它）与 `TestPruneScratchKeepsFreshDirs`（新鲜的必须留着）
 钉住这两条。
 
-## 4.28.2 前端要点
+## 前端要点
 
 - **PDF 用 blob URL，不用 `?token=` 当 iframe src**：那条接口要读响应头，而 token
   挂在 iframe 地址上会留在历史与 `Referer` 里。blob 地址只活在那个组件的生命周期内
@@ -376,7 +374,7 @@ $ dsoffice capabilities --json --font-directory /path
   只是字形与 Word 里的不同），下载在文件树菜单与顶栏本来就有。底部那条窄带占的是
   正文的行数。**别再把它加回来**。
 
-## 4.28.4 表格预览（`lib/xlsx.ts` + `preview/SheetTable.tsx`）
+## 表格预览（`lib/xlsx.ts` + `preview/SheetTable.tsx`）
 
 表格是唯一「必须能在侧栏里当表读」的格式，所以它的口径与另外两类不同：不追还原
 版式，追**读数不出错**。这一节记的都是「看起来没问题、实际读错」的坑。
@@ -430,7 +428,7 @@ $ dsoffice capabilities --json --font-directory /path
 - **与 xlsx 共用 `SheetTable`**。另写一份渲染会立刻出现两套口径（一个修了列字母
   表头、另一个没修），而「读表」这个动作在两种格式上是同一件事。
 
-## 4.28.3 排障
+## 排障
 
 - 「明明装了引擎，预览还是内置解析」：看 `/api/office` 的 `backend`。
   `unavailable` = 自检起不来（多半是缺系统库），`""` = 尚未检测（刚启动、缺 node

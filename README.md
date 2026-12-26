@@ -4,7 +4,7 @@
 baseurl 前缀反代到 unix socket，同时可直连一个 TCP 端口（默认 3141，根路径、不需要 baseurl）。
 后端常驻 claude 子进程，通过 `stream-json` 协议双向转发，
 主对话区不做终端模拟，全部是结构化渲染（消息流 / 工具卡片 / diff / 审批面板）。
-右侧栏额外提供工作区文件树、Git 面板、执行轨迹与一个真正跑在 PTY 上的 bash 终端。
+右侧栏额外提供工作区文件树、Git / PR·MR 面板、执行轨迹与运行在 Linux PTY 上的持久 bash 终端。
 
 ## 它解决什么问题
 
@@ -19,7 +19,7 @@ baseurl 前缀反代到 unix socket，同时可直连一个 TCP 端口（默认 
 # 1. 编译（前端 → 内嵌 → 单二进制）
 make dev            # 产物：bin/ccweb
 
-# 2. 部署二进制（不再需要自己准备 claude）
+# 2. 部署二进制（claude 由应用内「设置 → 部署」安装）
 cp bin/ccweb /opt/cc/
 
 # 3. 启动（首次打开页面会提示安装 claude）
@@ -136,17 +136,17 @@ location /app/ccweb/ {
   行数徽标各算各的，不重复相加；
 - 点文件看 unified diff；行内按钮 stage / unstage / 丢弃工作区改动（丢弃需确认）；
 - 提交框支持 `Ctrl/⌘ + Enter`；只提交已暂存内容，冲突未解决时禁用；
-- 底栏显示当前分支、上游与 ahead/behind，可切换本地分支，也可「拉取」= `pull --ff-only`
-  （**不推送**：推送请自己在终端里 `git push`）；
+- 底栏显示当前分支、上游与 ahead/behind，可切换本地分支；开启托管 `gh` / `glab` 开关后提供
+  **拉取**（`pull --ff-only`）、**推送**与**同步**（先拉后推，均需确认；拒绝强推时二次确认后才用
+  `--force-with-lease`），以及远端分支删除；
 - 「历史」页签是**提交图**：每行一条泳道（5 色调色板）、ref 胶囊（当前分支 / 本地 / 远程 /
-  标签），一页 60 条，滚到底自动续一页（也有「加载更多」兜底）；
-- 历史页顶部可**只看某个分支**（本地 + 远程）：只换视图，不 checkout——
-  「看历史」与「切分支」是两件事，切换仍然只在底栏那颗胶囊上；
-- 点开一项看该提交的「详情 / 差异」两页，差异按文件折叠。
-
-- 「工作树」页签支持在 `.claude/worktrees/` 下创建/查看/移除独立工作树（归档自动回收无未提交改动的托管工作树，可在右栏设置保留）；新对话页也可勾选「独立工作树」直接在工作树中开始；
-- 「PR/MR」页签跟踪当前分支或手动 URL 关联的 GitHub PR / GitLab MR（查看检查、评审结论、代码差异、引用评论到对话、标记可评审与确认合并），需先在「设置 → 运行时」安装 gh / glab 并在「右栏设置 → 代码托管」里登录；
-- **仍未移植** revert/cherry-pick 和 AI 生成提交信息。
+  标签），一页 60 条，滚到底自动续一页（也有「加载更多」兜底）；顶部可按分支筛选（只换视图不
+  checkout），点开一项看该提交的「详情 / 差异」两页（差异按文件折叠）；
+- 「工作树」页签在 `.claude/worktrees/` 下管理独立工作树（托管分支自动命名为 `ccweb/<会话短码>`，
+  归档时自动回收无未提交改动的托管工作树）；新对话页可勾选「独立工作树」直接在工作树中开始；
+- 「PR/MR」页签跟踪当前分支、自动发现的仓库开放 PR 或手动 URL 关联的 GitHub PR / GitLab MR
+  （检查、评审结论、代码差异、行内评论与提交评审、合并与自动合并），需先在「设置 → 运行时」安装
+  gh / glab 并在「右栏设置 → 代码托管」里登录。界面上不提供 revert/cherry-pick 与 AI 生成提交信息。
 
 ### 执行轨迹
 
@@ -166,22 +166,23 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
 - **触屏设备上多一条辅助键栏**（手机 / 平板 / iPad，判定按「有没有触屏」而不是窗口宽度）：
   两页——ESC / ↑ / Tab / Ctrl / Alt / Shift + ←↓→ 与 `/-=" .`，第二页是常见标点。
   软键盘上没有 ESC、Tab、Ctrl 和方向键，而 shell 补全、历史、`vim` / `less` / `tmux`
-  全靠它们。Shift 是上档锁定（方向键随之变 Home / End / PgUp / PgDn），Ctrl / Alt
-  输入一次即复位；方向键支持长按连发；
+  全靠它们。Shift 是上档锁定，Ctrl / Alt 输入一次即复位；方向键支持长按连发；
 - 底栏三颗按钮：**清屏**（只清画面，shell 与跑着的命令不动）、**粘贴**（按 bracketed
-  paste 处理多行，与桌面端 <kbd>Ctrl</kbd>+<kbd>V</kbd> 同一条路）、**重启该终端**；
-- **中文可以输入**：xterm 6 的组合提交在部分输入法上会被读成空串（中文一个字节都发不出去），
-  前端会补发一次候选字；组合期间还会让 xterm 忽略物理键盘（第三方键盘会把「、」打成 `\`）。
-  字体栈带 CJK 兜底，字符宽度表用 Unicode 11（`@xterm/addon-unicode11`）；
+  paste 处理多行）、**重启该终端**；
+- 终端是**服务端持久会话**（`internal/terminal.Manager`）：关闭标签只解除附着、进程继续运行
+  （无人附着且空闲满 2 小时才回收）；开始页的「终端会话 N」下拉可重新附着，或在行尾「结束终端」
+  显式终止进程；
+- **中文可以输入**：补发被 xterm 读成空串的输入法组合提交，组合期间忽略第三方键盘的物理按键
+  （见坑库 sidebar-terminal）；字体栈带 CJK 兜底，宽度表用 `@xterm/addon-unicode11`。
 - **仅 Linux**：PTY 依赖 `/dev/ptmx`，其他平台会显示明确的「不支持」提示；
 - shell 可用 `CCWEB_TERMINAL_SHELL` 指定。
 
 ### 浏览器
 
-- 顶部一排后退 / 前进 / 刷新 + 地址栏，下面是网页（一个 **sandbox iframe**）。sandbox
-  **必须**带 `allow-same-origin`：不带时文档是不透明源，`localStorage` 一访问就
-  `SecurityError`，Next.js 那类站点会整页崩成 `Application error`。代价（同源 + 脚本
-  能摘掉自己的 sandbox）由「**本应用自身的地址不许进 iframe**」这条挡着；
+- 顶部一排后退 / 前进 / 刷新 + 地址栏，下面是网页（一个 **sandbox iframe**）。sandbox 带
+  `allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin`：
+  不带 `allow-same-origin` 时 `localStorage` 抛 `SecurityError` 会让不少站点整页崩掉；
+  安全性由「**本应用自身的地址不许进 iframe**」（`canFrameUrl`）保证；
 - **对话正文里的链接**点一下就在这一栏打开，不开新标签页、也不把人丢去系统浏览器；
   按住 `Ctrl/⌘/Shift` 点击、或者右键「在新标签页打开」仍然交给浏览器。
   「右侧栏开始页 → 设置 → **链接打开方式**」可选「侧栏标签」（默认）或「浏览器标签页」；
@@ -212,8 +213,8 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
   `--end-of-options`；提交沿用用户全局 git 身份，从不设置 `user.name/email`；
 - 图片 / PDF 的原始字节预览有类型白名单并带 `CSP: sandbox`，HTML/SVG 只能当文本看，
   避免工作区文件以同源页面身份执行脚本读到 token。
-- 右侧栏的「浏览器」只是同源页面里的一个 **sandbox iframe**（不给 `allow-same-origin`），
-  没有第三种监听端口、也没有反向代理；网页里的脚本拿不到 token、发不出同源请求。
+- 右侧栏的「浏览器」只是当前页面里的一个 **sandbox iframe**，没有额外监听端口或反向代理；
+  应用自身地址被 `canFrameUrl` 拒绝，跨域第三方页面受同源策略隔离，拿不到本页 token。
 
 ## 对话持久化与恢复
 
@@ -262,9 +263,9 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
 
 ## 设置页
 
-左侧栏底部的「设置」打开分页设置（通用 / CLI / 目录 / 加速 / 部署 / 访问 / 关于）。
-模型、插件、MCP、技能中心、自动化任务与历史记录不在这里，它们是左侧栏功能区的整页视图
-（**模型排在功能区第一位**）：
+左侧栏底部的「设置」打开分页设置（通用 / CLI / 目录 / 附件 / 加速 / 部署 / 运行时 / 访问 / 关于）。
+模型、插件、MCP、BOT、技能中心、代码评审、自动化任务、用量与历史记录是左侧栏功能区的整页视图
+（**模型排第一位**，部分低频入口默认收在「更多」里）：
 
 - **通用**：主题（浅色 / 深色 / 跟随系统，只存本机）、界面语言（简体中文 / English）、
   会话字号（12–20px，正文/输入框/工具行/思考/代码块/标题按同一根轴联动）、会话标题的生成节奏（首条消息 / 每条消息）、过程展示与收起时机、
@@ -273,14 +274,18 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
   「少女祈祷中」（显示宽度 6–12，汉字算 2，只存本机）。
   主题、语言与这几项本机偏好都**不进** `settings.json`（语言与字号另有服务端一份给
   首屏用），跨设备各看各的。
-- **CLI**：自上而下是默认会话模式（标准 / 极简；极简 = `--bare` 启动参数，工具只剩
-  Bash/Edit/Read、不加载 CLAUDE.md/技能/插件/MCP，**对话开始后就改不了**）、
+- **CLI**：自上而下是默认会话模式（标准 / 极简 / 聊天，只存本机；极简 = `--bare` 启动参数，
+  工具只剩 Bash/Edit/Read、不加载 CLAUDE.md/技能/插件/MCP；聊天模式只连内置联网搜索、不跑本地
+  工具，见坑库 session-modes；**对话开始后都改不了**）。
   **默认权限**（新建会话用哪一档）与
   **命令沙箱开关**（两行紧挨着，档位集合跟沙箱走，见 `docs/pitfalls/sandbox.md`）、
   常驻会话数（默认 8，范围 6–12，步进 2）、空闲回收（默认 10 分钟，范围 5–60，步进 5）、
   子代理并发上限与递归深度，
   最后是免审批命令前缀。页头写明：默认模式、默认权限与子代理那两项**只作用于新建会话**，
   其余立即生效。
+- **附件**：查看并清理服务端保留的附件字节（草稿附件按引用记账，已发送附件与转录同寿，不自动过期）。
+- **运行时**：注册制两分区——**内置托管**统一管理 bubblewrap（沙箱）、Node.js、Python、Python 库、
+  内置浏览器、Office 引擎、gh / glab 与中文字体；**自定义添加**只展示并删除由模型注册的命令行工具。
 - **加速**：两件事——为 claude 子进程设置 HTTP / HTTPS 代理（**只支持 http:// 与 https://**），
   以及指定 claude 里 npm / npx 使用的 **npm 镜像源**。两者都是进程启动环境变量，保存后
   `POST /api/settings/proxy` 会重启所有运行中的 claude 会话立即生效；
@@ -330,12 +335,10 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
   `CLAUDE_STREAM_IDLE_TIMEOUT_MS`——它有 300000ms 下限，设小反而更慢。
   等待期间对话页的计时行会在 15 秒没有收到任何帧时补一句「上游 Ns 没有响应」，
   有工具在本地跑时不提示（那时本来就没有上游帧）。
-- **部署**：从 npm 平台包按版本下载 claude（x64 / arm64 / musl 自动匹配），可选
-  npmmirror、腾讯云、华为云或官方 registry；下载后按官方 `dist.integrity`（sha512）校验，
-  镜像被换包会直接失败；安装中可以取消，临时目录会被清理。这一页还负责**命令沙箱的依赖**
-  （bubblewrap）：「工作区内修改」与「仅查看」两档靠它实现，装上之后沙箱会自动开启。
-  沙箱与权限档位的关系见 `docs/pitfalls/sandbox.md`——**沙箱只自动放行 Bash**，
-  Write/Edit 仍由权限档位判定。
+- **部署**：从 npm 平台包按版本下载 claude（x64 / arm64 / musl 自动匹配），可选 npmmirror、
+  腾讯云、华为云或官方 registry；下载后按官方 `dist.integrity`（sha512）校验；安装中可取消，
+  临时目录会被清理。命令沙箱依赖 bubblewrap 已移到「设置 → 运行时」托管安装；沙箱与权限档位的
+  关系见 `docs/pitfalls/sandbox.md`——**沙箱只自动放行 Bash**，Write/Edit 仍由权限档位判定。
 - **技能**（左侧栏功能区）：读写 SKILL.md——个人技能（对所有会话生效，落在 `CCWEB_CLAUDE_HOME/.claude/skills`）
   与项目技能（跟着当前工作区走）；claude.ai 同步来的技能只读。改完热加载，无需重启会话。
 - **MCP**（左侧栏功能区）：管理 claude 的两份 MCP 配置（用户级 `$CCWEB_CLAUDE_HOME/.claude.json`、
@@ -351,10 +354,9 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
   - **内置增强**（`ccweb`，无开关、启动时自动注册）：
     - 自动化任务三个工具（`schedule_create` / `schedule_list` / `schedule_edit`）；
     - 交付文件声明（`present_files`）：模型做出 Office 文档 / 图片 / PDF 这类成品时声明一次，
-      轮末会多出一张「交付 N 个文件」卡——那类文件没有增删行，进不了「已编辑 N 个文件」卡。
-
-    这条服务往后还会继续加通用增强，所以设置页那张卡的标题只说「内置增强（ccweb）」，
-    具体有哪几样在展开的正文里逐条列。
+      轮末多出一张「交付 N 个文件」卡；
+    - 会话历史检索（`session_search` / `session_read`）、群聊记录与文件（`group_history` /
+      `group_file`）、运行时查询（`runtime_list` 预放行，`runtime_register` 必须人工审批）。
 - 设置页不再展示运行环境 / 数据目录等诊断信息。
 
 右上角「更多」是下拉菜单：「复制会话为 Markdown」与「下载 Session 日志」（zip，
@@ -391,13 +393,12 @@ claude 干活时（回合进行中）你照样可以接着说话：
 
 输入框左侧的 `+` 可以选择文件或图片，发送时随 prompt 一起传给 claude：
 
-- 图片：PNG / JPEG / GIF / WebP（单张 5MB），按 Anthropic `image` content block 发送；
-- PDF：单文件 8MB，按 `document` content block 发送；
-- 文本文件：单文件 1MB，服务端按 UTF-8 校验后作为文本块附加；
-- 所有附件合计 10MB；WebSocket 帧上限已相应提高到 16MB。
+- 不设类型白名单与大小上限：字节走流式上传 `POST /api/attachments/upload` 存到服务端
+  （`$CCWEB_DATA_DIR/attachments`），发送时只带内容地址；
+- 只有光栅图片（PNG / JPEG / GIF / WebP）进原生 Anthropic `image` block（同时附路径说明）；
+  PDF 与其它文件一律走可读路径引用（有路径时不内联 `document` block）。
 
-不支持的类型、超过限制或非 UTF-8 文本会在输入框上方直接报错。草稿的正文留在浏览器，
-附件的字节存在服务端（`$CCWEB_DATA_DIR/attachments`），所以刷新 / 切对话之后图还在。
+附件的字节在服务端（不自动过期），清单在浏览器 localStorage，所以刷新 / 切对话之后附件还在。
 
 ### 任务清单
 
@@ -487,9 +488,14 @@ $CCWEB_DATA_DIR/
   schedules.json        # 自动化任务（0600）
   access_sessions.json  # TCP 登录会话（只存令牌的 SHA-256，0600）
   mcp-disabled.json     # MCP「停用」暂存（不删配置，只是摘出 claude 的名单）
-  attachments/          # 草稿附件字节（内容寻址 sha256 + TTL 回收）
+  attachments/          # 附件字节（内容寻址 sha256 + 引用记账，不自动过期）
   sandbox/              # 命令沙箱依赖 bubblewrap 的托管安装目录
   browser/              # 内置浏览器运行时（playwright/<版本>/ + 内核）
+  office/               # 内置 Office 引擎与中文字体
+  office-preview/       # Office 引擎转 PDF 的磁盘缓存
+  runtime/              # 托管语言运行时（Node / Python 等）
+  clitool/              # 托管 gh / glab 及其配置目录
+  bots.json             # IM 机器人配置
   plugins-available.json # 插件目录缓存（可随时重建）
   claude/               # claude 的 HOME：登录态、~/.claude/projects 转录、versions/<版本>/
 ```
@@ -528,7 +534,8 @@ cd frontend && npm run dev    # Vite 开发服务器，需自行把 /api 与 /ws
 ```
 backend/
   cmd/ccweb/            进程入口（配置装配、信号、emit 接线）+ MCP 子命令
-                        （ccweb mcp-web / mcp-browser / mcp-office / mcp-image / mcp-ccweb）
+                        （ccweb mcp-web / mcp-browser / mcp-office / mcp-image /
+                        mcp-ccweb / mcp-timeline / mcp-terminal）
   internal/
     config/             环境变量 → Config
     gateway/            unix socket、baseurl 剥离、路由、WS 升级、SPA
@@ -558,6 +565,11 @@ backend/
     mcp/                MCP 配置（用户级 .claude.json / 项目级 .mcp.json）
     plugin/             插件与 marketplace（驱动 claude plugin --json）
     search/             内置搜索客户端（DeepSeek Search / Fetch）
+    clitool/            托管 gh / glab 安装与凭据辅助
+    forge/              GitHub PR / GitLab MR 适配（只调托管 CLI）
+    bot/                IM 机器人（飞书 / 钉钉 / QQ / Telegram / 微信）
+    timeline/           时间线与任务树
+    runtimebin/         托管 Node / Python 运行时安装
     schedule/           自动化任务（只算时间、存任务、回调投递）
     trimapi/            飞牛应用开放 API（apiscope unix socket）
     authz/              通道鉴权：令牌 / PBKDF2 密码摘要 / TCP 登录会话
