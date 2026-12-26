@@ -132,39 +132,44 @@ function RuntimeRow({
   return (
     <div data-runtime={id} className="rounded-lg border border-line bg-panel/40 px-2.5 py-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="text-[12px] font-medium text-ink">{title}</span>
-        {version && <span className="font-mono text-[11px] text-muted">{version}</span>}
-        <span className="ml-auto flex items-center gap-1 text-[11px]">
-          {loading ? (
-            <span className="text-faint">{t("读取中…", "Loading…")}</span>
-          ) : running && job?.phase !== "done" ? (
-            <span className="text-faint">{phaseLabel(job?.phase ?? "", t) || t("正在安装", "Installing")}</span>
-          ) : outdated ? (
-            <>
-              <IconAlert size={12} className="text-warn" />
-              <span className="text-warn">{t("需要更新", "Update needed")}</span>
-            </>
-          ) : installed ? (
-            <>
-              <IconCheck size={12} className="text-brand" />
-              <span className="text-muted">{t("已安装", "Installed")}</span>
-            </>
-          ) : (
-            <span className="text-faint">{t("未安装", "Not installed")}</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="text-[12px] font-medium text-ink">{title}</span>
+          {version && <span className="font-mono text-[11px] text-muted">{version}</span>}
+        </div>
+        {/* 状态 + 全部按钮收在同一组里整体换行，宽度不够时一起下移，不拆散 */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
+          <span className="flex items-center gap-1 text-[11px]">
+            {loading ? (
+              <span className="text-faint">{t("读取中…", "Loading…")}</span>
+            ) : running && job?.phase !== "done" ? (
+              <span className="text-faint">{phaseLabel(job?.phase ?? "", t) || t("正在安装", "Installing")}</span>
+            ) : outdated ? (
+              <>
+                <IconAlert size={12} className="text-warn" />
+                <span className="text-warn">{t("需要更新", "Update needed")}</span>
+              </>
+            ) : installed ? (
+              <>
+                <IconCheck size={12} className="text-brand" />
+                <span className="text-muted">{t("已安装", "Installed")}</span>
+              </>
+            ) : (
+              <span className="text-faint">{t("未安装", "Not installed")}</span>
+            )}
+          </span>
+          {showMainButton && (
+            <Button
+              size="sm"
+              variant={installed && !outdated ? "ghost" : "secondary"}
+              disabled={running ? cancelDisabled : disabled}
+              onClick={running ? onCancel : onInstall}
+              icon={running ? undefined : <IconDownload size={12} />}
+            >
+              {running ? t("取消", "Cancel") : installLabel}
+            </Button>
           )}
-        </span>
-        {showMainButton && (
-          <Button
-            size="sm"
-            variant={installed && !outdated ? "ghost" : "secondary"}
-            disabled={running ? cancelDisabled : disabled}
-            onClick={running ? onCancel : onInstall}
-            icon={running ? undefined : <IconDownload size={12} />}
-          >
-            {running ? t("取消", "Cancel") : installLabel}
-          </Button>
-        )}
-        {!loading && actions ? <span className="flex flex-wrap items-center gap-1">{actions}</span> : null}
+          {!loading && actions ? <span className="flex items-center gap-1">{actions}</span> : null}
+        </div>
       </div>
       <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{description}</p>
       {meta && <div className="mt-0.5 w-full break-words text-[10px] text-faint">{meta}</div>}
@@ -675,8 +680,8 @@ export function RuntimesSettings() {
       <Section
         title={t("自定义添加", "Custom additions")}
         desc={t(
-          "由模型在对话中按规范下载并调 runtime_register 注册的命令行工具（需经你审批）。这里只展示与删除；安装、更新和重装直接让模型处理。",
-          "CLI tools the model downloads and registers via runtime_register (with your approval). This list only displays and removes them — ask the model to install, update, or reinstall.",
+          "由模型在对话中按规范安装并注册的运行时环境",
+          "Runtime environments installed and registered by the model in conversation",
         )}
       >
         {customRows.length === 0 ? (

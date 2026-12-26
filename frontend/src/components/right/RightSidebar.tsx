@@ -2106,7 +2106,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             type="button"
             onClick={() => setSettingsPane(pane)}
             aria-label={t("右侧栏设置", "Right sidebar settings")}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-muted transition hover:bg-panel hover:text-ink pointer-coarse:px-3 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[11.5px] font-medium text-muted transition hover:border-line-strong hover:bg-panel hover:text-ink pointer-coarse:px-3 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
           >
             <IconSettings size={14} className="shrink-0 pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
             {t("设置", "Settings")}

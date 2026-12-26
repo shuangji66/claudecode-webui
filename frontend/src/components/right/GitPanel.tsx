@@ -516,7 +516,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
         </div>
       )}
 
-      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2 pointer-coarse:h-[48px]">
+      <div className="dsh-scroll-none flex h-[42px] shrink-0 items-center gap-1 overflow-x-auto overscroll-x-contain border-b border-line px-2 pointer-coarse:h-[48px]">
         <button
           type="button"
           onClick={() => {
@@ -528,7 +528,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
             setDiff(null);
           }}
           aria-pressed={mode === "changes" && diff?.kind !== "commit"}
-          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
             mode === "changes" && diff?.kind !== "commit" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
           }`}
         >
@@ -547,7 +547,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
             setDiff(null);
           }}
           aria-pressed={mode === "history"}
-          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
             mode === "history" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
           }`}
         >
@@ -562,7 +562,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
             setMode((m) => (m === "worktrees" ? "changes" : "worktrees"));
           }}
           aria-pressed={mode === "worktrees"}
-          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
             mode === "worktrees" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
           }`}
           title={t("管理工作树与切换查看目录", "Manage worktrees and inspect them")}
@@ -579,7 +579,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
               setMode((m) => (m === "prs" ? "changes" : "prs"));
             }}
             aria-pressed={mode === "prs"}
-            className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
               mode === "prs" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
             }`}
             title={t("变更请求（GitHub PR / GitLab MR）", "Change requests (PR / MR)")}
@@ -596,8 +596,8 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
           aria-pressed={localScopeOpen}
           aria-label={t("范围对比", "Scope diff")}
           title={t("对比分支分叉点或指定暂存/未提交范围", "Compare against a base branch fork point or scope")}
-          className={`rounded-md px-1.5 py-1 text-[10.5px] pointer-coarse:px-2 pointer-coarse:py-1.5 ${
-            localScopeOpen ? "bg-panel-strong font-medium text-ink" : "text-muted hover:bg-black/5 hover:text-ink"
+          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+            localScopeOpen ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
           }`}
         >
           {t("对比", "Diff")}
@@ -606,7 +606,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
           type="button"
           onClick={() => void pullRemote()}
           disabled={busy || !git?.upstream || git?.detached || groups.conflicts.length > 0}
-          className="ml-auto rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
+          className="ml-auto shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
           aria-label={t("拉取", "Pull")}
           aria-busy={busy || undefined}
           title={!git?.upstream ? t("没有上游分支，无法拉取", "No upstream branch to pull") : t("拉取", "Pull")}
@@ -618,7 +618,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
             type="button"
             onClick={() => void pushRemote(false)}
             disabled={busy || !git?.branch || git?.detached}
-            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
+            className="shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
             aria-label={t("推送到远端", "Push to remote")}
             aria-busy={busy || undefined}
             title={
@@ -636,7 +636,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
           type="button"
           onClick={() => void refreshAll()}
           disabled={fetching || busy}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-50 pointer-coarse:p-2"
+          className="shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-50 pointer-coarse:p-2"
           aria-label={t("刷新 Git 状态", "Refresh git status")}
           aria-busy={fetching || undefined}
           title={

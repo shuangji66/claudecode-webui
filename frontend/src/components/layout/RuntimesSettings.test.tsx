@@ -91,6 +91,20 @@ describe("RuntimesSettings 内置托管分区", () => {
     expect(container.textContent).not.toContain("/data/");
   });
 
+  it("已安装 / 重新安装 / 删除收在同一组，窄屏换行时整组下移不拆散", () => {
+    setSnap(snapshot());
+    render(<RuntimesSettings />);
+    const row = document.querySelector('[data-runtime="gh"]') as HTMLElement;
+    const del = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!;
+    const group = del.closest("div.flex-wrap") as HTMLElement;
+    expect(group).toBeTruthy();
+    expect(group.contains(screen.getAllByText("已安装").find((el) => group.contains(el))!)).toBe(true);
+    expect(Array.from(group.querySelectorAll("button")).map((b) => b.textContent)).toEqual([
+      "重新安装",
+      "删除",
+    ]);
+  });
+
   it("Python 库缺失时单独标安装，并给出「先装解释器」提示", () => {
     setSnap(
       snapshot([
