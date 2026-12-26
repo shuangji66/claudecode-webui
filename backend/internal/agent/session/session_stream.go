@@ -141,8 +141,12 @@ func (s *Session) handleLine(line []byte) {
 		// 时的值（连续两次 /clear 之后对不上），事后再读 CLISessionID() 则已经被覆盖。
 		// 路由（hub topic / manager 的键）迁完之后，这条会话的后续事件都按新 id 走——
 		// 见 CurrentID 与装配层的 id 解析。
+		sessionChangedInThisLine := false
 		if sid, ok := protocol.SessionIDOf(env.Raw); ok {
 			if changed, prev := s.noteCLISession(sid); changed {
+				sessionChangedInThisLine = true
+				// 换 id 后的新会话与上一轮的 result 无关，清掉交棒时间戳避免误推 busy。
+				s.resultAt.Store(0)
 				// 这条必须投到**旧** topic：订阅者还没搬（搬订阅是上层处理完这条之后
 				// 的事），按新 id 发就没人收得到。
 				s.emitTo(prev, KindSessionReplaced, map[string]any{"from": prev, "to": sid})
@@ -202,7 +206,9 @@ func (s *Session) handleLine(line []byte) {
 		// 刚结束一轮又来了一条 init：这是我们写进去的插话没赶上本轮，CLI 把它
 		// 当成新的一轮在跑。不认这个信号，界面会在整轮里显示「空闲」（发送按钮
 		// 而不是中断按钮），待发送队列也会被提前放出去。
-		if protocol.IsTurnInit(env.Raw) && s.State() == StateReady && s.justFinishedTurn() {
+		// /clear 换 id 的那条 init 绝不是插话交棒：上面 noteCLISession 已把 lastSessionChanged
+		// 记到本行，不能因 15s 窗口内的上一条 result 把空闲会话推回 busy 后永远不回落。
+		if protocol.IsTurnInit(env.Raw) && s.State() == StateReady && s.justFinishedTurn() && !sessionChangedInThisLine {
 			s.setState(StateBusy)
 		}
 		if cwd, ok := protocol.InitCwdOf(env.Raw); ok {
@@ -233,6 +239,12 @@ func (s *Session) handleLine(line []byte) {
 		// 插话并进了当前回合）。记下来，让后续那条 result 不被当成交棒。
 		if env.Type == protocol.TypeAssistant || env.Type == protocol.TypeStreamEvent {
 			s.noteContent()
+		}
+		if env.Type == protocol.TypeAssistant {
+			// 子代理调时间线写工具的 tool_use id 先落归属表（stdout 早于 MCP tools/call），
+			// 供 mcp-timeline 按 toolUseId 拒绝子代理改写主对话任务树。进程环境里自带
+			// CCWEB_DATA_DIR；为空（如纯内存测试）时不写盘。
+			NoteSubagentTimelineToolUse(s.subToolsDataDir(), s.CurrentID(), env.Raw)
 		}
 		s.emitCLI(env)
 	}

@@ -11,6 +11,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -589,4 +590,12 @@ func (s *Session) UpdateCwd(cwd string) {
 		return
 	}
 	s.currentCwd.Store(&c)
+}
+
+// subToolsDataDir 返回数据目录（用于记录子代理时间线工具 id，优先读环境变量 CCWEB_DATA_DIR）。
+func (s *Session) subToolsDataDir() string {
+	if v := os.Getenv("CCWEB_DATA_DIR"); v != "" {
+		return v
+	}
+	return ""
 }

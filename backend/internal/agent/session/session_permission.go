@@ -180,6 +180,10 @@ func (s *Session) claimPermission(requestID string) bool {
 			break
 		}
 	}
+	// 立即在 permMu 内写入 resolved 占位：否则第一笔 writeLine 阻塞在管道上（最长 10s）时，
+	// 第二个设备并发回包仍能通过 claim，导致同一 request_id 写进两笔 control_response。
+	// 写管道失败时由 unclaimPermission 删除占位，保留重试能力。
+	s.markResolvedLocked(requestID)
 	return true
 }
 
