@@ -437,14 +437,22 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   Bash/子代理/MCP 改的）。**只是把基线里已有的脏改动提交掉不算本轮编辑**（提交不改
   工作区文件）：对基线已有条目的提交路径要减掉基线增删并用基线 stamp 判断工作区是否
   真的动过，否则「上轮改、本轮只 commit」会把上一轮的文件挂在本轮轮末卡片上。
-  基线随每条会话落盘到 `CCWEB_DATA_DIR/turn-changes/<id>.json`（`gateway/turn_changes.go`，
-  快照含 stamp，见 `gitctl.TurnSnapshot` 的 `MarshalJSON`/`UnmarshalJSON`）：每轮 prompt
-  写 stdin 之前落盘基线，轮末第一次有人问时把算好的结果也写回；进程重启 / 会话进程被空闲
-  回收之后仍能拿到同一份答案（以前只在内存里、会话关闭即丢，用户报过「重启后 20 个文件
-  只显示 2 个」）。会话关闭只清内存（`evictTurnGit`），对话删除 / 清理残骸才删文件与
-  blob 目录（`dropTurnGit`）；`/clear` 换 id 时内存、状态文件与 blob 目录一起搬
-  （`moveTurnGit`）；新一轮在非仓库 / git 不可用时会删掉旧状态与 blob，免得沿用上一轮
-  结果。仓库根同样要先过 `gitRootAllowed`；不是仓库且没有内容捕获时接口回
+  **落盘的只有轮末冻结的结果**（`CCWEB_DATA_DIR/turn-changes/<id>.json`，`gateway/turn_changes.go`）：
+  会话回到 ready（`NoteSessionState` → `noteTurnEnded(sid, true)`）时由 `freezeTurnResult`
+  异步把这一轮的结果算好并冻结写盘，之后重开 / 重启只读这份结果。**轮初基线不落盘、
+  重启后也不拿它现算**：基线是那一轮开头的磁盘状态，落盘之后几天再拿它对现在的磁盘
+  算，得到的是「这段时间里所有人的累计改动」（用户报过：老对话的轮末卡片显示 529 个
+  文件 / +81663 −18956，那是 87 个提交的累计）。拦住这类老文件靠的是
+  `loadTurnGit` 的 `payload.Result == nil`（只落盘了轮初基线、没有冻结结果的条目一律
+  不认，回 `available:false`、前端退回工具推导），**不是版本号**——格式没变，
+  `turnGitFileVersion` 仍是 2，别为了「丢掉老文件」升它（带 result 的老文件结果仍然
+  有效）。会话关闭只清内存（`evictTurnGit`，**不清
+  `entry.id`**：轮末刚 ready、异步冻结还没跑完就关闭进程时结果仍要落盘），对话删除 /
+  清理残骸才删文件与 blob 目录（`dropTurnGit`）；`/clear` 换 id 时内存、状态文件与
+  blob 目录一起搬（`moveTurnGit`）；新一轮开始时删掉上一轮的结果与 blob（新一轮还没
+  冻结，这段时间里这条对话不该还报着上一轮的文件）。`persistTurnGit` 按 `entry.id`
+  写（`/clear` / 被新一轮顶掉 / 对话删除时改或清空它），所以迟到的异步冻结不会写到
+  新一轮名下。仓库根同样要先过 `gitRootAllowed`；不是仓库且没有内容捕获时接口回
   `available:false`，前端退回文件工具推导。
   **轮末结果只能在「这一轮已经结束」（会话回到 ready）之后算出来并冻结**
   （`turnGitEntry.ended`：`NoteSessionState` 在 ready 时置 true、在 busy/starting 时
@@ -463,7 +471,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `binary` / `oversized`（增删行归零），引用里带 `Digest`/`Size`，改前改后同为
   binary/oversized 也要靠它们区分有没有变化（别只按 Kind 判相同）。三类 blob 各有
   独立预算（基线脏文件副本 32MB、改前捕获 64MB、轮末内容源 64MB），互不挤占；
-  改前捕获那次落盘用 `BestEffort`（读循环回调里不 fsync），基线 / 轮末结果仍 durable。
+  轮末结果与内容源落盘是 durable，轮初的基线副本 / 改前捕获只在内存里（见上一条）。
   结果计算用独立的 `computeMu` 串行化，**不要拿 `entry.mu` 包住 git 子进程**（捕获
   回调跑在读循环上，会被拖住）。
 - **逐文件轮初 ↔ 轮末对比**（`gateway/turn_diff.go` + `gateway/textdiff.go`）：

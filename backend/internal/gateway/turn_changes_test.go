@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ccweb/backend/internal/gitctl"
 )
@@ -209,31 +211,119 @@ func TestTurnChangesFollowsSessionIDReplaceAndSurvivesCloseAndRestart(t *testing
 	}
 }
 
-// 轮初基线落盘、结果还没人来问过就重启：重启后能按落盘基线现算，且 stamp 还在
-// （基线里本来就脏的文件不能被算成本轮编辑）。
-func TestTurnChangesSurviveRestartFromPersistedBaseline(t *testing.T) {
+// 轮初基线不落盘、重启后也不拿它现算：那一轮还没冻结就重启了，重启后回
+// available:false（界面退回工具推导），不能拿轮初的基线去对现在的磁盘算——
+// 算出来的是「这几天里所有人的累计改动」（用户报过：老对话的轮末卡片显示
+// 529 个文件 / +81663 −18956，那是 87 个提交的累计）。
+func TestTurnChangesRestartBeforeFreezeDoesNotRecompute(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	repo := srv.d.ProjectsRoot
 	initTurnChangesRepo(t, repo)
-	if err := os.WriteFile(filepath.Join(repo, "old.txt"), []byte("pre\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	srv.NoteTurnStart("sess-restart", repo)
 	// 模拟模型用 Bash 直接改文件：没有 Edit/Write 工具调用，git 仍然看得到。
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// 还没人来问过（结果尚未落盘）就重启了。
+	// 这一轮还没结束（没冻结）就重启了：磁盘上没有落盘文件。
+	if _, err := os.Stat(srv.turnGitPath("sess-restart")); !os.IsNotExist(err) {
+		t.Fatalf("轮初基线不该落盘，stat err = %v", err)
+	}
 	fresh := New(srv.d, nil)
-	body := getTurnChanges(t, fresh, "sess-restart")
-	if !body.Available || body.Changes == nil {
-		t.Fatalf("重启后应能从落盘基线现算: %+v", body)
+	if body := getTurnChanges(t, fresh, "sess-restart"); body.Available || body.Changes != nil {
+		t.Fatalf("没冻结的轮重启后不该有结果: %+v", body)
 	}
-	if body.Changes.Total != 1 {
-		t.Fatalf("total = %d, files = %+v", body.Changes.Total, body.Changes.Files)
+}
+
+// 落盘文件里只有轮初基线、没有冻结结果（老版本落下的那种）：不能拿它现算。
+// 那份基线可能是几天前的，现算会把这段时间里的全部累计改动报成那一轮的编辑。
+func TestTurnChangesIgnoresBaselineOnlyFile(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	// 伪造一份「有基线、没有冻结结果」的落盘文件（版本号仍是当前的，靠缺 result 拦住）。
+	path := srv.turnGitPath("sess-legacy")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if a := body.Changes.Files[0]; a.Display != "a.txt" || a.Added != 1 || a.Removed != 0 {
-		t.Fatalf("a.txt = %+v, want +1", a)
+	legacy := `{"version":` + strconv.Itoa(turnGitFileVersion) + `,"cwd":` + strconv.Quote(repo) +
+		`,"bases":[{"is_repo":true,"root":` + strconv.Quote(repo) + `,"head":"deadbeef","entries":[]}]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 磁盘上有一大堆改动（模拟几天里别人提交的）：这份文件不能被拿来现算。
+	for i := 0; i < 5; i++ {
+		if err := os.WriteFile(filepath.Join(repo, "later"+strconv.Itoa(i)+".txt"), []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if body := getTurnChanges(t, srv, "sess-legacy"); body.Available || body.Changes != nil {
+		t.Fatalf("只有基线、没有冻结结果的落盘文件不该现算: %+v", body)
+	}
+}
+
+// 轮末冻结是异步的，而且落盘是它的唯一出口：**没人打开界面、甚至进程马上就被
+// 关闭**，这一轮的结果也要落盘。以前只在「第一次有人来问」时才算并写盘，轮末
+// 没人看、或者进程被回收，重启后就只剩退回工具推导。
+func TestTurnChangesFreezesAtTurnEndWithoutQuery(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	srv.NoteTurnStart("sess-end", repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finishTurn(t, srv, "sess-end")
+	// 进程在异步冻结还没跑完时就被回收（空闲回收 / 用户点停止）：清内存表，
+	// 但冻结结果仍要写盘。
+	srv.NoteSessionClosed("sess-end")
+
+	// 等异步冻结落盘（不等的话下面的断言会看到「还没写」）。
+	path := srv.turnGitPath("sess-end")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	fresh := New(srv.d, nil)
+	body := getTurnChanges(t, fresh, "sess-end")
+	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
+		t.Fatalf("轮末冻结应在没人查询时也落盘: %+v", body)
+	}
+	if f := body.Changes.Files[0]; f.Display != "a.txt" || f.Added != 1 {
+		t.Fatalf("a.txt = %+v", f)
+	}
+}
+
+// 上一轮还没冻结完，用户就发了下一轮：迟到的上一轮结果不能写到新一轮名下。
+func TestTurnChangesLateFreezeDoesNotOverwriteNextRound(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	srv.NoteTurnStart("sess-race", repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finishTurn(t, srv, "sess-race")
+	// 立刻开下一轮（此时上一轮的异步冻结可能还在跑）。
+	srv.NoteTurnStart("sess-race", repo)
+	finishTurn(t, srv, "sess-race")
+
+	// 新一轮没改任何东西：结果必须是 0 个文件，不能是上一轮的 a.txt。
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		body := getTurnChanges(t, srv, "sess-race")
+		if body.Available && body.Changes != nil {
+			if body.Changes.Total != 0 {
+				t.Fatalf("新一轮不该带着上一轮的改动: %+v", body.Changes.Files)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("新一轮的冻结结果没落盘: %+v", body)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

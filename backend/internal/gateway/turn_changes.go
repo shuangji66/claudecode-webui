@@ -30,12 +30,18 @@ import (
 // 由文件工具执行前的内容捕获兜底（turn_capture.go）；每个列出文件的轮初 / 轮末
 // 内容源一起保存，供逐文件 diff（turn_diff.go）。
 //
-// 基线（以及第一次来问时算好的结果、内容源）随每条会话落盘到
-// `<DataDir>/turn-changes/<会话 id>.json`（blob 在 `blobs/<会话 id>/`）：以前只在
-// 内存里，进程重启或会话进程被空闲回收之后就没有了，界面退回工具推导——模型用
-// Bash / 子代理改的文件全部消失（用户截图报过：一轮改了 20 个文件，重启后卡片
-// 只剩 2 个 Write 新建的）。落盘之后刷新页面、多设备、重启、重开历史对话都能
-// 拿到同一份答案；读不到 / 版本不认识时仍退回工具推导（`available:false`）。
+// 结果（以及每个文件的内容源）随每条会话落盘到 `<DataDir>/turn-changes/<会话 id>.json`
+// （blob 在 `blobs/<会话 id>/`）：以前只在内存里，进程重启或会话进程被空闲回收
+// 之后就没有了，界面退回工具推导——模型用 Bash / 子代理改的文件全部消失（用户
+// 截图报过：一轮改了 20 个文件，重启后卡片只剩 2 个新建的）。落盘之后刷新页面、
+// 多设备、重启、重开历史对话都能拿到同一份答案；读不到 / 版本不认识时仍退回工具
+// 推导（`available:false`）。
+//
+// **落盘的只有「轮末冻结的结果」**：轮初基线不落盘，重启后也不拿它现算。基线是
+// 那一轮开头的磁盘状态，等用户几天后打开这条老对话再拿它对现在的磁盘算，算出来
+// 的是「这段时间里所有人的累计改动」（用户报过：老对话的轮末卡片显示 529 个文件
+// / +81663 −18956，那是从 12-18 到 12-28 的 87 个提交）。所以结果在会话回到 ready
+// 的那一刻就异步算好并冻结（freezeTurnResult），之后只读这份冻结结果。
 
 // turnGitTimeout 是捕获/对比基线的 git 调用上限：轮末卡片不能无限等。
 const turnGitTimeout = 8 * time.Second
@@ -48,9 +54,18 @@ const turnGitTimeout = 8 * time.Second
 const turnGitDirName = "turn-changes"
 
 // turnGitFileVersion 是落盘格式的版本；认不出的版本按「没有基线」处理。
+//
+// **格式没变，不要为「丢掉老文件」升它**：拦住那些被算成累计改动的老文件靠的是
+// `loadTurnGit` 里的 `payload.Result == nil`（只落盘了轮初基线、没有冻结结果的
+// 条目一律不认），不是版本号。带 result 的老文件结果仍然有效，升版本只会把它们
+// 一起作废。
 const turnGitFileVersion = 2
 
 type turnGitEntry struct {
+	// id 是这条条目当前挂在内存表里的会话 id（`/clear` 换 id 时由 moveTurnGit 改，
+	// 被新一轮顶掉 / 对话删除时清空表示丢弃）。落盘以它为准，不能用调用方手里那份
+	// 可能已经过期的 id：异步冻结晚回来时旧 id 已经不属于它了。由 turnGitMu 保护。
+	id    string
 	cwd   string
 	bases []gitctl.TurnSnapshot
 
@@ -75,21 +90,18 @@ type turnGitEntry struct {
 	captures  map[string]turnContentRef
 }
 
-// turnGitFile 是一条会话落盘的「最近一轮基线 + 内容捕获 + 已算好的结果」。
+// turnGitFile 是一条会话落盘的「最近一轮已冻结的结果」。
 //
-// 基线在每轮 prompt 写进 stdin 之前写盘；轮末第一次有人来问时把算出的结果、
-// 每个文件的内容源一起写回——重启后直接沿用那份结果与 diff（与内存缓存「第一次
-// 来问时」同一口径，不会因为之后手动改了磁盘而把这一轮的答案改掉）。只有基线、
-// 还没算过结果的条目（轮末没人开着界面就重启了）按基线现算一次。
+// **只存结果与内容源，不存基线**：基线是那一轮开头的磁盘状态，落盘之后等几天再
+// 拿它对现在的磁盘现算，算出来的就是「这段时间里的全部累计改动」（用户报过：
+// 老对话的轮末卡片显示 529 个文件 / +81663 −18956，那是 87 个提交的累计）。结果
+// 在会话回到 ready 那一刻就由 freezeTurnResult 算好并冻结写回，之后重开 / 重启
+// 只读这份冻结结果；读不到就退回工具推导（`available:false`），不再有「现算」。
 type turnGitFile struct {
-	Version   int                       `json:"version"`
-	Cwd       string                    `json:"cwd"`
-	Bases     []gitctl.TurnSnapshot     `json:"bases"`
-	BaseFiles map[string]turnContentRef `json:"base_files,omitempty"`
-	Captures  map[string]turnContentRef `json:"captures,omitempty"`
-	Done      bool                      `json:"done,omitempty"`
-	Result    *gitctl.TurnResult        `json:"result,omitempty"`
-	Sources   []turnFileSource          `json:"sources,omitempty"`
+	Version int                `json:"version"`
+	Cwd     string             `json:"cwd"`
+	Result  *gitctl.TurnResult `json:"result"`
+	Sources []turnFileSource   `json:"sources,omitempty"`
 }
 
 // turnGitValidID 判定会话 id 能不能直接当文件名用。
@@ -119,65 +131,59 @@ func (s *Server) turnGitPath(id string) string {
 	return filepath.Join(dir, turnGitDirName, id+".json")
 }
 
-// persistTurnGit 把一条会话当前的基线（及内容捕获 / 已算好的结果）落盘。
+// persistTurnGit 把一条会话已冻结的轮末结果（含内容源）落盘。
 //
-// 只在内存表里还是这一份条目（或内存表里没有它，即刚从磁盘恢复来算的）时才写：
-// 并发的旧一轮计算晚回来时不能把用户刚发起的下一轮的基线盖回旧一轮。
-// 没有基线也没有捕获（不是仓库 / git 不可用）时删掉旧文件：新一轮不能沿用上一轮
-// 的结果。durable 为 false 时只做原子替换、不 fsync（捕获回调在读循环上，详见
-// captureTurnPath）；基线 / 轮末结果必须 durable。
-func (s *Server) persistTurnGit(id string, entry *turnGitEntry, durable bool) {
+// 只写 `entry.done` 的条目：轮初（还没算完）的基线**不落盘**——它是那一轮开头的
+// 磁盘状态，落盘之后在几天后重启 / 重开时拿来对现在的磁盘算，得到的是「这段
+// 时间里所有人的累计改动」。没冻结之前重启就退回工具推导，宁可少一张卡也不报
+// 别人的改动。
+//
+// 写到 `entry.id`（当前挂着的会话 id，`/clear` 换 id 时由 moveTurnGit 改）而不是
+// 调用方手里那份：轮末冻结是异步的，晚回来时旧 id 可能已经不属于它了。
+// `entry.id` 为空（被新一轮顶掉 / 对话已删除）时不写。
+func (s *Server) persistTurnGit(entry *turnGitEntry) {
+	if entry == nil {
+		return
+	}
+	s.turnGitMu.Lock()
+	id := entry.id
+	cur := s.turnGit[id]
+	s.turnGitMu.Unlock()
+	if id == "" {
+		return
+	}
+	// 内存表里已经有**另一份**条目（用户发起了下一轮）：这一份是上一轮的迟到
+	// 结果，不能把新结果盖掉。内存表为空（会话关闭回收过）时仍允许写：轮末那一刻
+	// 算好的结果对这条对话仍然有效。
+	if cur != nil && cur != entry {
+		return
+	}
 	path := s.turnGitPath(id)
 	if path == "" {
 		return
 	}
-	if entry != nil {
-		s.turnGitMu.Lock()
-		cur := s.turnGit[id]
-		s.turnGitMu.Unlock()
-		if cur != nil && cur != entry {
-			return
-		}
-	}
-	if entry == nil {
-		s.removeTurnGitFile(id, path)
+	entry.mu.Lock()
+	if !entry.done {
+		entry.mu.Unlock()
 		return
 	}
-	payload := turnGitFile{Version: turnGitFileVersion, Cwd: entry.cwd, Bases: entry.bases}
-	entry.mu.Lock()
-	if entry.done {
-		res := entry.result
-		payload.Done = true
-		payload.Result = &res
+	res := entry.result
+	payload := turnGitFile{
+		Version: turnGitFileVersion,
+		Cwd:     entry.cwd,
+		Result:  &res,
 	}
 	if len(entry.sources) > 0 {
 		payload.Sources = append([]turnFileSource(nil), entry.sources...)
 	}
-	if len(entry.baseFiles) > 0 {
-		payload.BaseFiles = make(map[string]turnContentRef, len(entry.baseFiles))
-		for k, v := range entry.baseFiles {
-			payload.BaseFiles[k] = v
-		}
-	}
-	if len(entry.captures) > 0 {
-		payload.Captures = make(map[string]turnContentRef, len(entry.captures))
-		for k, v := range entry.captures {
-			payload.Captures[k] = v
-		}
-	}
 	entry.mu.Unlock()
-	if len(payload.Bases) == 0 && len(payload.Captures) == 0 && !payload.Done {
-		s.removeTurnGitFile(id, path)
-		return
-	}
 	if err := atomicfile.WriteJSON(path, payload, atomicfile.Options{
-		MkdirPerm:  0o700,
-		Perm:       0o600,
-		Prefix:     ".turn-changes-",
-		BestEffort: !durable,
+		MkdirPerm: 0o700,
+		Perm:      0o600,
+		Prefix:    ".turn-changes-",
 	}); err != nil {
 		// 落盘失败只降级成「重启后退回工具推导」，不影响这一轮正在看的卡片。
-		s.log.Printf("写入轮末 git 基线 %s 失败: %v", id, err)
+		s.log.Printf("写入轮末 git 结果 %s 失败: %v", id, err)
 	}
 }
 
@@ -187,8 +193,9 @@ func (s *Server) removeTurnGitFile(id, path string) {
 	}
 }
 
-// loadTurnGit 从磁盘恢复一条会话的基线/结果/内容源（进程重启或会话进程回收之后
-// 内存表是空的）。读不到 / 解析失败 / 版本不认识一律按「没有基线」处理。
+// loadTurnGit 从磁盘恢复一条会话已冻结的轮末结果（进程重启或会话进程回收之后
+// 内存表是空的）。读不到 / 解析失败 / 版本不认识 / 没有冻结结果一律按「没有」
+// 处理——**不会**拿磁盘上的东西去对现在的磁盘现算。
 func (s *Server) loadTurnGit(id string) *turnGitEntry {
 	path := s.turnGitPath(id)
 	if path == "" {
@@ -202,26 +209,17 @@ func (s *Server) loadTurnGit(id string) *turnGitEntry {
 	if err := json.Unmarshal(b, &payload); err != nil {
 		return nil
 	}
-	if payload.Version != turnGitFileVersion || payload.Cwd == "" {
-		return nil
-	}
-	if len(payload.Bases) == 0 && len(payload.Captures) == 0 {
+	if payload.Version != turnGitFileVersion || payload.Cwd == "" || payload.Result == nil {
 		return nil
 	}
 	entry := &turnGitEntry{
-		cwd:       payload.Cwd,
-		bases:     payload.Bases,
-		baseFiles: payload.BaseFiles,
-		captures:  payload.Captures,
-		// 从磁盘恢复出来的条目已经没有活跃的会话在跑这一轮（进程重启 / 会话回收），
-		// 允许按基线现算。
-		ended:  true,
-		budget: turnBudget{left: turnCaptureMaxTotalBytes},
-	}
-	if payload.Done && payload.Result != nil {
-		entry.done = true
-		entry.result = *payload.Result
-		entry.sources = payload.Sources
+		id:      id,
+		cwd:     payload.Cwd,
+		done:    true,
+		ended:   true,
+		result:  *payload.Result,
+		sources: payload.Sources,
+		budget:  turnBudget{left: turnCaptureMaxTotalBytes},
 	}
 	return entry
 }
@@ -229,8 +227,7 @@ func (s *Server) loadTurnGit(id string) *turnGitEntry {
 // lookupTurnGit 取一条会话的轮末 git 条目：先看内存，没有再读磁盘。
 //
 // 磁盘上的条目**不塞回内存表**：它只在这次请求里用，内存表仍只跟本进程拍过基线
-// 的会话走（会话关闭时回收）。打开多少条历史对话都不会把它撑大；算出的结果
-// 直接写回磁盘，下次再问从磁盘读到 done 的那份。
+// 的会话走（会话关闭时回收）。打开多少条历史对话都不会把它撑大。
 func (s *Server) lookupTurnGit(id string) *turnGitEntry {
 	s.turnGitMu.Lock()
 	entry := s.turnGit[id]
@@ -322,6 +319,8 @@ func (s *Server) turnRepoBases(cwd string) []gitctl.TurnSnapshot {
 //
 // 必须**同步**拍：写进 stdin 之后模型随时可能开始改文件，晚一步基线就包含
 // 了本轮自己的改动。非仓库 / git 失败时存一份不可用基线，前端自动退回工具推导。
+//
+// 基线**只在内存里**：不落盘，也不允许重启后拿它现算（见文件头）。
 func (s *Server) NoteTurnStart(id, cwd string) {
 	if id == "" || cwd == "" {
 		return
@@ -331,6 +330,7 @@ func (s *Server) NoteTurnStart(id, cwd string) {
 	// 把主仓根也拍一份基线（roots 去重）。
 
 	entry := &turnGitEntry{
+		id:        id,
 		cwd:       cwd,
 		bases:     bases,
 		baseFiles: make(map[string]turnContentRef),
@@ -339,8 +339,10 @@ func (s *Server) NoteTurnStart(id, cwd string) {
 		ended:  false,
 		budget: turnBudget{left: turnCaptureMaxTotalBytes},
 	}
-	// 每会话只保留最近一轮：上一轮的 blob 目录先清掉（状态文件随后被新基线覆盖）。
+	// 每会话只保留最近一轮：上一轮的 blob 目录先清掉，上一轮落盘的结果也删掉
+	// （新一轮还没冻结，这段时间里这条对话不该还报着上一轮的文件）。
 	s.removeTurnBlobs(id)
+	s.removeTurnGitFile(id, s.turnGitPath(id))
 	// 基线里已经脏 / 未跟踪的文件：轮初内容不在 HEAD 里，先各存一份副本，供轮末
 	// diff 的「改前」侧使用。用独立预算：脏工作区再多也不能吃掉本轮捕获 / 对比的额度。
 	baseBudget := &turnBudget{left: turnBaseMaxTotalBytes}
@@ -357,18 +359,20 @@ func (s *Server) NoteTurnStart(id, cwd string) {
 	if s.turnGit == nil {
 		s.turnGit = make(map[string]*turnGitEntry)
 	}
+	// 上一轮还没冻结完就被这一轮顶掉：把它的 id 清掉，让迟到的冻结不再写盘
+	// （否则会把上一轮的结果写到这一轮名下）。
+	if prev := s.turnGit[id]; prev != nil {
+		prev.id = ""
+	}
 	s.turnGit[id] = entry
 	s.turnGitMu.Unlock()
-	// 随即落盘：进程重启 / 会话进程被回收之后，轮末改动卡还能按这份基线算
-	// 「这一轮改了哪些文件」。以前只在内存里，重启后卡片退回工具推导、只剩
-	// Write/Edit 看得见的那几个文件。
-	s.persistTurnGit(id, entry, true)
 }
 
 // noteTurnEnded 标记这条会话当前这一轮是否已经结束（会话回到 ready 为结束，
 // busy / starting 为进行中）。
 //
-// 只改内存里的当前条目：磁盘条目在加载时本来就按「已结束」处理（见 loadTurnGit）。
+// 回到 ready 时**立刻把结果算好并冻结落盘**（见 freezeTurnResult）：落盘只存
+// 结果，不存基线，所以这一刻不算，重启 / 重开之后就没有答案了。
 func (s *Server) noteTurnEnded(id string, ended bool) {
 	if id == "" {
 		return
@@ -382,14 +386,52 @@ func (s *Server) noteTurnEnded(id string, ended bool) {
 	entry.mu.Lock()
 	entry.ended = ended
 	entry.mu.Unlock()
+	if ended {
+		// 异步算：轮末那一刻这条会话的读循环 / 事件回调不能被 git 子进程挡住
+		// （CaptureTurnSnapshot 可能跑好几秒）。turnGitResult 里的 computeMu 会
+		// 串行化，前端来问时等着同一把锁即可。
+		go s.freezeTurnResult(entry)
+	}
+}
+
+// freezeTurnResult 在轮末（会话回到 ready）把这一轮的结果算出来并冻结。
+//
+// 一定要在轮末就算：落盘的只有结果，这一刻不算就永远没有答案（重启 / 重开之后
+// 只能退回工具推导）。算不出来（git 失败）就什么都不落盘，让界面退回工具推导。
+func (s *Server) freezeTurnResult(entry *turnGitEntry) {
+	if entry == nil {
+		return
+	}
+	// turnGitResult 成功时自己会落盘（含「这一轮零改动」的结果，那是合法答案）。
+	if _, ok := s.turnGitResult(entry); ok {
+		return
+	}
+	entry.mu.Lock()
+	// 已经在算了 / 又被新一轮顶掉：什么都不做。
+	if entry.done || !entry.ended {
+		entry.mu.Unlock()
+		return
+	}
+	bases, captures := len(entry.bases), len(entry.captures)
+	entry.mu.Unlock()
+	if bases == 0 && captures == 0 {
+		// 非仓库且没有任何捕获（git 不可用）：删掉上一轮留下的结果，不落盘。
+		s.turnGitMu.Lock()
+		id := entry.id
+		s.turnGitMu.Unlock()
+		if id != "" {
+			s.removeTurnGitFile(id, s.turnGitPath(id))
+		}
+	}
+	// bases > 0 却没算出结果 = git 调用失败：不冻结、不落盘，界面退回工具推导。
 }
 
 // turnGitResult 取（并缓存）这条会话最近一轮的 git 改动。
 //
-// 缓存的是「第一次来问时」的结果：同一轮多开几个设备/重连各问一次只跑一遍 git，
-// 而且不会因为之后手动改了磁盘而把这一轮的答案改掉。算完立即写回落盘文件，
-// 进程重启后直接沿用这份结果。
-func (s *Server) turnGitResult(id string, entry *turnGitEntry) (*gitctl.TurnResult, bool) {
+// 结果在会话回到 ready 时就由 freezeTurnResult 算好并冻结（见 noteTurnEnded），
+// 这里多数时候只是读那份冻结结果；轮末那次异步还没跑完时这里等着同一把
+// computeMu，不会算两遍。算完立即写回落盘文件，进程重启后直接沿用这份结果。
+func (s *Server) turnGitResult(entry *turnGitEntry) (*gitctl.TurnResult, bool) {
 	if entry == nil {
 		return nil, false
 	}
@@ -418,6 +460,11 @@ func (s *Server) turnGitResult(id string, entry *turnGitEntry) (*gitctl.TurnResu
 		return nil, false
 	}
 	entry.mu.Unlock()
+	// blob 目录按会话 id 定位（读改前副本 / 存改后内容）：这里现读一次，别用调用方
+	// 手里那份——`/clear` 换 id 之后旧 id 的目录已经不在了。
+	s.turnGitMu.Lock()
+	id := entry.id
+	s.turnGitMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), turnGitTimeout)
 	results := make([]gitctl.TurnResult, 0, len(entry.bases))
@@ -456,7 +503,7 @@ func (s *Server) turnGitResult(id string, entry *turnGitEntry) (*gitctl.TurnResu
 	entry.done = true
 	res := entry.result
 	entry.mu.Unlock()
-	s.persistTurnGit(id, entry, true)
+	s.persistTurnGit(entry)
 	return &res, true
 }
 
@@ -515,7 +562,7 @@ func (s *Server) handleSessionTurnChanges(w http.ResponseWriter, r *http.Request
 		writeErr(w, "该目录属于一个更大的 Git 仓库，而它在授权工作区之外", http.StatusForbidden)
 		return
 	}
-	res, ok := s.turnGitResult(id, entry)
+	res, ok := s.turnGitResult(entry)
 	if !ok {
 		writeJSON(w, map[string]any{"available": false})
 		return
@@ -531,6 +578,9 @@ func (s *Server) handleSessionTurnChanges(w http.ResponseWriter, r *http.Request
 // evictTurnGit 在会话进程关闭（空闲回收 / 崩溃）时只清内存表，不动落盘文件：
 // 重开这条对话 / 重启服务之后轮末改动卡还要用它；内存表也不因历史会话越攒越大
 // （下次请求按需从磁盘读回来）。
+//
+// **不清 `entry.id`**：轮末刚 ready、异步冻结还没跑完就关闭进程（用户点停止、
+// 崩溃）时，那份冻结的结果仍然该落盘——落盘的只有结果，这一刻不写就永远没了。
 func (s *Server) evictTurnGit(id string) {
 	if id == "" {
 		return
@@ -540,7 +590,7 @@ func (s *Server) evictTurnGit(id string) {
 	s.turnGitMu.Unlock()
 }
 
-// dropTurnGit 删掉一条会话的轮末 git 基线/结果/内容 blob（内存 + 落盘）。
+// dropTurnGit 删掉一条会话的轮末 git 结果/内容 blob（内存 + 落盘）。
 //
 // 只在对话被删除 / 清理残骸时调用；会话进程关闭走 evictTurnGit
 // （落盘文件要留着，否则重启或空闲回收后卡片又退回工具推导）。
@@ -549,6 +599,9 @@ func (s *Server) dropTurnGit(id string) {
 		return
 	}
 	s.turnGitMu.Lock()
+	if entry := s.turnGit[id]; entry != nil {
+		entry.id = ""
+	}
 	delete(s.turnGit, id)
 	s.turnGitMu.Unlock()
 	if path := s.turnGitPath(id); path != "" {
@@ -557,7 +610,7 @@ func (s *Server) dropTurnGit(id string) {
 	s.removeTurnBlobs(id)
 }
 
-// moveTurnGit 在 `/clear` 换 id 时把基线/结果/内容 blob 一起搬过去（内存 + 落盘）。
+// moveTurnGit 在 `/clear` 换 id 时把结果/内容 blob 一起搬过去（内存 + 落盘）。
 func (s *Server) moveTurnGit(from, to string) {
 	if from == "" || to == "" || from == to {
 		return
@@ -569,8 +622,11 @@ func (s *Server) moveTurnGit(from, to string) {
 	if ok {
 		delete(s.turnGit, from)
 		if !taken {
+			entry.id = to
 			s.turnGit[to] = entry
 			moved = true
+		} else {
+			entry.id = ""
 		}
 	}
 	s.turnGitMu.Unlock()

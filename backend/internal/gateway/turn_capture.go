@@ -410,14 +410,6 @@ func (s *Server) captureTurnPath(sid, rawPath string) {
 	}
 	entry.captures[canonical] = ref
 	entry.mu.Unlock()
-	// 条目已经被新一轮替换掉（或会话关闭回收）时不写盘：旧一轮的捕获没有意义。
-	s.turnGitMu.Lock()
-	cur := s.turnGit[sid]
-	s.turnGitMu.Unlock()
-	if cur != entry {
-		return
-	}
-	// 捕获发生在读循环的帧回调里：这一次只做原子替换、跳过 fsync（丢了也只影响
-	// 重启后的对比内容，不影响卡片列表）；轮末结果落盘仍是 durable。
-	s.persistTurnGit(sid, entry, false)
+	// **这里不落盘**：轮初的捕获（以及基线）只在内存里，落盘的只有轮末冻结的
+	// 结果（见 turn_changes.go 的 persistTurnGit / freezeTurnResult）。
 }

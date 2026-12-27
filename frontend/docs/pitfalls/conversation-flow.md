@@ -847,17 +847,19 @@
         全部丢掉（**「已编辑」闪现一下之后自动隐藏**，实测 2026-12-18；那一轮还
         提交了多个 commit）。后端同时兜底：`turnGitEntry.ended` 只在会话回到 ready
         之后才允许算并落盘，轮中查询回 `available:false` 不冻结（`gateway/turn_changes.go`）。
-      - git 侧基线**随每条会话落盘**（`gateway/turn_changes.go` 写
-        `CCWEB_DATA_DIR/turn-changes/<id>.json`，快照含 `size/mtime` stamp）：每轮 prompt
-        写进 stdin 之前落盘基线，轮末第一次有人问时把算好的结果一起写回。进程重启 /
-        会话进程被空闲回收 / 重开历史对话之后都能拿到同一份答案——以前基线只在内存里、
-        会话关闭即丢，重启后卡片退回工具推导，只剩 Write/Edit 看得见的文件（用户截图
-        报过「一轮改了 20 个文件，重启后只剩 2 个新建」）。会话关闭只清内存，对话删除 /
-        清理残骸才删落盘文件与 blob 目录；`/clear` 换 id 时内存、状态文件与 blob 目录一起搬
-        （`NoteSessionReplaced`）；新一轮换了仓库状态（非仓库 / git 不可用）会删掉旧文件
-        与 blob，不能沿用上一轮结果。不是仓库且没有捕获 / 没有基线时仍回
-        `available:false`，不是错误、不弹提示。基线必须在 **prompt 写进 stdin 之前**
-        同步拍（写进去之后模型随时可能开始改文件）。
+      - git 侧**只落盘轮末冻结的结果**（`gateway/turn_changes.go` 写
+        `CCWEB_DATA_DIR/turn-changes/<id>.json`）：会话回到 ready 时由
+        `freezeTurnResult` 异步把这一轮的结果算好并冻结写盘，之后重开 / 重启只读
+        这份结果。**轮初基线不落盘、重启后也不拿它现算**——基线是那一轮开头的磁盘
+        状态，几天后再拿它对现在的磁盘算，得到的是「这段时间里所有人的累计改动」
+        （用户截图报过：老对话的轮末卡片显示 529 个文件 / +81663 −18956，那是 87 个
+        提交的累计）。拦住只落盘了基线、没有 `result` 的老文件靠的是 `loadTurnGit`
+        的 `payload.Result == nil`（回 `available:false`，不是错误、不弹提示），
+        **不是版本号**（`turnGitFileVersion` 仍是 2，别为丢掉老文件升它）。会话关闭只清
+        内存，对话删除 / 清理残骸才删落盘文件与 blob 目录；`/clear` 换 id 时内存、
+        状态文件与 blob 目录一起搬（`NoteSessionReplaced`）；新一轮开始时删掉上一轮的
+        结果与 blob，不能沿用上一轮结果。基线仍必须在 **prompt 写进 stdin 之前**同步拍
+        （写进去之后模型随时可能开始改文件），但只活在内存里。
       回归：`turnChangesPresence.test.ts` + `useTurnChangesPresent.test.ts` +
       `gitTurnChanges.test.ts` + `useGitTurnChanges.test.ts` +
       `gitctl/turn_test.go` + `gateway/turn_changes_test.go`（含工作区根开会话、

@@ -255,7 +255,7 @@ func (s *Server) handleSessionTurnDiff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "该目录属于一个更大的 Git 仓库，而它在授权工作区之外", http.StatusForbidden)
 		return
 	}
-	if _, ok := s.turnGitResult(id, entry); !ok {
+	if _, ok := s.turnGitResult(entry); !ok {
 		writeJSON(w, map[string]any{"kind": "unavailable", "path": rawPath})
 		return
 	}
