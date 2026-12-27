@@ -105,7 +105,7 @@ export function SearchSettings() {
     // 表单里的「保存 / 清除密钥」是同一件事的第三种说法（见下面的说明文字）。
     <div className="mb-5">
       <Collapsible
-        title={t("内置搜索（DeepSeek + 免费引擎）", "Built-in search (DeepSeek + free engines)")}
+        title={t("内置搜索（ccweb-web）", "Built-in search (ccweb-web)")}
         icon={<IconGlobe size={13} />}
         summary={summary}
         tone="muted"

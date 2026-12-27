@@ -48,11 +48,11 @@ beforeEach(() => {
 });
 
 describe("ImageSettings 内置生图", () => {
-  it("默认折叠且默认停用：不选模型时摘要写「默认停用」", () => {
+  it("默认折叠且未就绪：不选模型时摘要写「未就绪」", () => {
     render(<ImageSettings />);
     const header = screen.getByRole("button", { name: /内置生图/ });
     expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(header).toHaveTextContent("默认停用");
+    expect(header).toHaveTextContent("未就绪");
     expect(screen.queryByRole("button", { name: "生图模型" })).toBeNull();
   });
 

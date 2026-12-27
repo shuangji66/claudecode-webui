@@ -65,7 +65,7 @@ export function BrowserSettings() {
   return (
     <div className="mb-5">
       <Collapsible
-        title={t("内置浏览器（Playwright）", "Built-in browser (Playwright)")}
+        title={t("内置浏览器（ccweb-browser）", "Built-in browser (ccweb-browser)")}
         icon={<IconMonitor size={13} />}
         summary={summary}
         tone="muted"

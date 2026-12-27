@@ -78,7 +78,7 @@ export function OfficeSettings() {
   return (
     <div className="mb-5">
       <Collapsible
-        title={t("内置 Office（LibreOffice）", "Built-in Office (LibreOffice)")}
+        title={t("内置 Office（ccweb-office）", "Built-in Office (ccweb-office)")}
         icon={<IconFileText size={13} />}
         summary={summary}
         tone="muted"

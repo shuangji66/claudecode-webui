@@ -66,7 +66,7 @@ export function ImageSettings() {
   const summary = !settings
     ? ""
     : !configured
-      ? t("默认停用", "Disabled by default")
+      ? t("未就绪", "Not ready")
       : mcpServer?.disabled
         ? t("已停用", "Disabled")
         : t("已就绪", "Ready");
@@ -90,7 +90,7 @@ export function ImageSettings() {
   return (
     <div className="mb-5" data-mcp-card="image">
       <Collapsible
-        title={t("内置生图", "Built-in image generation")}
+        title={t("内置生图（ccweb-image）", "Built-in image generation (ccweb-image)")}
         icon={<IconImage size={13} />}
         summary={summary}
         tone="muted"
