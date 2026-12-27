@@ -6,7 +6,7 @@
 
 - **统一发生在门面层，不动底层安装器**：Node/Python/库（`runtimebin`）、bubblewrap（`sandboxbin`）、
   浏览器（`browserbin`）、Office 引擎与字体（`officebin`）各有验证过的下载器与后台任务状态机，**不要合并底层 Manager**。
-  统一适配在 `internal/runtimereg`（十一项：`sandbox / node / python / libs / browser / office / fonts / gh / glab / lark-cli / dws`），
+  统一适配在 `internal/runtimereg`（十一项：`sandbox / node / python / libs / browser / office / fonts / gh / glab / lark-cli / dws / wecom-cli`），
   HTTP 门面在 `internal/gateway/runtimes_registry_api.go`。
 - **旧接口不能删**：`/api/browser`、`/api/office`、`/api/runtimes`、`/api/sandbox` 仍被 MCP 页状态卡
   （`BrowserSettings` / `OfficeSettings` 读 kernels / backend / venv）和首屏横幅读。运行时页改走
@@ -83,11 +83,50 @@
   与 `dws` 下，写入标记文件 `.ccweb-managed`；卸载只删带该标记的目录，绝不删用户手建的同名技能。
   lark 子指南用 `<绝对路径> skills read <name>` 读；dws 子指南目录通过 `SetAddDirs` 加 `--add-dir`。
   运行中的会话不会热更新 PATH/沙箱参数，技能里写的是**绝对路径**因此不受影响。
-- **入口分工**：运行时页只管 CLI 二进制的安装/更新/删除（行内只给「去连接账号」跳转）；账号关联与登录授权在
-  **MCP 页「官方连接器」折叠块顶部**（`ConnectorCLIAuthRow`），复用设备流授权，不依赖活跃会话。
+- **入口分工**：运行时页只管 CLI 二进制的安装/更新/删除（行内不放账号状态、不放跳转提示）；账号关联与登录授权在
+  **MCP 页「官方连接器」折叠块顶部**（`ConnectorCLIAuthRow`），复用设备流/扫码授权，不依赖活跃会话。
 - **托管技能只读且用稳定软链路径**：`lark-cli` / `dws` 入口 SKILL.md 带 `.ccweb-managed` 标记，通用 `skills.Save` / `skills.Delete`
   对它返回 `ErrReadOnly`（连接器后台用 `WriteManaged` / `RemoveManaged` 写删），且技能里写 `<root>/current/...`
   软链路径——**升级切版本只改 `current` 软链，已安装的旧会话技能路径绝不会因 `pruneOld` 删旧版本而失效**。
   飞书 `skills list` 由后台异步预取写入索引（不在 HTTP 请求里同步 spawn 阻塞接口）；dws 在 staging 自检时预跑一次
   只读 `auth status` 把 `.so` 相邻运行时库释放到版本目录，避免沙箱内只读目录写失败。账号状态首查异步返回 `checking`，
   前端轮询必须有 15s 上限并提供「刷新状态」按钮。
+
+## 企业微信 CLI（wecom-cli）补充约定
+
+- **二进制从 npm 平台包解原生 ELF，不经 node wrapper**：`@wecom/cli-linux-<arch>` 里直接有 `bin/wecom-cli`
+  （Rust 单二进制），用它而不是主包的 `bin/wecom.js`（后者依赖托管 node 且多一层 spawn）。
+- **凭据隔离**：`credentials.enc` 与本地兜底密钥 `.encryption_key` 都落在 `WECOM_CLI_CONFIG_DIR` 下
+  （源码 `auth/store.rs` 与 `auth/crypto/keystore.rs` 均走 `default_home_dir()`），宿主无 secret-service
+  keyring 时会自动降级为文件密钥，NAS 可用。`WECOM_CLI_ACCESS_TOKEN` 从继承环境里剥掉防串号。
+- **扫码授权前端直接用链接画 SVG 二维码（不落盘 PNG）**：`wecom-cli auth init --noninteractive --no-browser`
+  （**绝不加 `--output-qrcode`**：加的话 CLI 会调用 `wecom-fs` 写文件，放到凭据目录会被它的路径 deny 规则以
+  `893006` 拒绝并在 0.02s 内秒退，错误 JSON 打在 stdout！）。不传该参数时 stdout 干净输出一行
+  `https://work.weixin.qq.com/...` 链接（域名白名单只放行 `work.weixin.qq.com`），前端复用 BOT 扫码弹窗同一套
+  `lib/qr.ts` 的 `qrSvg(auth_url)` 在浏览器端直接画 SVG 二维码（与 BotScanBindDialog 同源）。换机器人 = 重扫。
+  **注意 `wecom-cli` 的错误 JSON（如 PermissionError 893006）打在 stdout 而非 stderr**，失败诊断解析 stdout 也要看。
+- **退出登录是清本地凭据文件**：wecom-cli 没有 `auth logout`（官方也未提供服务端撤销接口），`sign_out` 只删
+  `WECOM_CLI_CONFIG_DIR` 下的 `credentials.enc` / `bot.enc` / `token.enc`，并在界面明确告知服务端机器人未被删除。
+- **子指南技能不在 npm 里**：官方仓库 `WecomTeam/wecom-cli` 固定 commit tarball（`codeload.github.com`）下载，
+  必须核 `wecomSkillsArchiveSHA256` 并拒绝含 `..` 段的路径；`errcode 853004` 在技能里明确指引为「token 刷新写盘失败」
+  而非授权失效，指引模型申请越沙箱重试而不是让用户反复重扫。
+
+## 连接器只读 Bash 预放行与手动凭据约定
+
+- **CLI 只读命令预放行必须同时满足三道闸**：① 沙箱总开关开启且托管 bwrap 可用；② 会话权限档位是「工作区内修改」（`workspaceEdit`）；
+  ③ 该 CLI **已经安装**（未安装不生成规则）。规则只放查询类子命令（`auth show/status`、`skills read/list`、查询列表/详情等），
+  绝不放 `send/create/update/delete/cancel/import` 等写命令。**沙箱一关立即返回空列表**，不留「无沙箱免审批」。
+- **规则经 `--allowedTools` 下发，且格式必须是 `Bash(<绝对路径> <子命令前缀>:*)`**：Claude Code 2.1.358 实测——
+  `settings.permissions.allow` 数组里的带空格 Bash 规则**不生效**（仍弹 can_use_tool），`Bash(cmd:*)`（整个二进制全放行）
+  才过宽（会把 send/delete 等写子命令一起放掉）；`Bash(bin auth show:*)` 实测生效免审批，而缺冒号的 `Bash(bin auth show*)` 不生效。
+  千万别写成 `Bash(<bin>:*)` 一刀切放行整个二进制（那等于把发消息/删文档也免审批了）。
+- **AddDirs 同时放行软链目录与真实解析目录**：`StableSkillsDir()`（`current/skills`）与 `StableSkillsDirReal()`
+  （解析软链后的 `versions/<ver>/skills`）都加进 `--add-dir`，避免 CLI 内部按 realpath 比对时只认其中一个；
+  技能模板里写给模型 Read 的路径用 `StableSkillsDirReal()`。
+- **企业微信子指南冲突覆盖写在入口 SKILL.md**：明确声明优先于 `wecomcli-shared` 的三条默认步骤（绝不跑 `npm install -g`、
+  命令用绝对路径、授权检查用 `auth show --status`、扫码去面板），并写清 `python3` 脚本单条命令执行与第三方库不往全局 pip 装的规则。
+- **Bot ID / Secret 手动导入（`/api/connector-cli/wecom/manual`）**：走 `wecom-cli auth init --bot-id ... --secret ...`（隐藏参数、
+  非 tty stderr 下自动走非交互 `init_with_bot`），入参字符白名单 + 45s 超时，与扫码流程共用 `flows[ToolWeCom]` 互斥槽；
+  **任何失败回包必须先把 secret 从 stderr 文本中替换掉再返回前端**，前端成功后清空 Secret 输入框。
+- **`doctor` 自检（`/api/connector-cli/wecom/doctor`）**：跑 `doctor --phase env,fs,crypto,net,output --max-mb 1 --out <临时文件>`，
+  只返回 `{id, group, status, detail}`，其中 PASS 固定写「正常」、非 PASS 的 detail 用正则把绝对路径脱敏为 `<路径>` 并限长 140 字。

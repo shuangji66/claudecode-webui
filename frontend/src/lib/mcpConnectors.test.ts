@@ -36,23 +36,33 @@ describe("buildConnectorServer", () => {
     expect(s.headers).toEqual({ "X-Skill-Version": "1.0.18", "X-Tencent-Meeting-Token": "tok-123" });
   });
 
-  it("queryKey 形态把凭据拼进 URL（企业微信的 apikey）", () => {
-    const s = buildConnectorServer(connectorOf("wecom")!, "abc def");
+  it("queryKey 形态把凭据拼进 URL（把 apikey 放在 query 里的服务）", () => {
+    const qconn = {
+      name: "qapi", title: "Q", desc: { zh: "x", en: "x" }, url: "https://qyapi.weixin.qq.com/mcp/v2/bot/msg",
+      auth: { kind: "header" as const, header: "Authorization", queryKey: "apikey", where: { zh: "x", en: "x" } },
+    };
+    const s = buildConnectorServer(qconn, "abc def");
     expect(s.url).toBe("https://qyapi.weixin.qq.com/mcp/v2/bot/msg?apikey=abc%20def");
     // apikey 在 query 里，就不该再往 headers 里塞一个同名凭据。
     expect(s.headers ?? {}).not.toHaveProperty("Authorization");
   });
 
-  it("飞书旧远程 MCP（X-Lark-MCP-TAT）已移除，改由官方连接器里的 lark-cli 接入", () => {
+  it("飞书与企业微信旧远程 MCP 已移除，改由官方连接器里的 CLI 接入", () => {
     expect(connectorOf("feishu")).toBeUndefined();
-    expect(MCP_CONNECTORS.some((c) => c.name === "feishu")).toBe(false);
+    expect(connectorOf("wecom")).toBeUndefined();
+    expect(MCP_CONNECTORS.map((c) => c.name)).toEqual(["notion", "linear", "tencent-meeting"]);
   });
 });
 
 describe("connectorSecretOf", () => {
   it("从已保存的服务里取回凭据（编辑时回填）", () => {
     expect(connectorSecretOf(connectorOf("tencent-meeting")!, { headers: { "X-Tencent-Meeting-Token": "t1" } })).toBe("t1");
-    expect(connectorSecretOf(connectorOf("wecom")!, { url: "https://x/y?apikey=k1" })).toBe("k1");
+    expect(
+      connectorSecretOf(
+        { ...connectorOf("tencent-meeting")!, auth: { kind: "header", header: "X-K", queryKey: "apikey", where: { zh: "", en: "" } } },
+        { url: "https://x/y?apikey=k1" },
+      ),
+    ).toBe("k1");
     expect(connectorSecretOf(connectorOf("notion")!, { url: "https://mcp.notion.com/mcp" })).toBe("");
   });
 
@@ -62,13 +72,17 @@ describe("connectorSecretOf", () => {
 });
 
 describe("URL query 里的凭据", () => {
+  const qc = () => ({
+    name: "qapi", title: "Q", desc: { zh: "x", en: "x" }, url: "https://qyapi.weixin.qq.com/mcp/v2/bot/msg",
+    auth: { kind: "header" as const, header: "Authorization", queryKey: "apikey", where: { zh: "x", en: "x" } },
+  });
   it("列表被后端掩码后，connectorSecretOf 取回的是掩码本身（= 沿用旧值）", () => {
-    const c = connectorOf("wecom")!;
+    const c = qc();
     expect(connectorSecretOf(c, { url: "https://qyapi.weixin.qq.com/mcp/v2/bot/msg?apikey=redacted" })).toBe("redacted");
   });
 
   it("重新保存时掩码原样回传，class 后端认它", () => {
-    const c = connectorOf("wecom")!;
+    const c = qc();
     const s = buildConnectorServer(c, "redacted");
     expect(s.url).toContain("apikey=");
     // 掩码要原样带上（后端按「值等于掩码」还原真值），不能被 URL 编码成别的写法。
@@ -80,7 +94,7 @@ describe("connectorGroups", () => {
   it("无 group 的条目归一段且保持在原顺序", () => {
     const g = connectorGroups();
     expect(g[0].title).toBeUndefined();
-    expect(g[0].items.map((c) => c.name)).toEqual(["notion", "linear", "wecom", "tencent-meeting"]);
+    expect(g[0].items.map((c) => c.name)).toEqual(["notion", "linear", "tencent-meeting"]);
   });
 
   // 目录里现在没有带 group 的条目，但分段能力保留（重新收录「一个厂商多个服务」

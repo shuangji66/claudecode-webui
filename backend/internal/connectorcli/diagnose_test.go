@@ -63,3 +63,17 @@ func TestScrubSecretsInError(t *testing.T) {
 		t.Fatalf("token leaked in diagnostic message: %q", msg)
 	}
 }
+
+func TestExtractFlowFailureParsesStdoutPermissionErrorJSON(t *testing.T) {
+	raw := `{
+  "error": {
+    "type": "PermissionError",
+    "code": 893006,
+    "message": "目标路径被安全策略保护（命中路径 deny 清单项），禁止访问: /some/dir/qr.png"
+  }
+}`
+	msg := extractFlowFailure(ToolWeCom, raw, strings.Split(raw, "\n"))
+	if !strings.Contains(msg, "目标路径被安全策略保护") {
+		t.Fatalf("expected permission error surfaced, got %q", msg)
+	}
+}

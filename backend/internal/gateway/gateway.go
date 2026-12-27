@@ -150,8 +150,9 @@ type Deps struct {
 	GH      *clitool.Manager
 	Glab    *clitool.Manager
 	// LarkCLI / DWS 是厂商连接器 CLI 的托管管理器（lark-cli / dws）；可空。
-	LarkCLI *clitool.Manager
-	DWS     *clitool.Manager
+	LarkCLI  *clitool.Manager
+	DWS      *clitool.Manager
+	WeComCLI *clitool.Manager
 	// ConnectorCLI 管理厂商连接器 CLI 的账号授权与入口技能；为 nil 时按上面字段兜底创建。
 	ConnectorCLI *connectorcli.Service
 	Forge        *forge.Service
@@ -351,10 +352,11 @@ func New(d Deps, logger *log.Logger) *Server {
 	}
 	s.translation = translate.New(translate.Config{CacheDir: cacheDir, Proxy: proxy})
 	s.connectorCLI = d.ConnectorCLI
-	if s.connectorCLI == nil && (d.LarkCLI != nil || d.DWS != nil) {
+	if s.connectorCLI == nil && (d.LarkCLI != nil || d.DWS != nil || d.WeComCLI != nil) {
 		s.connectorCLI = connectorcli.New(connectorcli.Deps{
 			Lark:   d.LarkCLI,
 			DWS:    d.DWS,
+			WeCom:  d.WeComCLI,
 			Skills: d.Skills,
 			OnChanged: func() {
 				if s.d.Hub != nil {
@@ -670,6 +672,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/connector-cli", s.authed(s.handleConnectorCLIStatus))
 	s.mux.HandleFunc("POST /api/connector-cli/auth", s.authed(s.handleConnectorCLIAuthStart))
 	s.mux.HandleFunc("POST /api/connector-cli/auth/cancel", s.authed(s.handleConnectorCLIAuthCancel))
+	s.mux.HandleFunc("POST /api/connector-cli/wecom/manual", s.authed(s.handleConnectorCLIWeComManual))
+	s.mux.HandleFunc("POST /api/connector-cli/wecom/doctor", s.authed(s.handleConnectorCLIWeComDoctor))
 	// 自定义运行时内部 RPC（模型经 mcp-ccweb 调用）：只接受 unix socket 通道。
 	s.mux.HandleFunc("POST /api/internal/runtimes/list", s.authed(s.handleInternalRuntimesList))
 	s.mux.HandleFunc("POST /api/internal/runtimes/register", s.authed(s.handleInternalRuntimesRegister))

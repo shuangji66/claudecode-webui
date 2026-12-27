@@ -18,7 +18,7 @@ func (s *Server) handleConnectorCLIStatus(w http.ResponseWriter, r *http.Request
 	s.connectorCLI.SyncSkills()
 	accounts := s.connectorCLI.Accounts(r.Context())
 	flows := map[string]*connectorcli.Flow{}
-	for _, id := range []string{connectorcli.ToolLark, connectorcli.ToolDWS} {
+	for _, id := range []string{connectorcli.ToolLark, connectorcli.ToolDWS, connectorcli.ToolWeCom} {
 		if f := s.connectorCLI.FlowStatus(id); f != nil {
 			flows[id] = f
 		}
@@ -73,4 +73,48 @@ func (s *Server) handleConnectorCLIAuthCancel(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+// handleConnectorCLIWeComManual 使用 Bot ID + Secret 直接连接企业微信（挂 s.authed，免活跃会话）。
+func (s *Server) handleConnectorCLIWeComManual(w http.ResponseWriter, r *http.Request) {
+	if s.connectorCLI == nil {
+		writeErr(w, "连接器 CLI 服务未启用", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		BotID  string `json:"bot_id"`
+		Secret string `json:"secret"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		writeErr(w, "请求体解析失败", http.StatusBadRequest)
+		return
+	}
+	f, err := s.connectorCLI.ConnectWeComBot(r.Context(), body.BotID, body.Secret)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, connectorcli.ErrFlowRunning) {
+			code = http.StatusConflict
+		}
+		writeErr(w, err.Error(), code)
+		return
+	}
+	if f.Phase == "error" {
+		writeJSON(w, map[string]any{"ok": false, "error": f.Error})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "flow": f})
+}
+
+// handleConnectorCLIWeComDoctor 运行 wecom-cli doctor 环境自检（挂 s.authed，结果脱敏）。
+func (s *Server) handleConnectorCLIWeComDoctor(w http.ResponseWriter, r *http.Request) {
+	if s.connectorCLI == nil {
+		writeErr(w, "连接器 CLI 服务未启用", http.StatusServiceUnavailable)
+		return
+	}
+	res, err := s.connectorCLI.RunWeComDoctor(r.Context())
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, res)
 }

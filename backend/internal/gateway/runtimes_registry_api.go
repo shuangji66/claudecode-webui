@@ -46,6 +46,7 @@ func (s *Server) runtimeReg() *runtimereg.Registry {
 		Glab:    s.d.Glab,
 		Lark:    s.d.LarkCLI,
 		DWS:     s.d.DWS,
+		WeCom:   s.d.WeComCLI,
 	})
 }
 

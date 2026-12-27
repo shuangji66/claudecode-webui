@@ -129,6 +129,8 @@ type Options struct {
 	//
 	// 目前唯一的来源是命令沙箱（见 Sandbox），值是 gateway 侧算好的 JSON 字符串。
 	SettingsJSON string
+	// ExtraAllowRules 追加到 `--settings` 的 `permissions.allow`（元素是数组字符串，不受 --allowedTools 空格切分影响）。
+	ExtraAllowRules []string
 	// Sandbox 非空时启用命令沙箱；它会被编码进 SettingsJSON。
 	//
 	// 与 SettingsJSON 分开是为了让调用方只描述「要什么」，JSON 形状留在本包内 ——

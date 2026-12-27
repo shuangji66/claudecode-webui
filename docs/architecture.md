@@ -36,7 +36,7 @@
   - **加速**：HTTP 代理 + npm 镜像源（进程启动环境变量，保存走 `POST /api/settings/proxy` 重开全部会话）；
   - **部署**：claude 版本的下载源 / 安装 / 切换；**运行时**：注册制两分区——**内置托管**
     统一管理 bubblewrap（沙箱）、Node.js、Python、Python 库、内置浏览器、Office 引擎、gh / glab、
-    中文字体、lark-cli、dws（共十一项，统一走 `/api/runtimes/registry` 门面），**自定义添加**只展示并删除模型注册的
+    中文字体、lark-cli、dws、wecom-cli（共十二项，统一走 `/api/runtimes/registry` 门面），**自定义添加**只展示并删除模型注册的
     第三方命令行工具（见 [坑库 runtimes](pitfalls/runtimes.md)）；
   - **访问**：TCP 端口开关、端口、访问密码与登录有效期（12–72 小时、默认 24，会话落盘重启不掉登录）；
 - **左侧栏功能区**是整页视图（模型 / 插件 / MCP / BOT / 技能中心 / 代码评审 / 自动化任务 / 用量 /

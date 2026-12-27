@@ -12,6 +12,5 @@ package gateway
 var OfficialConnectorNames = map[string]bool{
 	"notion":          true,
 	"linear":          true,
-	"wecom":           true,
 	"tencent-meeting": true,
 }

@@ -10,10 +10,9 @@
 //   1. **OAuth**（Notion / Linear）：只要 URL，点「连接」走浏览器授权。
 //      DCR 接受任意 https 回调地址（实测 2026-12：`nas.example.com` 也能注册成功），
 //      所以 NAS 部署下可以走我们自己的 SPA 回调页。
-//   2. **Header 凭据**（企业微信 / 腾讯会议）：URL 之外还要一个凭据。
-//      这些厂商没有适用于 NAS 回调的 OAuth，所以走 Header —— 用户在厂商后台拿凭据贴进来。
-//   注：飞书已改走官方连接器里的 CLI 形态（lark-cli 设备流登录、自动刷新凭据），
-//      不再提供 X-Lark-MCP-TAT 远程 MCP 条目。
+//   2. **Header 凭据**（腾讯会议）：URL 之外还要一个长期 Token，走 Header 贴进来。
+//   注：飞书与企业微信均已改走官方连接器里的 CLI 形态（设备流/扫码登录、自动刷新凭据），
+//      不再提供旧远程 MCP 条目。
 //   3. 不支持的（腾讯文档 / 钉钉）：DCR 的白名单只认 localhost 与自家域名。
 //      那条规则是给**跑在用户自己电脑上**的客户端写的（mcporter / OpenClaw 那类本地
 //      CLI，回调落在本机 localhost）——而我们的 claude 进程跑在 NAS 上，浏览器在
@@ -32,7 +31,7 @@ export type McpConnectorAuth =
       where: { zh: string; en: string };
       /** 除凭据之外必须一起带的固定头。 */
       extra?: Record<string, string>;
-      /** URL 末尾要拼上凭据的形态（企业微信把 apikey 放在 query 里）。 */
+      /** URL 末尾要拼上凭据的形态（如某些把 apikey 放在 query 里的服务）。 */
       queryKey?: string;
     }
   | {
@@ -87,25 +86,6 @@ export const MCP_CONNECTORS: McpConnector[] = [
     },
     url: "https://mcp.linear.app/mcp",
     auth: { kind: "oauth" },
-  },
-  {
-    name: "wecom",
-    title: "企业微信",
-    desc: {
-      zh: "在对话里使用企业微信的文档、日程、会议、待办和消息。",
-      en: "Use WeCom docs, calendar, meetings, to-dos and messages.",
-    },
-    // apikey 放在 query 里，由界面拼上（见 McpConnectorAuth.queryKey）。
-    url: "https://qyapi.weixin.qq.com/mcp/v2/bot/msg",
-    auth: {
-      kind: "header",
-      header: "Authorization",
-      queryKey: "apikey",
-      where: {
-        zh: "企业微信 → 工作台 → 智能机器人 → API 模式机器人 → 可使用权限 → 授权后「查看使用方式」，复制整条 streamableHTTP URL（里面的 apikey 就是凭据）。有效期 7 天，到期需重新授权。",
-        en: "WeCom → Workbench → Smart bot (API mode) → Permissions → Authorize → “How to use”, then copy the whole streamableHTTP URL (the apikey in it is the credential). Valid for 7 days.",
-      },
-    },
   },
   {
     name: "tencent-meeting",

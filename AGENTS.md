@@ -353,7 +353,7 @@ Makefile 已设好仓库内的 `GOCACHE` / `GOMODCACHE`（默认 `go env GOCACHE
       危险检查），前缀里的括号/冒号/星号会拼出被 CLI 静默忽略的畸形规则；**空格也不行**
       ——`--allowedTools` 是逗号拼接的单个参数，`git status` 这种带空格的前缀在 CLI 那边会被
       切分成两条规则、结果两条都失效（见坑库 sandbox）。
-- [ ] 碰了运行时页或自定义运行时？内置十一项（含沙箱、字体、`gh`/`glab` 与可选连接器 `lark-cli`/`dws`）走 `runtimereg` + 统一门面，**旧 `/api/browser` 等接口不删**
+- [ ] 碰了运行时页或自定义运行时？内置十二项（含沙箱、字体、`gh`/`glab` 与可选连接器 `lark-cli`/`dws`/`wecom-cli`）走 `runtimereg` + 统一门面，**旧 `/api/browser` 等接口不删**
       （MCP 页卡片与首屏横幅还在读）；删 Office / Node / Python 后仍跑 `EnsureOfficeMCP()`，删沙箱仍走
       `applySandbox(false)` 重开存活会话。`runtime_register` **绝不进 `ccwebAllowedTools`**，
       内部 RPC 只认 unix 通道；自定义区只展示信息 + 「删除」，绝不加安装/重装/更新按钮

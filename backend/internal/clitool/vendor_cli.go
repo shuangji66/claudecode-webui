@@ -77,6 +77,8 @@ func (m *Manager) fetchNpmLatestVersion(ctx context.Context) (string, error) {
 		pkg = "@larksuite/cli"
 	case ToolDWS:
 		pkg = "dingtalk-workspace-cli"
+	case ToolWeCom:
+		pkg = "@wecom/cli"
 	default:
 		return "", ErrBadTool
 	}
@@ -273,6 +275,31 @@ func (m *Manager) installConnectorCLI(ctx context.Context, version string, prune
 		if err := unpackDWSSkillsZip(zipBytes, filepath.Join(stageDir, "skills")); err != nil {
 			return err
 		}
+
+	case ToolWeCom:
+		archPkg := "@wecom/cli-linux-x64"
+		if runtime.GOARCH == "arm64" {
+			archPkg = "@wecom/cli-linux-arm64"
+		}
+		m.setJob(Job{Phase: "downloading", Note: "从 npm 下载 " + archPkg + "@" + version})
+		platTgz, err := m.fetchNpmTarball(ctx, archPkg, version, filepath.Join(tmpDir, "wecom-plat.tgz"))
+		if err != nil {
+			return err
+		}
+		m.setJob(Job{Phase: "extracting", Note: "解包 wecom-cli 二进制"})
+		binBytes, err := readSingleFileFromTarGzBytes(platTgz, "package/bin/wecom-cli")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(stageDir, "bin", m.tool), binBytes, 0o755); err != nil {
+			return err
+		}
+
+		// 官方子指南只在 GitHub 仓库分发且不打 tag：按当前二进制 --version 内嵌的 commit / 版本号
+		// 解析对应源码 commit 下载，保证技能与 CLI 一起安装、一起更新（见 wecom_skills.go）。
+		if err := m.installWeComSkills(ctx, filepath.Join(stageDir, "bin", m.tool), filepath.Join(stageDir, "skills")); err != nil {
+			return err
+		}
 	}
 
 	// 自检必须在 staging 里用与正式运行一致的环境变量跑。
@@ -425,6 +452,15 @@ func (m *Manager) StableBinaryPath() string {
 }
 
 // StableSkillsDir 返回固定不变的技能软链目录（<root>/current/skills）。
+// StableSkillsDirReal 返回 current 软链解析后的真实子指南目录（供 --add-dir 同时放行真实路径）。
+func (m *Manager) StableSkillsDirReal() string {
+	p := m.StableSkillsDir()
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return p
+}
+
 func (m *Manager) StableSkillsDir() string {
 	m.ensureCurrentSymlink()
 	p := filepath.Join(m.currentLinkPath(), "skills")
@@ -549,6 +585,71 @@ func unpackDWSSkillsZip(data []byte, dst string) error {
 		if err := os.WriteFile(out, body, 0o644); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// unpackWeComSkillsTarGz 从 GitHub commit tarball 中抽取 `<root>/skills/<name>/...` 与 LICENSE 到 dst。
+func unpackWeComSkillsTarGz(tgzPath, dst string) error {
+	f, err := os.Open(tgzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var total int64
+	const maxUnpacked = 64 << 20
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		clean := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
+		// 防御 tar 路径穿越
+		for _, seg := range strings.Split(clean, "/") {
+			if seg == ".." || seg == "" {
+				return fmt.Errorf("clitool: 技能包包含非法路径 %q", hdr.Name)
+			}
+		}
+		rel := ""
+		parts0 := strings.SplitN(clean, "/skills/", 2)
+		if len(parts0) == 2 && parts0[1] != "" {
+			rel = parts0[1]
+		} else if strings.HasSuffix(clean, "/LICENSE") {
+			rel = "LICENSE"
+		}
+		if rel == "" {
+			continue
+		}
+		total += hdr.Size
+		if total > maxUnpacked {
+			return errors.New("clitool: 技能包解压后超过 64MB 上限")
+		}
+		body, err := io.ReadAll(io.LimitReader(tr, 16<<20))
+		if err != nil {
+			return err
+		}
+		out := filepath.Join(dst, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(out, body, 0o644); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dst, "wecomcli-shared", "SKILL.md")); err != nil {
+		return errors.New("clitool: 企业微信技能包中缺少 wecomcli-shared 指南")
 	}
 	return nil
 }

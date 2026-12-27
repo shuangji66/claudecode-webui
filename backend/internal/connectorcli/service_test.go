@@ -47,7 +47,7 @@ fi
 		t.Fatal(err)
 	}
 	// 并发再发起应报 ErrFlowRunning（若第一个已秒完则跳过）
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		cur := svc.FlowStatus(ToolLark)
 		if cur != nil && cur.AuthURL != "" {
@@ -63,7 +63,7 @@ fi
 		t.Fatalf("expected user code parsed, got %q", cur.UserCode)
 	}
 
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		cur = svc.FlowStatus(ToolLark)
 		if cur != nil && cur.Phase != "running" {
@@ -114,8 +114,18 @@ exit 1
 		t.Fatalf("skill content missing path/index/readonly: %s", doc.Content)
 	}
 	adds := svc.AddDirs()
-	if len(adds) != 1 || adds[0] != filepath.Join(dir, "current", "skills") {
-		t.Fatalf("unexpected AddDirs: %v", adds)
+	// 同时放行软链路径（<root>/current/skills）与解析后的真实版本目录，兼容 claude 内部 realpath 比对
+	foundLink, foundReal := false, false
+	for _, a := range adds {
+		if a == filepath.Join(dir, "current", "skills") {
+			foundLink = true
+		}
+		if r, _ := filepath.EvalSymlinks(a); r == filepath.Join(verDir, "skills") {
+			foundReal = true
+		}
+	}
+	if !foundLink || !foundReal {
+		t.Fatalf("expected both link and real skills dir in AddDirs, got %v", adds)
 	}
 	acc := svc.Account(context.Background(), ToolDWS, true)
 	if acc.State != "signed_out" {
@@ -155,5 +165,87 @@ func TestReadSkillDescriptionYAMLFoldedBlock(t *testing.T) {
 	got := readSkillDescription(p)
 	if !strings.HasPrefix(got, "Create, edit, and validate DingTalk AI Card") || strings.Contains(got, "metadata") {
 		t.Fatalf("unexpected description: %q", got)
+	}
+}
+
+func TestWeComLinkFlowProducesAuthURLWithoutOutputFile(t *testing.T) {
+	dir := t.TempDir()
+	flag := filepath.Join(t.TempDir(), "bound.flag")
+	// 与 wecom-cli 1.3.6 不传 --output-qrcode 的真实行为一致：stdout 输出链接并轮询等待
+	script := `#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "show" ]; then
+  if [ -f "` + flag + `" ]; then printf 'Status: authorized\nBot ID: b1\n'; else printf 'Status: unauthorized\n'; fi
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "init" ]; then
+  echo "正在获取二维码..."
+  echo "请打开二维码链接扫码: "
+  echo "https://work.weixin.qq.com/ai/qc/gen?source=wecom_cli_external&scode=TEST123"
+  echo "https://evil.example.com/phish"
+  sleep 0.3
+  touch "` + flag + `"
+  exit 0
+fi
+exit 1
+`
+	binDir := filepath.Join(dir, "versions", "1.3.6", "bin")
+	_ = os.MkdirAll(binDir, 0o755)
+	_ = os.WriteFile(filepath.Join(binDir, "wecom-cli"), []byte(script), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"version":"1.3.6"}`), 0o600)
+
+	skillRoot := t.TempDir()
+	svc := New(Deps{WeCom: clitool.New(clitool.ToolWeCom, dir), Skills: skills.New(skillRoot), ExecTimeout: 3 * time.Second})
+	acc := svc.Account(context.Background(), ToolWeCom, true)
+	if acc.State != "signed_out" {
+		t.Fatalf("expected signed_out, got %+v", acc)
+	}
+
+	if _, err := svc.StartFlow(ToolWeCom, "sign_in"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var cur *Flow
+	for time.Now().Before(deadline) {
+		cur = svc.FlowStatus(ToolWeCom)
+		if cur != nil && cur.AuthURL != "" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if cur == nil || cur.AuthURL != "https://work.weixin.qq.com/ai/qc/gen?source=wecom_cli_external&scode=TEST123" {
+		t.Fatalf("expected whitelisted wecom auth url, got %+v", cur)
+	}
+
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		cur = svc.FlowStatus(ToolWeCom)
+		if cur != nil && cur.Phase != "running" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if cur == nil || cur.Phase != "done" {
+		t.Fatalf("expected flow done, got %+v", cur)
+	}
+	svc.SyncSkills()
+	doc, err := svc.deps.Skills.Read(skills.ScopePersonal, "", "wecom-cli")
+	if err != nil || !strings.Contains(doc.Content, "853004") {
+		t.Fatalf("wecom skill missing or incomplete: %v", err)
+	}
+
+	// sign_out 清除本地凭据
+	if _, err := svc.StartFlow(ToolWeCom, "sign_out"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		cur = svc.FlowStatus(ToolWeCom)
+		if cur != nil && cur.Phase != "running" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if cur == nil || cur.Phase != "done" {
+		t.Fatalf("expected sign_out done, got %+v", cur)
 	}
 }

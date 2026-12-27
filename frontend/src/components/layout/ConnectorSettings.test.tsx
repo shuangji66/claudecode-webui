@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { ConnectorRow } from "./ConnectorSettings";
+import { ConnectorRow, ConnectorSettings } from "./ConnectorSettings";
 import { SystemDialogs } from "../common/SystemDialogs";
 import { useMcpStore } from "../../store/useMcpStore";
+import { useConnectorCLIStore } from "../../store/useConnectorCLIStore";
 import { useAppStore } from "../../store/useAppStore";
 import { connectorOf } from "../../lib/mcpConnectors";
 import type { McpServer } from "../../transport/types";
@@ -17,7 +18,7 @@ const AUTH_URL = "https://mcp.notion.com/authorize?client_id=abc";
 
 /** Notion：OAuth 形态、未添加。 */
 const OAUTH = connectorOf("notion")!;
-/** 飞书：Header 形态、需要填凭据。 */
+/** 腾讯会议：Header 形态、需要填凭据。 */
 const HEADER_CONNECTOR = connectorOf("tencent-meeting")!;
 
 /** 假的占位窗口：记录导航与切断的顺序，可配置哪一步抛错。 */
@@ -210,5 +211,32 @@ describe("ConnectorRow 的展开/收起", () => {
     expect(within(row).getByRole("button", { name: "收起" })).toBeInTheDocument();
     fireEvent.click(within(row).getByRole("button", { name: "收起" }));
     expect(within(row).queryByRole("button", { name: "移除" })).toBeNull();
+  });
+});
+
+
+describe("ConnectorSettings 大卡片摘要计入 CLI 登录态", () => {
+  it("远程 MCP 一个都没添加、但钉钉 CLI 已登录时摘要显示已连接而不是未接入", async () => {
+    useMcpStore.setState({ data: { user: [], project: [] } as never });
+    useConnectorCLIStore.setState({
+      status: {
+        accounts: [
+          { tool: "dws", installed: true, state: "connected", user_name: "许佳伟" },
+          { tool: "lark-cli", installed: false, state: "not_installed" },
+        ],
+        flows: {},
+      },
+    });
+    const origLoad = useConnectorCLIStore.getState().load;
+    useConnectorCLIStore.setState({ load: async () => {} });
+    try {
+      render(<ConnectorSettings />);
+      await waitFor(() => {
+        expect(screen.getByText(/已连接 1 项/)).toBeTruthy();
+      });
+      expect(screen.queryByText("未接入")).toBeNull();
+    } finally {
+      useConnectorCLIStore.setState({ load: origLoad, status: null });
+    }
   });
 });

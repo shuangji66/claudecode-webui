@@ -27,7 +27,7 @@ func TestRuntimeRegistryRoutes(t *testing.T) {
 	// 未带 token 走 TCP 一律 401（unix 本机可信入口在 CCWEB_AUTH_TOKEN 为空时免密）。
 	for method, paths := range map[string][]string{
 		"GET":    {"/api/runtimes/registry", "/api/connector-cli"},
-		"POST":   {"/api/runtimes/builtin/install", "/api/internal/runtimes/list", "/api/internal/runtimes/register", "/api/connector-cli/auth", "/api/connector-cli/auth/cancel"},
+		"POST":   {"/api/runtimes/builtin/install", "/api/internal/runtimes/list", "/api/internal/runtimes/register", "/api/connector-cli/auth", "/api/connector-cli/auth/cancel", "/api/connector-cli/wecom/manual", "/api/connector-cli/wecom/doctor"},
 		"DELETE": {"/api/runtimes/builtin"},
 	} {
 		for _, p := range paths {

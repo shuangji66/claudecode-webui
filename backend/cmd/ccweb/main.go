@@ -29,6 +29,7 @@ import (
 	"ccweb/backend/internal/claudebin"
 	"ccweb/backend/internal/clitool"
 	"ccweb/backend/internal/config"
+	"ccweb/backend/internal/connectorcli"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/customruntime"
 	"ccweb/backend/internal/envpath"
@@ -250,6 +251,7 @@ func main() {
 	glabToolMgr := clitool.New(clitool.ToolGlab, filepath.Join(cfg.DataDir, "clitool", "glab"))
 	larkCLIMgr := clitool.New(clitool.ToolLark, filepath.Join(cfg.DataDir, "clitool", "lark-cli"))
 	dwsCLIMgr := clitool.New(clitool.ToolDWS, filepath.Join(cfg.DataDir, "clitool", "dws"))
+	wecomCLIMgr := clitool.New(clitool.ToolWeCom, filepath.Join(cfg.DataDir, "clitool", "wecom-cli"))
 	forgeSvc := forge.NewService(ghToolMgr, glabToolMgr)
 	forgeSvc.Proxy = proxyNow
 	if !sandboxMgr.Available(context.Background()) {
@@ -544,6 +546,12 @@ func main() {
 		// （`open("/tmp/x","w")` 成功落盘），而无规则时同一命令弹审批。
 		// 那就是「免审批 + 无隔离」——恰恰是这条豁免不能给出的东西。
 		allow = append(allow, settings.BashToolRulesFor(store.SandboxEnabled(), store.BashPrefixes())...)
+		// 厂商连接器 CLI 的只读子命令预放行：必须同时满足「沙箱开启 + bwrap 可用 + workspaceEdit 档」，
+		// 沙箱关闭时一条都不注入（不留无沙箱免审批的后门）。
+		if permissionMode == "workspaceEdit" && store.SandboxEnabled() && sandboxMgr.Available(context.Background()) {
+			svc := connectorcli.New(connectorcli.Deps{Lark: larkCLIMgr, DWS: dwsCLIMgr, WeCom: wecomCLIMgr})
+			allow = append(allow, svc.SandboxReadonlyAllowRules(true)...)
+		}
 		return allow, deny
 	})
 
@@ -568,6 +576,7 @@ func main() {
 		dirs = append(dirs, glabToolMgr.PathDirs()...)
 		dirs = append(dirs, larkCLIMgr.PathDirs()...)
 		dirs = append(dirs, dwsCLIMgr.PathDirs()...)
+		dirs = append(dirs, wecomCLIMgr.PathDirs()...)
 		return append(dirs, customRTMgr.BinDir())
 	})
 
@@ -582,15 +591,18 @@ func main() {
 	mgr.SetAddDirs(func() []string {
 		dirs := []string{filepath.Join(attachStore.Root(), "files")}
 		// dws 子指南落盘在数据目录下，需要 --add-dir 模型才能直接 Read。
-		if dwsSkills := dwsCLIMgr.StableSkillsDir(); dwsSkills != "" {
-			dirs = append(dirs, dwsSkills)
+		for _, sk := range []string{dwsCLIMgr.StableSkillsDir(), dwsCLIMgr.StableSkillsDirReal(), wecomCLIMgr.StableSkillsDir(), wecomCLIMgr.StableSkillsDirReal()} {
+			if sk != "" && !containsString(dirs, sk) {
+				dirs = append(dirs, sk)
+			}
 		}
 		return dirs
 	})
 
 	// 厂商连接器 CLI 的凭据目录在会话沙箱内可写（否则 token 刷新/写锁失败会被误报成未登录）。
 	mgr.SetExtraSandboxWriteDirs(func() []string {
-		return append(larkCLIMgr.SharedWriteDirs(), dwsCLIMgr.SharedWriteDirs()...)
+		out := append(larkCLIMgr.SharedWriteDirs(), dwsCLIMgr.SharedWriteDirs()...)
+		return append(out, wecomCLIMgr.SharedWriteDirs()...)
 	})
 
 	// 聊天模式的 `--mcp-config`：只内联内置搜索那一条（用户级配置里真有、且没被
@@ -655,6 +667,7 @@ func main() {
 		Glab:           glabToolMgr,
 		LarkCLI:        larkCLIMgr,
 		DWS:            dwsCLIMgr,
+		WeComCLI:       wecomCLIMgr,
 		Forge:          forgeSvc,
 		Plugins:        pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
@@ -727,6 +740,7 @@ func main() {
 		out := append(ghToolMgr.SharedConfigEnv(), glabToolMgr.SharedConfigEnv()...)
 		out = append(out, larkCLIMgr.SharedConfigEnv()...)
 		out = append(out, dwsCLIMgr.SharedConfigEnv()...)
+		out = append(out, wecomCLIMgr.SharedConfigEnv()...)
 		if botSup != nil {
 			if key := botSup.GroupHistoryKey(id); key != "" {
 				out = append(out, "CCWEB_GROUP_HISTORY_KEY="+key)
@@ -921,4 +935,13 @@ func (d botDeliverer) StopBotChat(ctx context.Context, req bot.ChatControlReques
 
 func (d botDeliverer) BotChatStatus(ctx context.Context, req bot.ChatControlRequest) (bot.ChatControlResult, error) {
 	return d.srv.BotChatStatus(ctx, req)
+}
+
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }

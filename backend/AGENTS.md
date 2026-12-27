@@ -41,7 +41,7 @@ internal/attachstore  附件字节：内容寻址（sha256）+ 按草稿键记�
                      清理交给用户在「设置 → 附件」里做，见 `ListAll` / `Delete`
 internal/fsapi       工作区内文件树/文本预览/原始字节（路径围栏 + 符号链接校验）
 internal/gitctl      Git 面板后端：repos/status/diff/stage/commit/log/branch/pull/push/sync
-internal/clitool     托管 gh / glab / lark-cli / dws 安装、版本与配置目录（只调 InstalledPath 的二进制）
+internal/clitool     托管 gh / glab / lark-cli / dws / wecom-cli 安装、版本与配置目录（只调 InstalledPath 的二进制）
 internal/forge       GitHub PR / GitLab MR 适配（只调托管 CLI，不查 PATH）
 internal/bot         IM 机器人（飞书 / 钉钉 / QQ / Telegram / 微信，凭据判定与媒体收发）
 internal/timeline    时间线与任务树（schedule 等配套域见根 AGENTS 坑库索引）
@@ -69,8 +69,8 @@ internal/fetch       网页直连抓取：HTTP GET + 拒绝内网的 SSRF 围栏
                      + 只认 UTF-8 + HTML→文本（零依赖标签扫描器），`web_fetch` 的免费档
 internal/customruntime 自定义命令行运行时落位：复制模型备好的 staging（不删源目录）、重写 shebang、
                      原子替换 custom/bin 软链并原子写 manifest.json；只暴露声明的 bins，保留底座命令名黑名单
-internal/runtimereg  内置十一项托管运行时（bubblewrap、Node、Python、Python 库、浏览器、Office、
-                     gh、glab、lark-cli、dws、中文字体）的注册表适配层：统一成 BuiltinItem（id / version /
+internal/runtimereg  内置十二项托管运行时（bubblewrap、Node、Python、Python 库、浏览器、Office、
+                     gh、glab、lark-cli、dws、wecom-cli、中文字体）的注册表适配层：统一成 BuiltinItem（id / version /
                      installed / job / can_* 能力位）
 internal/sandboxbin  命令沙箱依赖 bubblewrap：探测 + 从 Debian 镜像装一份托管的（见坑库 [sandbox.md](../docs/pitfalls/sandbox.md)）
 internal/trimapi     飞牛应用开放 API（apiscope unix socket）：已授权目录的查询/撤销

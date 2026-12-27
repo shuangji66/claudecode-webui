@@ -32,14 +32,16 @@ import (
 
 // 工具 id 与 runtimereg 的内置 id 保持一致，前端一套 id 贯通。
 const (
-	ToolLark = "lark-cli"
-	ToolDWS  = "dws"
+	ToolLark  = "lark-cli"
+	ToolDWS   = "dws"
+	ToolWeCom = "wecom-cli"
 )
 
 // 入口技能名（写在 <ClaudeHome>/.claude/skills/<name>/SKILL.md）。
 const (
-	larkSkillName = "lark-cli"
-	dwsSkillName  = "dws"
+	larkSkillName  = "lark-cli"
+	dwsSkillName   = "dws"
+	wecomSkillName = "wecom-cli"
 )
 
 // ErrUnknownTool 表示不支持的厂商 CLI 工具 id。
@@ -88,6 +90,7 @@ type Flow struct {
 type Deps struct {
 	Lark   *clitool.Manager
 	DWS    *clitool.Manager
+	WeCom  *clitool.Manager
 	Skills *skills.Manager
 	// OnChanged 在账号或登录流程状态变化时调用（用于广播 WS 通知），可为 nil。
 	OnChanged func()
@@ -164,6 +167,10 @@ func (s *Service) mgrFor(tool string) (*clitool.Manager, error) {
 		if s.deps.DWS != nil {
 			return s.deps.DWS, nil
 		}
+	case ToolWeCom:
+		if s.deps.WeCom != nil {
+			return s.deps.WeCom, nil
+		}
 	}
 	return nil, ErrUnknownTool
 }
@@ -175,12 +182,12 @@ func (s *Service) notify() {
 }
 
 // IsTool 报告 id 是否属于厂商连接器 CLI。
-func IsTool(id string) bool { return id == ToolLark || id == ToolDWS }
+func IsTool(id string) bool { return id == ToolLark || id == ToolDWS || id == ToolWeCom }
 
 // SharedEnv 返回注入 claude 子进程的环境变量（只含配置目录与禁自升级提示，不含任何 token）。
 func (s *Service) SharedEnv() []string {
 	var out []string
-	for _, m := range []*clitool.Manager{s.deps.Lark, s.deps.DWS} {
+	for _, m := range []*clitool.Manager{s.deps.Lark, s.deps.DWS, s.deps.WeCom} {
 		if m != nil {
 			out = append(out, m.SharedConfigEnv()...)
 		}
@@ -191,7 +198,7 @@ func (s *Service) SharedEnv() []string {
 // SandboxAllowWriteDirs 返回「工作区内修改」档沙箱里额外允许写入的凭据目录。
 func (s *Service) SandboxAllowWriteDirs() []string {
 	var out []string
-	for _, m := range []*clitool.Manager{s.deps.Lark, s.deps.DWS} {
+	for _, m := range []*clitool.Manager{s.deps.Lark, s.deps.DWS, s.deps.WeCom} {
 		if m != nil {
 			out = append(out, m.SharedWriteDirs()...)
 		}
@@ -202,8 +209,14 @@ func (s *Service) SandboxAllowWriteDirs() []string {
 // AddDirs 返回需要 `--add-dir` 放行给模型 Read 的子指南根目录（dws 的子指南在磁盘上）。
 func (s *Service) AddDirs() []string {
 	var out []string
-	if s.deps.DWS != nil {
-		if d := s.deps.DWS.StableSkillsDir(); d != "" {
+	for _, m := range []*clitool.Manager{s.deps.DWS, s.deps.WeCom} {
+		if m == nil {
+			continue
+		}
+		for _, d := range []string{m.StableSkillsDir(), m.StableSkillsDirReal()} {
+			if d == "" || containsStr(out, d) {
+				continue
+			}
 			out = append(out, d)
 		}
 	}
@@ -212,8 +225,8 @@ func (s *Service) AddDirs() []string {
 
 // Accounts 返回全部厂商 CLI 的账号快照（有缓存返回缓存并触发后台刷新；首次同步读一次）。
 func (s *Service) Accounts(ctx context.Context) []Account {
-	out := make([]Account, 0, 2)
-	for _, tool := range []string{ToolLark, ToolDWS} {
+	out := make([]Account, 0, 3)
+	for _, tool := range []string{ToolLark, ToolDWS, ToolWeCom} {
 		acc := s.Account(ctx, tool, false)
 		out = append(out, acc)
 	}
@@ -332,6 +345,22 @@ func (s *Service) checkAccount(ctx context.Context, tool string) Account {
 		acc.UserName = u.UserName
 		if u.Available && u.Verified {
 			acc.State = "connected"
+		} else {
+			acc.State = "signed_out"
+		}
+		return acc
+
+	case ToolWeCom:
+		// auth show 输出纯文本：Status: authorized / unauthorized（Bot ID: xxx），只读本地状态。
+		stdout, _, err := mgr.Exec(cctx, "auth", "show")
+		if err != nil {
+			acc.State = "signed_out"
+			return acc
+		}
+		up := strings.ToUpper(stdout)
+		if strings.Contains(up, "STATUS:") && strings.Contains(up, "AUTHORIZED") && !strings.Contains(up, "UNAUTHORIZED") {
+			acc.State = "connected"
+			acc.UserName = readWeComBotID(stdout)
 		} else {
 			acc.State = "signed_out"
 		}
@@ -456,9 +485,10 @@ func (s *Service) CancelFlow(tool string) error {
 }
 
 var (
-	larkLinkRE = regexp.MustCompile(`https://(?:[a-zA-Z0-9-]+\.)?(?:feishu\.cn|larksuite\.com)/[^\s"']+`)
-	dwsLinkRE  = regexp.MustCompile(`https://login\.dingtalk\.com/[^\s"']+`)
-	userCodeRE = regexp.MustCompile(`user_code=([A-Za-z0-9-]+)`)
+	larkLinkRE  = regexp.MustCompile(`https://(?:[a-zA-Z0-9-]+\.)?(?:feishu\.cn|larksuite\.com)/[^\s"']+`)
+	dwsLinkRE   = regexp.MustCompile(`https://login\.dingtalk\.com/[^\s"']+`)
+	weComLinkRE = regexp.MustCompile(`https://work\.weixin\.qq\.com/[^\s"']+`)
+	userCodeRE  = regexp.MustCompile(`user_code=([A-Za-z0-9-]+)`)
 )
 
 func allowedAuthURL(tool, raw string) bool {
@@ -473,6 +503,9 @@ func allowedAuthURL(tool, raw string) bool {
 	}
 	if tool == ToolDWS {
 		return host == "login.dingtalk.com"
+	}
+	if tool == ToolWeCom {
+		return host == "work.weixin.qq.com"
 	}
 	return false
 }
@@ -527,12 +560,27 @@ func (s *Service) runFlow(ctx context.Context, run *flowRun, mgr *clitool.Manage
 	case "sign_in":
 		if run.view.Tool == ToolLark {
 			args = []string{"auth", "login", "--json"}
+		} else if run.view.Tool == ToolWeCom {
+			// --noninteractive 直接走扫码接入，--no-browser 禁止在 NAS 上弹浏览器。
+			// 不传 --output-qrcode：前端拿到 stdout 的链接后用现成的 qrSvg 直接画二维码，
+			// 既不用落盘 PNG（避免撞 wecom-fs 的路径 deny），也不用处理文件生成时序。
+			args = []string{"auth", "init", "--noninteractive", "--no-browser"}
 		} else {
 			// --device 是设备流：不依赖 127.0.0.1 loopback 回调，手机/异地浏览器直接打开链接确认即可。
 			// 不加 --no-browser 与否均可，加上避免在无头服务器尝试拉起浏览器。
 			args = []string{"auth", "login", "--device", "--no-browser", "--format", "json"}
 		}
 	case "sign_out":
+		if run.view.Tool == ToolWeCom {
+			// wecom-cli 没有 logout 命令：本地凭据就是凭据目录下的 credentials.enc 与旧 bot.enc/token.enc。
+			s.clearWeComCredentials(mgr)
+			acc := s.checkAccount(context.Background(), run.view.Tool)
+			s.mu.Lock()
+			s.account[run.view.Tool] = acc
+			s.mu.Unlock()
+			s.setFlowPhase(run, "done", "已清除本地企业微信授权（如需撤销服务端机器人权限请到企业微信后台）", "")
+			return
+		}
 		if run.view.Tool == ToolLark {
 			args = []string{"auth", "logout", "--json"}
 		} else {
@@ -667,7 +715,9 @@ func (s *Service) execFlowCommand(ctx context.Context, run *flowRun, mgr *clitoo
 		for sc.Scan() {
 			line := sc.Text()
 			s.handleFlowLine(run, line)
-			if isStderr && !strings.HasPrefix(strings.TrimSpace(line), "█") && !strings.HasPrefix(strings.TrimSpace(line), "▄") {
+			trim := strings.TrimSpace(line)
+			// stdout 也可能是结构化 JSON 错误信封（wecom-cli 的 PermissionError 等直接打到 stdout）
+			if isStderr || strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, `"message"`) || strings.HasPrefix(trim, `"error"`) || strings.Contains(trim, "PermissionError") {
 				linesMu.Lock()
 				errLines = append(errLines, line)
 				if len(errLines) > 200 {
@@ -743,9 +793,17 @@ func (s *Service) handleFlowLine(run *flowRun, line string) {
 		}
 		return
 	}
-	// dws --device：链接在 stderr 独立行
-	if m := dwsLinkRE.FindString(line); m != "" {
-		s.setFlowLink(run, strings.TrimRight(m, ".,)】]"))
+	if tool == ToolDWS {
+		if m := dwsLinkRE.FindString(line); m != "" {
+			s.setFlowLink(run, strings.TrimRight(m, ".,)】]"))
+		}
+		return
+	}
+	// wecom auth init：stdout 输出链接（work.weixin.qq.com）
+	if tool == ToolWeCom {
+		if m := weComLinkRE.FindString(line); m != "" {
+			s.setFlowLink(run, strings.TrimRight(m, ".,)】]"))
+		}
 	}
 }
 
@@ -783,6 +841,7 @@ func firstLineText(s string) string {
 func (s *Service) SyncSkills() {
 	s.syncOne(ToolLark)
 	s.syncOne(ToolDWS)
+	s.syncOne(ToolWeCom)
 }
 
 func (s *Service) syncOne(tool string) {
@@ -792,6 +851,8 @@ func (s *Service) syncOne(tool string) {
 	name := larkSkillName
 	if tool == ToolDWS {
 		name = dwsSkillName
+	} else if tool == ToolWeCom {
+		name = wecomSkillName
 	}
 	mgr, err := s.mgrFor(tool)
 	if err != nil {
@@ -826,7 +887,7 @@ func (s *Service) skillContent(tool string, mgr *clitool.Manager) string {
 		return base
 	}
 
-	skillsRoot := mgr.StableSkillsDir()
+	skillsRoot := mgr.StableSkillsDirReal()
 	var indexLines []string
 	if skillsRoot != "" {
 		if entries, err := os.ReadDir(skillsRoot); err == nil {
@@ -844,6 +905,13 @@ func (s *Service) skillContent(tool string, mgr *clitool.Manager) string {
 		}
 	}
 	sort.Strings(indexLines)
+	if tool == ToolWeCom {
+		args := []any{bin, bin, skillsRoot, strings.Join(indexLines, "\n")}
+		for i := 0; i < 38; i++ {
+			args = append(args, "`")
+		}
+		return fmt.Sprintf(wecomSkillTemplate, args...)
+	}
 	return fmt.Sprintf(dwsSkillTemplate, bin, bin, skillsRoot, strings.Join(indexLines, "\n"), bin)
 }
 
@@ -1007,4 +1075,13 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	b.buf = append(b.buf, p...)
 	return len(p), nil
+}
+
+func containsStr(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }

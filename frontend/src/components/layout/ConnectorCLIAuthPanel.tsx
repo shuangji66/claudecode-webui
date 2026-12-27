@@ -4,20 +4,17 @@
 //   - 这两家用的是厂商官方 CLI 而不是远程 MCP 服务：授权走 CLI 自带的设备流
 //     （浏览器打开链接确认即可，不需要回调到 NAS 的某个端口，绕开 DCR 的 localhost 白名单），
 //     凭据由 CLI 自己保管并自动刷新，模型经 Bash 调绝对路径执行，配合自动挂载的 SKILL.md 工作。
-// - 运行时安装只在「未安装」时出现；登录/关联应用/退出在这里做，「管理运行时」跳到「设置 → 运行时」。
+// - 二进制的安装/卸载统一在「设置 → 运行时」管理（本卡片不放安装与跳转按钮）：
+//   未安装时本卡片只用一句话提示去运行时页安装；登录/关联应用/退出在这里做。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { apiFetch } from "../../lib/runtime";
-import { openAppSettings } from "../../lib/openSettings";
+import { useConnectorCLIStore } from "../../store/useConnectorCLIStore";
 import { Button } from "../common/Button";
+import { qrSvg } from "../../lib/qr";
 import { askConfirm } from "../common/SystemDialogs";
-import type {
-  ConnectorCLIAccount,
-  ConnectorCLIFlow,
-  ConnectorCLIStatus,
-} from "../../transport/types";
 
-export type ConnectorCLIToolId = "lark-cli" | "dws";
+export type ConnectorCLIToolId = "lark-cli" | "dws" | "wecom-cli";
 
 /** 运行时内置 id 是否属于官方连接器里的 CLI。 */
 export function isConnectorCLIRuntime(id: string): id is ConnectorCLIToolId {
@@ -36,6 +33,15 @@ export const CONNECTOR_CLI_ITEMS: { id: ConnectorCLIToolId; title: string; runti
     },
   },
   {
+    id: "wecom-cli",
+    title: "企业微信 CLI（wecom-cli）",
+    runtimeTitleZh: "企业微信 CLI（wecom-cli）（可选）",
+    desc: {
+      zh: "通过企业微信官方 CLI 收发消息、查通讯录、管日程与会议、待办、邮件、微盘、文档、表格等（企业微信扫码绑定机器人，凭据自动刷新；需企业管理员允许成员创建/使用智能机器人）。",
+      en: "Use the official WeCom CLI for messages, contacts, calendar, meetings, to-dos, mail, disk, docs and sheets (scan QR with WeCom to bind a bot, auto-refreshed credentials).",
+    },
+  },
+  {
     id: "dws",
     title: "钉钉 CLI（dws）",
     runtimeTitleZh: "钉钉 CLI（dws）（可选）",
@@ -49,32 +55,35 @@ export const CONNECTOR_CLI_ITEMS: { id: ConnectorCLIToolId; title: string; runti
 export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
   const t = useT();
   const meta = CONNECTOR_CLI_ITEMS.find((i) => i.id === tool)!;
-  const [installed, setInstalled] = useState<boolean | null>(null);
-  const [runtimeRunning, setRuntimeRunning] = useState(false);
-  const [account, setAccount] = useState<ConnectorCLIAccount | null>(null);
-  const [flow, setFlow] = useState<ConnectorCLIFlow | null>(null);
+  const sharedStatus = useConnectorCLIStore((s) => s.status);
+  const loadStore = useConnectorCLIStore((s) => s.load);
+  const [runtimeReg, setRuntimeReg] = useState<{ builtin: { id: string; installed: boolean; job?: { running: boolean } }[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  // 用户点过登录/关联并离开页面后又回来时，流程状态也要能看到（后端存了最近一次的 flow）。
+  const [manualOpen, setManualOpen] = useState(false);
+  const [botId, setBotId] = useState("");
+  const [botSecret, setBotSecret] = useState("");
+  const [doctorResult, setDoctorResult] = useState<{ ok: boolean; summary: { pass: number; fail: number; skip: number }; checks: { id: string; group: string; status: string; detail: string }[] } | null>(null);
   const mounted = useRef(true);
 
+  const account = sharedStatus?.accounts.find((a) => a.tool === tool) ?? null;
+  const flow = sharedStatus?.flows?.[tool] ?? null;
+
+  const installedFromReg = runtimeReg?.builtin.find((x) => x.id === tool)?.installed;
+  const accountInstalled = account ? account.installed : undefined;
+  const installed = installedFromReg !== undefined ? installedFromReg : (accountInstalled ?? null);
+  const runtimeRunning = Boolean(runtimeReg?.builtin.find((x) => x.id === tool)?.job?.running);
+
   const loadStatus = useCallback(async () => {
+    await loadStore();
     try {
-      const [st, reg] = await Promise.all([
-        apiFetch<ConnectorCLIStatus>("/api/connector-cli"),
-        apiFetch<{ builtin: { id: string; installed: boolean; job?: { running: boolean } }[] }>("/api/runtimes/registry"),
-      ]);
-      if (!mounted.current) return;
-      setAccount(st.accounts.find((a) => a.tool === tool) ?? null);
-      setFlow(st.flows?.[tool] ?? null);
-      const b = reg.builtin.find((x) => x.id === tool);
-      setInstalled(Boolean(b?.installed));
-      setRuntimeRunning(Boolean(b?.job?.running));
+      const reg = await apiFetch<{ builtin: { id: string; installed: boolean; job?: { running: boolean } }[] }>("/api/runtimes/registry");
+      if (mounted.current) setRuntimeReg(reg);
     } catch {
-      // 读取失败只保留上次状态
+      // 忽略，保留上次 runtime 状态
     }
-  }, [tool]);
+  }, [loadStore]);
 
   useEffect(() => {
     mounted.current = true;
@@ -118,23 +127,6 @@ export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
     };
   }, [loadStatus]);
 
-  const installRuntime = async () => {
-    setBusy(true);
-    setActionError(null);
-    try {
-      await apiFetch("/api/runtimes/builtin/install", {
-        method: "POST",
-        body: JSON.stringify({ id: tool }),
-      });
-      setRuntimeRunning(true);
-      await loadStatus();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const runAuthConfirmed = async (kind: "link_app" | "sign_in" | "sign_out", extraNote?: string) => {
     if (kind === "link_app") {
       const ok = await askConfirm({
@@ -148,13 +140,18 @@ export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
       if (!ok) return;
     } else if (kind === "sign_out") {
       const ok = await askConfirm({
-        title: tool === "dws" ? t("退出当前钉钉账号？", "Sign out current DingTalk account?") : t("退出当前飞书账号？", "Sign out current Feishu account?"),
+        title: tool === "dws" ? t("退出当前钉钉账号？", "Sign out current DingTalk account?") : tool === "wecom-cli" ? t("解除本机企业微信授权？", "Clear local WeCom authorization?") : t("退出当前飞书账号？", "Sign out current Feishu account?"),
         message: tool === "dws"
           ? t(
               "只退出当前生效的钉钉账号（按 corpId + userId 精确退出），不影响你在其他组织或账号下的登录。",
               "Signs out only the current DingTalk profile (corpId + userId), without affecting accounts in other organizations.",
             )
-          : t(
+          : tool === "wecom-cli"
+            ? t(
+                "wecom-cli 没有服务端登出命令：这里会清除本机保存的机器人授权凭据（服务器上的机器人本身仍在，如需彻底删除请到企业微信管理后台）。重新使用需要重新扫码。",
+                "wecom-cli has no server-side logout command: this clears the local bot credentials on this machine (the bot itself remains on the server). You will need to scan QR again to use it.",
+              )
+            : t(
               "会清除 lark-cli 当前已登录用户的访问凭据，需要重新扫码授权才能再次使用。",
               "Clears the current lark-cli user credentials. You will need to authorize again to use it.",
             ),
@@ -203,6 +200,44 @@ export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
     }
   };
 
+  const submitManualBot = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; error?: string }>("/api/connector-cli/wecom/manual", {
+        method: "POST",
+        body: JSON.stringify({ bot_id: botId.trim(), secret: botSecret.trim() }),
+      });
+      if (!res.ok) {
+        setActionError(res.error || t("连接失败，请检查凭据", "Connection failed — check credentials"));
+      } else {
+        setBotSecret("");
+        setManualOpen(false);
+      }
+      await loadStatus();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runDoctor = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await apiFetch<NonNullable<typeof doctorResult>>("/api/connector-cli/wecom/doctor", {
+        method: "POST",
+        body: "{}",
+      });
+      setDoctorResult(res);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copyLink = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
@@ -225,7 +260,9 @@ export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
             ? t("未关联应用", "App not linked")
             : state === "signed_out"
               ? t("未登录", "Signed out")
-              : t("读取中…", "Checking…");
+              : state === "unverified"
+                ? t("状态待确认", "Status unknown")
+                : t("读取中…", "Checking…");
 
   const badgeClass =
     state === "connected" && installed
@@ -234,87 +271,111 @@ export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
         ? "bg-amber-50 text-warn dark:bg-amber-950/30"
         : "bg-panel-strong text-muted";
 
+  // 未安装 CLI：保留基本卡片（标题 + 状态徽标 + 一句提示），不放操作按钮，也不放安装/跳转按钮。
+  if (installed === false && !flowRunning) {
+    return (
+      <div className="rounded-xl border border-line bg-panel/40 p-2.5" data-testid={`connector-cli-${tool}`}>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="whitespace-nowrap text-[12.5px] font-medium text-ink">{meta.title}</span>
+          <span className="shrink-0 whitespace-nowrap rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
+            {t("CLI 未安装", "CLI not installed")}
+          </span>
+        </div>
+        <p className="mt-1 text-[11px] leading-relaxed text-muted">
+          {tool === "wecom-cli"
+            ? t(
+                "尚未安装该 CLI，到「设置 → 运行时」安装后即可在此连接账号。注：其技能包需从 GitHub 下载，建议先在「设置 → 加速」配置 HTTP 代理后再安装，避免技能包下载超时。",
+                "Not installed yet — install it in Settings → Runtimes first. Note: its skill pack downloads from GitHub, so configure an HTTP proxy under Settings → Speed before installing to avoid download timeouts.",
+              )
+            : t("尚未安装该 CLI，到「设置 → 运行时」安装后即可在此连接账号。", "This CLI is not installed yet. Install it under Settings → Runtimes to connect an account here.")}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-xl border border-line bg-panel/40 p-2.5" data-testid={`connector-cli-${tool}`}>
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[12.5px] font-medium text-ink">{meta.title}</span>
-            <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${badgeClass}`}>{badgeText}</span>
-            {account?.user_name && (
-              <span className="text-[11px] text-muted">
-                {account.user_name}
-                {account.corp_name ? `（${account.corp_name}）` : ""}
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{t(meta.desc.zh, meta.desc.en)}</p>
-        </div>
+      {/* 标题 + 徽标一行，操作按钮独立一行换行排列：不把按钮塞进标题右侧 shrink-0 容器（窄屏会把标题挤成竖排）。 */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="whitespace-nowrap text-[12.5px] font-medium text-ink">{meta.title}</span>
+        <span className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] ${badgeClass}`}>{badgeText}</span>
+        {account?.user_name && (
+          <span className="min-w-0 truncate text-[11px] text-muted" title={`${account.user_name}${account.corp_name ? `（${account.corp_name}）` : ""}`}>
+            {account.user_name}
+            {account.corp_name ? `（${account.corp_name}）` : ""}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-[11px] leading-relaxed text-muted">{t(meta.desc.zh, meta.desc.en)}</p>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-          {installed === false && (
-            <Button size="sm" variant="primary" disabled={busy || runtimeRunning} onClick={() => void installRuntime()}>
-              {runtimeRunning ? t("安装中…", "Installing…") : t("安装", "Install")}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {installed && !flowRunning && (
+          <>
+            {tool === "lark-cli" && state === "unconfigured" && (
+              <Button size="sm" variant="primary" disabled={busy} onClick={() => void runAuthConfirmed("link_app")}>
+                {t("关联应用", "Link app")}
+              </Button>
+            )}
+            {tool === "lark-cli" && state !== "unconfigured" && state !== "checking" && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runAuthConfirmed("link_app")}>
+                {t("更换应用", "Change app")}
+              </Button>
+            )}
+            {(state === "signed_out" || state === "unverified") && (
+              <Button size="sm" variant="primary" disabled={busy} onClick={() => void runAuthConfirmed("sign_in")}>
+                {tool === "dws" ? t("连接钉钉", "Connect DingTalk") : tool === "wecom-cli" ? t("连接企业微信", "Connect WeCom") : t("登录", "Sign in")}
+              </Button>
+            )}
+            {state === "connected" && tool === "dws" && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void runAuthConfirmed(
+                    "sign_in",
+                    t(
+                      "dws 支持同时保留多个组织/账号的登录。完成新授权后，新账号会成为当前默认账号；旧账号仍保留在 profile 列表中。",
+                      "dws keeps multiple accounts signed in. After authorizing, the new account becomes the active default; previous accounts stay in the profile list.",
+                    ),
+                  )
+                }
+              >
+                {t("添加 / 切换账号", "Add / switch account")}
+              </Button>
+            )}
+            {state === "connected" && tool === "wecom-cli" && (
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void runAuthConfirmed("sign_in", t("重新扫码会绑定新的企业微信机器人，并替换当前绑定的机器人。", "Scanning a new QR code binds a different WeCom bot and replaces the current one."))}>
+                {t("更换机器人", "Change bot")}
+              </Button>
+            )}
+            {state === "connected" && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runAuthConfirmed("sign_out")}>
+                {t("退出登录", "Sign out")}
+              </Button>
+            )}
+          </>
+        )}
+        {flowRunning && (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancelAuth()}>
+            {t("取消授权", "Cancel")}
+          </Button>
+        )}
+        {tool === "wecom-cli" && installed && !flowRunning && (
+          <>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setManualOpen((v) => !v)}>
+              {manualOpen ? t("收起手动填写", "Hide manual form") : t("填 Bot ID / Secret", "Use Bot ID / Secret")}
             </Button>
-          )}
-          {installed && !flowRunning && (
-            <>
-              {tool === "lark-cli" && state === "unconfigured" && (
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => void runAuthConfirmed("link_app")}>
-                  {t("关联应用", "Link app")}
-                </Button>
-              )}
-              {tool === "lark-cli" && state !== "unconfigured" && state !== "checking" && (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runAuthConfirmed("link_app")}>
-                  {t("更换应用", "Change app")}
-                </Button>
-              )}
-              {(state === "signed_out" || state === "unverified") && (
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => void runAuthConfirmed("sign_in")}>
-                  {tool === "dws" ? t("连接钉钉", "Connect DingTalk") : t("登录", "Sign in")}
-                </Button>
-              )}
-              {state === "connected" && tool === "dws" && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAuthConfirmed(
-                      "sign_in",
-                      t(
-                        "dws 支持同时保留多个组织/账号的登录。完成新授权后，新账号会成为当前默认账号；旧账号仍保留在 profile 列表中。",
-                        "dws keeps multiple accounts signed in. After authorizing, the new account becomes the active default; previous accounts stay in the profile list.",
-                      ),
-                    )
-                  }
-                >
-                  {t("添加 / 切换账号", "Add / switch account")}
-                </Button>
-              )}
-              {state === "connected" && (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runAuthConfirmed("sign_out")}>
-                  {t("退出登录", "Sign out")}
-                </Button>
-              )}
-            </>
-          )}
-          {flowRunning && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancelAuth()}>
-              {t("取消授权", "Cancel")}
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runDoctor()}>
+              {t("自检", "Doctor")}
             </Button>
-          )}
-          {installed && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void loadStatus()}>
-              {t("刷新状态", "Refresh")}
-            </Button>
-          )}
-          {installed !== null && (
-            <Button size="sm" variant="ghost" onClick={() => openAppSettings("runtimes")}>
-              {t("CLI 管理", "CLI settings")}
-            </Button>
-          )}
-        </div>
+          </>
+        )}
+        {installed && (
+          <Button size="sm" variant="ghost" disabled={busy || flowRunning} onClick={() => void loadStatus()}>
+            {t("刷新", "Refresh")}
+          </Button>
+        )}
       </div>
 
       {flowRunning && (
@@ -322,8 +383,18 @@ export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
           <div className="text-muted">
             {flow.kind === "link_app"
               ? t("打开下面的链接完成飞书应用配置（手机或电脑浏览器均可）：", "Open the link below to finish app setup (phone or desktop browser):")
-              : t("打开下面的链接并确认授权（手机或电脑浏览器均可，无需回调到本机）：", "Open the link below and approve (works on any device, no localhost callback):")}
+              : tool === "wecom-cli"
+                ? t("请用企业微信 App 扫描下方二维码（或点击链接）完成授权：", "Scan the QR code below with the WeCom app (or open the link) to authorize:")
+                : t("打开下面的链接并确认授权（手机或电脑浏览器均可，无需回调到本机）：", "Open the link below and approve (works on any device, no localhost callback):")}
           </div>
+          {tool === "wecom-cli" && flow.auth_url && (
+            <div
+              className="w-fit rounded-lg border border-line bg-white p-2 text-ink [&>svg]:h-36 [&>svg]:w-36"
+              // 与 BOT 扫码弹窗同一来源（lib/qr.ts 的 qrSvg）：几何 SVG 由链接字符串本地生成
+              // eslint-disable-next-line react/no-danger
+              dangerouslySetInnerHTML={{ __html: qrSvg(flow.auth_url) }}
+            />
+          )}
           {flow.auth_url ? (
             <div className="flex flex-wrap items-center gap-2">
               <a
@@ -360,6 +431,58 @@ export function ConnectorCLIAuthRow({ tool }: { tool: ConnectorCLIToolId }) {
           )}
         </div>
       )}
+      {tool === "wecom-cli" && manualOpen && !flowRunning && (
+        <div className="mt-2 space-y-1.5 rounded-lg bg-canvas/70 p-2 text-[11px]">
+          <p className="text-muted">
+            {t("适合不方便扫码、已有现成机器人凭据的场景：在企业微信「智能机器人」详情页复制 Bot ID 与 Secret 填入。会替换当前本机绑定的机器人。", "For when you already have bot credentials instead of scanning: copy Bot ID and Secret from the WeCom Smart Bot page. Replaces the current local bot.")}
+          </p>
+          <input
+            className="w-full rounded-md border border-line-strong bg-canvas px-2 py-1 font-mono text-[11.5px] text-ink outline-none focus:border-brand/60"
+            placeholder="Bot ID"
+            value={botId}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(e) => setBotId(e.target.value)}
+          />
+          <input
+            type="password"
+            className="w-full rounded-md border border-line-strong bg-canvas px-2 py-1 font-mono text-[11.5px] text-ink outline-none focus:border-brand/60"
+            placeholder="Secret"
+            value={botSecret}
+            autoComplete="off"
+            onChange={(e) => setBotSecret(e.target.value)}
+          />
+          <div className="flex items-center gap-1.5 pt-0.5">
+            <Button size="sm" variant="primary" disabled={busy || !botId.trim() || !botSecret.trim()} onClick={() => void submitManualBot()}>
+              {busy ? t("连接中…", "Connecting…") : t("验证并连接", "Verify & connect")}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setManualOpen(false); setBotSecret(""); }}>
+              {t("取消", "Cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {tool === "wecom-cli" && doctorResult && (
+        <div className="mt-2 rounded-lg bg-canvas/70 px-2.5 py-1.5 text-[11px] leading-relaxed">
+          <div className="flex items-center justify-between gap-2">
+            <span className={doctorResult.ok ? "text-emerald-600 dark:text-emerald-400" : "text-warn"}>
+              {doctorResult.ok
+                ? t(`自检通过（${doctorResult.summary.pass} 项正常，${doctorResult.summary.skip} 项跳过）`, `Doctor passed (${doctorResult.summary.pass} ok, ${doctorResult.summary.skip} skipped)`)
+                : t(`自检发现 ${doctorResult.summary.fail} 项异常（共 ${doctorResult.summary.pass} 项正常）`, `Doctor found ${doctorResult.summary.fail} issue(s)`)}
+            </span>
+            <button type="button" className="text-muted underline" onClick={() => setDoctorResult(null)}>{t("关闭", "Dismiss")}</button>
+          </div>
+          {doctorResult.checks.filter((c) => c.status !== "PASS").length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-warn">
+              {doctorResult.checks.filter((c) => c.status !== "PASS").map((c) => (
+                <li key={c.id} className="break-words">[{c.group}] {c.detail}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {actionError && <p className="mt-1.5 break-words text-[10.5px] text-warn">{actionError}</p>}
       {account?.note && <p className="mt-1 text-[10.5px] text-faint">{account.note}</p>}
     </div>

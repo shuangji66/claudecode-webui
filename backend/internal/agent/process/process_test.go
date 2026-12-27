@@ -558,3 +558,12 @@ func TestCleanEnvAlwaysStripsCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedToolsCarrySubcommandRuleIntact(t *testing.T) {
+	rule := "Bash(/data/current/bin/dws auth status:*)"
+	args := Args(Options{AllowedTools: []string{rule}})
+	idx := slices.Index(args, "--allowedTools")
+	if idx < 0 || idx+1 >= len(args) || args[idx+1] != rule {
+		t.Fatalf("allowedTools rule modified unexpectedly: %v", args)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -106,6 +107,16 @@ func pickDiagnosticLines(lines []string) []string {
 // extractFlowFailure 汇总一次失败登录的具体原因。
 func extractFlowFailure(tool string, stderrTail string, stderrLines []string) (msg string) {
 	jmsg, jhint := parseIndentedJSONError(stderrTail)
+	if jmsg == "" {
+		// 兜底：直接从 stderr/stdout 尾部找 "message": "..."（如 wecom-cli 的 PermissionError JSON 含嵌套 actions）
+		if mm := errMessageFieldRE.FindStringSubmatch(stderrTail); len(mm) == 2 {
+			if unq, err := strconv.Unquote(`"` + mm[1] + `"`); err == nil {
+				jmsg = scrubSecrets(unq)
+			} else {
+				jmsg = scrubSecrets(mm[1])
+			}
+		}
+	}
 	if tool == ToolLark {
 		// lark 的 JSON 错误一般在 stderr 的多行块里，单行兜底
 		for i := len(stderrLines) - 1; i >= 0; i-- {
@@ -218,3 +229,5 @@ func larkSkillNameValid(name string) bool {
 }
 
 var larkGuideRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,63}$`)
+
+var errMessageFieldRE = regexp.MustCompile(`"message"\s*:\s*"((?:[^"\\]|\\.)*)"`)

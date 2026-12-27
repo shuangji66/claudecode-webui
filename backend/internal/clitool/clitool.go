@@ -39,10 +39,11 @@ import (
 
 // 支持的托管工具标识。
 const (
-	ToolGH   = "gh"
-	ToolGlab = "glab"
-	ToolLark = "lark-cli"
-	ToolDWS  = "dws"
+	ToolGH    = "gh"
+	ToolGlab  = "glab"
+	ToolLark  = "lark-cli"
+	ToolDWS   = "dws"
+	ToolWeCom = "wecom-cli"
 )
 
 // 默认版本与钉死的 SHA-256（离线或镜像首查失败时的回退）。
@@ -73,11 +74,18 @@ var defaultRelease = map[string]struct {
 		shaAMD:  "bb763cf81661c0d3e32120846bfdea4fc53de3ad2ce7ba455da28be01e9c0934",
 		shaARM:  "c0266a6384775d3512b114407a1238a7eb64f33bf52e9fc692dac0952df40579",
 	},
+	ToolWeCom: {
+		version: "1.3.6",
+		// wecom 平台 npm 包直接装 bin/wecom-cli（内层无 tar.gz），
+		// 完整性由外层 npm dist.integrity（sha512）保证；此处留空表示必须拿到 registry integrity。
+		shaAMD: "",
+		shaARM: "",
+	},
 }
 
 // IsVendorConnectorTool 报告该托管工具是否为官方连接器厂商 CLI（lark-cli / dws）。
 func IsVendorConnectorTool(tool string) bool {
-	return tool == ToolLark || tool == ToolDWS
+	return tool == ToolLark || tool == ToolDWS || tool == ToolWeCom
 }
 
 var (
@@ -321,6 +329,7 @@ func toolEnv(m *Manager, extra []string) []string {
 		"LARKSUITE_CLI_USER_ACCESS_TOKEN=", "LARKSUITE_CLI_TENANT_ACCESS_TOKEN=",
 		"LARKSUITE_CLI_APP_ID=", "LARKSUITE_CLI_APP_SECRET=",
 		"DWS_CLIENT_ID=", "DWS_CLIENT_SECRET=", "DWS_DISABLE_KEYCHAIN=",
+		"WECOM_CLI_ACCESS_TOKEN=",
 	}
 	for _, kv := range os.Environ() {
 		skip := false
@@ -377,6 +386,13 @@ func (m *Manager) connectorEnv() []string {
 			// （ClaudeHome/.cache 不在沙箱写白名单里）。
 			"XDG_CACHE_HOME=" + filepath.Join(base, "cache"),
 		}
+	case ToolWeCom:
+		// wecom-cli 的 credentials.enc 与 .encryption_key 均落在 WECOM_CLI_CONFIG_DIR 下
+		// （源码 auth/store.rs 与 auth/crypto/keystore.rs 均以 default_home_dir() 为准）。
+		return []string{
+			"WECOM_CLI_CONFIG_DIR=" + filepath.Join(base, "config"),
+			"XDG_CACHE_HOME=" + filepath.Join(base, "cache"),
+		}
 	default:
 		return nil
 	}
@@ -391,7 +407,7 @@ func (m *Manager) connectorDataRoot() string {
 // 只含 CLI 自身的配置/密钥目录，绝不包含整个 claude HOME。
 func (m *Manager) SharedWriteDirs() []string {
 	switch m.tool {
-	case ToolLark, ToolDWS:
+	case ToolLark, ToolDWS, ToolWeCom:
 		if m.InstalledPath() == "" {
 			return nil
 		}

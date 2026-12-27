@@ -365,3 +365,10 @@
 - **升级时已保存在用户级配置里的旧 `mcpServers.feishu` 不自动删除**（避免悄悄改用户 `.claude.json`）：
   它会留在 MCP 页下方的用户级列表里供用户手动删除；同时因为名字已不在 `OfficialConnectorNames`，
   它的 `mcp__feishu__*` 工具不再自动预放行（恢复逐次审批）。
+
+## 企业微信旧远程 MCP 连接器（`wecom`）已移除
+
+与飞书同理：旧企业微信远程 MCP（`qyapi.weixin.qq.com/mcp/v2/bot/msg?apikey=...`，apikey 有效期仅 7 天）
+已由 MCP 页「官方连接器」顶部的 `wecom-cli` CLI 连接器替代（企业微信扫码绑定机器人、自动刷新凭据、覆盖 14 类业务）。
+`MCP_CONNECTORS` 与 `gateway.OfficialConnectorNames` 均已删除 `wecom`，不要加回来。存量 `mcpServers.wecom`
+配置不自动删除，用户可在 MCP 下方用户级列表自行移除。
