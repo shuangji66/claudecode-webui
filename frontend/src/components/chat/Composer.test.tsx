@@ -878,6 +878,25 @@ describe("Composer 发送结果", () => {
     await waitFor(() => expect(inputText()).toBe(""));
   });
 
+  // 发送成功后编辑器 clear() 带 history-merge 标签、不上报 change：lastSig 若还停在
+  // 刚发出的那句话，用户紧接着原样重打一遍就会被 lastSig 去重吞掉——DOM 里有字、
+  // React value 为空、发送按钮 disabled，Enter 也按不出去。
+  it("发送清空后原样重发同一句话仍能发出", async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    setup({ onSend });
+    typeInto("仓库规模");
+    pressKey({ key: "Enter" });
+    await waitFor(() => expect(inputText()).toBe(""));
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    typeInto("仓库规模");
+    const sendBtn = screen.getByRole("button", { name: "发送" });
+    expect(sendBtn).toBeEnabled();
+    pressKey({ key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend).toHaveBeenLastCalledWith("仓库规模", [], undefined);
+  });
+
   // 对齐 DSH SubmitMachine 的锁：等待 onSend 期间（起进程 / 等 WS 握手）再按
   // Enter / 点发送按钮不能并发再提交一遍，否则会写两帧同样的 prompt。
   it("等待发送期间重复按 Enter 只发一次", async () => {

@@ -4,7 +4,7 @@ import type { AppState, StoreSet } from "../appTypes";
 import { reconcileLive } from "../liveReconcileStore";
 import { applyBlankChatMode, resolveNewChatMode } from "../newChatModeSync";
 import { dropAskDrafts } from "../sessionMisc";
-import { flushPending, flushing, queueEditBox, runtimeBoxes } from "../sessionRuntime";
+import { flushPending, flushing, queueEditBox, restartPromises, runtimeBoxes } from "../sessionRuntime";
 import { clients, waitForOpen } from "../wsRegistry";
 
 import { clearAskProgress } from "../../lib/askDrafts";
@@ -44,6 +44,16 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
         id = await get().materializeNewChat();
       }
       if (!id) return false;
+      // 切模型 / 切权限档 / 手动「重启进程」正在重开这条对话时（restartSession 不置全局
+      // starting，输入框仍可点发送）：先等它把同一 id 的新进程拉起来，否则会在 DELETE→POST
+      // 的空窗里对着刚 disconnect 的连接发消息（`clients.get(id)` 缺席或还没 open）。
+      // 每次取最新一次（等待期间用户又切了一次档会换新的 promise），至多等 3 轮。
+      for (let i = 0; i < 3; i++) {
+        const restarting = restartPromises.get(id);
+        if (!restarting) break;
+        const restarted = await restarting.catch(() => false);
+        if (!restarted) return false;
+      }
       /**
        * 兜底：把这一档落到进程上。
        *
@@ -107,6 +117,13 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
           // 可能是一条残留连接（后端进程早已回收/重启，WS 一直 404 无限重连）：
           // 核对一次后端；确认进程没了就清掉旧连接、按同一 id 重新拉起再等握手。
           await reconcileLive(get);
+          // reconcileLive 只删「后端已没进程」的连接；进程还在但这条 WS 卡死时它不会被删，
+          // 主动重开这条 WS（startSession 见到后端存活会话会走 connect 而不重复 spawn）。
+          const stuck = clients.get(id);
+          if (stuck && !stuck.ready) {
+            stuck.close();
+            if (clients.get(id) === stuck) clients.delete(id);
+          }
           if (!clients.get(id)) {
             const started = await get().startSession(id, startMode, startPermission);
             if (!started) return false;

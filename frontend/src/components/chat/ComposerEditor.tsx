@@ -405,6 +405,11 @@ function Bridge({
   // 重建期间不要上报 change：否则「切对话 → 编辑器按新草稿重建 → 上报一次合并后的
   // 内容」会把刚恢复的草稿又写回去一遍（内容虽然一样，但会打乱草稿的最近编辑时间）。
   const applying = useRef(false);
+  // 最近一次已上报（或已写入 value）的内容签名。`clear()` 与外部 `revision` 重建
+  // 都带着 `history-merge` 标签跳过上报，所以这两处必须自己同步 lastSigRef——
+  // 否则发送清空后用户原样重打同一句话，sig 与旧 lastSig 相等被去重吞掉：
+  // DOM 里有字、React value 仍为空，发送按钮 disabled、Enter 也不发（用户截图报过）。
+  const lastSigRef = useRef("");
 
   const readNow = useCallback(
     (ed: LexicalEditor): ComposerValue => {
@@ -453,6 +458,7 @@ function Bridge({
           const paragraph = $createParagraphNode();
           root.append(paragraph);
           paragraph.selectEnd();
+          lastSigRef.current = JSON.stringify($readBlocks());
           $addUpdateTag(DRAFT_SUBMITTED_TAG);
         }, { discrete: true, tag: [HISTORY_MERGE_TAG, DRAFT_SUBMITTED_TAG, SKIP_SELECTION_FOCUS_TAG] });
         editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
@@ -498,7 +504,6 @@ function Bridge({
     changeRef.current = { onChange, onCaret };
   });
   useEffect(() => {
-    let lastSig = "";
     return editor.registerUpdateListener(({ editorState, dirtyElements, dirtyLeaves, tags }) => {
       if (applying.current) return;
       // **内容与光标各报各的**：纯选区变化（`dirtyElements`/`dirtyLeaves` 都空）也要
@@ -526,10 +531,10 @@ function Bridge({
       const sig = JSON.stringify(blocks);
       // 签名去重：同一个内容不重复上报（拖动光标不会改内容，但 insert 命令会触发
       // 两次 listener：一次局部、一次最终状态）。
-      if (sig === lastSig) {
+      if (sig === lastSigRef.current) {
         return;
       }
-      lastSig = sig;
+      lastSigRef.current = sig;
       valueRef.current = { blocks };
       changeRef.current.onChange({ blocks });
     });
@@ -547,6 +552,7 @@ function Bridge({
     editor.update(
       () => {
         $applyBlocks(value);
+        lastSigRef.current = JSON.stringify($readBlocks());
       },
       // `discrete` 让这次重建**同步落定**：切到另一条对话时用户可能立刻看到内容，
       // 晚一帧就是「切过去闪一下空输入框」。顺带让单测在 `render()` 之后读得到内容。
