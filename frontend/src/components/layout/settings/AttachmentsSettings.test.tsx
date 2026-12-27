@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { AttachmentsSettings, attachmentPageCount, formatAttachmentTime } from "./AttachmentsSettings";
+import { AttachmentsSettings, attachmentPageCount, formatAttachmentTime, nextSort } from "./AttachmentsSettings";
 
 // `askConfirm` 走全局弹窗宿主，测试里直接桩掉：这一页关心的是「确认之后发了什么请求」，
 // 而不是弹窗长什么样（弹窗自己有 `SystemDialogs.test.tsx`）。
@@ -231,32 +231,17 @@ describe("AttachmentsSettings", () => {
     expect(screen.getByRole("button", { name: /删除 2 份/ })).toBeInTheDocument();
   });
 
-  // 「刷新」摆在「占用」这一块的标题行右端，不是页头：它刷的正是这块的数字与列表。
-  it("刷新按钮在「占用」分区里，不在页头", async () => {
-    stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
-    await act(async () => {
-      render(<AttachmentsSettings />);
-    });
-    await screen.findByText("a.txt");
-    const btn = screen.getByRole("button", { name: /刷新/ });
-    // 页头是 `header`；它不该在那里。
-    expect(btn.closest("header")).toBeNull();
-    // 它属于「占用」这个 section。
-    const section = btn.closest("section")!;
-    expect(within(section).getByText("占用")).toBeInTheDocument();
-  });
-
-  // 导航那一行已经写着「附件」，正文第一块「占用」也自带份数/体积与刷新；
-  // 页头再摆一遍标题与「上传的附件保存在这个目录…」纯属重复，手机上多占两行。
-  it("不重复画页头标题与说明", async () => {
+  it("页头显示「附件」标题与一句描述，不再单列「占用」分区", async () => {
     stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
     let container!: HTMLElement;
     await act(async () => {
       ({ container } = render(<AttachmentsSettings />));
     });
     await screen.findByText("a.txt");
-    expect(container.querySelector("header")).toBeNull();
-    expect(screen.queryByText(/上传的附件保存在这个目录/)).toBeNull();
+    expect(container.querySelector("header")).toHaveTextContent("附件");
+    expect(screen.getByText(/上传的附件保存在这个目录/)).toBeInTheDocument();
+    expect(screen.queryByText("占用")).toBeNull();
+    expect(screen.getByRole("button", { name: /刷新/ })).toBeInTheDocument();
   });
 
   it("多于一页时出现分页，翻页带 offset", async () => {
@@ -485,36 +470,16 @@ describe("AttachmentsSettings", () => {
     await screen.findByText("notes.txt");
     expect(screen.queryByRole("button", { name: /预览 notes.txt/ })).toBeNull();
   });
-});
 
-describe("清理草稿附件", () => {
-  it("按钮在，且说清「只清没有草稿引用的」", async () => {
-    stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
-    await act(async () => {
-      render(<AttachmentsSettings />);
-    });
-    await screen.findByText("a.txt");
-    const btn = screen.getByRole("button", { name: /清理草稿附件/ });
-    expect(btn).toBeInTheDocument();
-    // 文案要回答「会不会删掉我还想发的东西」——这是用户唯一的顾虑。
-    expect(btn.getAttribute("title")).toContain("还挂在输入框里的附件不会被删");
-  });
-
-  it("确认之后发 purge 请求，并报出清理了几份", async () => {
+  it("点击文件名表头循环排序并带 sort/order 请求参数，窄屏时间列不隐藏", async () => {
     const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         urls.push(url);
-        if (url.includes("/api/attachments/purge")) {
-          return new Response(JSON.stringify({ ok: true, removed: 3, bytes: 2048 }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        }
         return new Response(
-          JSON.stringify({ items: [meta({ id: "a", name: "a.txt" })], total: 1, offset: 0, limit: 50, total_bytes: 100, total_count: 1 }),
+          JSON.stringify({ items: [meta({ id: "a", name: "a.txt" })], total: 1, offset: 0, limit: 25, total_bytes: 100, total_count: 1 }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }),
@@ -523,64 +488,52 @@ describe("清理草稿附件", () => {
       render(<AttachmentsSettings />);
     });
     await screen.findByText("a.txt");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /清理草稿附件/ }));
+
+    const nameBtn = screen.getByRole("button", { name: "文件名" });
+    await act(async () => { fireEvent.click(nameBtn); });
+    await waitFor(() => expect(urls.some((u) => u.includes("sort=name") && u.includes("order=asc"))).toBe(true));
+
+    await act(async () => { fireEvent.click(nameBtn); });
+    await waitFor(() => expect(urls.some((u) => u.includes("sort=name") && u.includes("order=desc"))).toBe(true));
+
+    await act(async () => { fireEvent.click(nameBtn); });
+    await waitFor(() => {
+      const last = urls[urls.length - 1];
+      expect(last).not.toContain("sort=");
     });
-    await waitFor(() => expect(urls.some((u) => u.includes("/api/attachments/purge"))).toBe(true));
-    expect(await screen.findByRole("status")).toHaveTextContent("已清理 3 份，释放 2.0 KB。");
+
+    // 窄屏也显示「上传时间」列（不带 hidden），行内时间也不在 row-start-2 折行。
+    const timeHeader = screen.getByRole("button", { name: "上传时间" });
+    expect(timeHeader.parentElement!.className).not.toContain("hidden");
+    const timeCell = screen.getByText("2026-03-14 09:21");
+    expect(timeCell.className).toContain("row-start-1");
+    expect(timeCell.className).not.toContain("row-start-2");
   });
 
-  it("没有可清理的时候给一句人话，不是静默", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        if (url.includes("/api/attachments/purge")) {
-          return new Response(JSON.stringify({ ok: true, removed: 0, bytes: 0 }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        }
-        return new Response(
-          JSON.stringify({ items: [meta({ id: "a", name: "a.txt" })], total: 1, offset: 0, limit: 50, total_bytes: 100, total_count: 1 }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }),
-    );
-    await act(async () => {
-      render(<AttachmentsSettings />);
-    });
-    await screen.findByText("a.txt");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /清理草稿附件/ }));
-    });
-    expect(await screen.findByRole("status")).toHaveTextContent("没有可清理的附件。");
-  });
-
-  it("取消确认时不发请求", async () => {
-    askConfirm.mockResolvedValue(false);
-    const urls = stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
-    await act(async () => {
-      render(<AttachmentsSettings />);
-    });
-    await screen.findByText("a.txt");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /清理草稿附件/ }));
-    });
-    expect(urls.some((u) => u.includes("/api/attachments/purge"))).toBe(false);
-  });
-
-  it("有勾选时按钮让位给「删除 N 份」（两个动作不同时出现，避免点错）", async () => {
+  it("有勾选时出现「删除 N 份」按钮", async () => {
     stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
     await act(async () => {
       render(<AttachmentsSettings />);
     });
     await screen.findByText("a.txt");
-    expect(screen.getByRole("button", { name: /清理草稿附件/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /删除 1 份/ })).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByLabelText("选择 a.txt"));
     });
-    expect(screen.queryByRole("button", { name: /清理草稿附件/ })).toBeNull();
     expect(screen.getByRole("button", { name: /删除 1 份/ })).toBeInTheDocument();
+  });
+});
+
+describe("nextSort 表头点击循环", () => {
+  it("文件名：升序 → 降序 → 取消；上传时间：降序 → 升序 → 取消", () => {
+    expect(nextSort(null, "name")).toEqual({ by: "name", order: "asc" });
+    expect(nextSort({ by: "name", order: "asc" }, "name")).toEqual({ by: "name", order: "desc" });
+    expect(nextSort({ by: "name", order: "desc" }, "name")).toBeNull();
+
+    expect(nextSort(null, "time")).toEqual({ by: "time", order: "desc" });
+    expect(nextSort({ by: "time", order: "desc" }, "time")).toEqual({ by: "time", order: "asc" });
+    expect(nextSort({ by: "time", order: "asc" }, "time")).toBeNull();
+    // 换列时回到新列的默认方向
+    expect(nextSort({ by: "size", order: "desc" }, "time")).toEqual({ by: "time", order: "desc" });
   });
 });

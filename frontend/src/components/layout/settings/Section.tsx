@@ -24,8 +24,6 @@ import type { ReactNode } from "react";
  *
  * **标题/说明可以整块不要**（`title` 不传、也没有 `desc` / `status` 时页头不渲染）：
  * 导航那一行已经写着这一页叫什么，标题只在「话说不完、需要一句开场」时才有价值。
- * 目前只有「附件」这么用——它的正文第一块（`Section title="占用"`）自己就把事情说完了，
- * 顶上加一句「上传的附件保存在这个目录…」纯属重复，手机上还要多占掉两行。
  */
 export function SettingsPage({
   title,

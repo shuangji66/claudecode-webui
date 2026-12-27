@@ -888,7 +888,7 @@ func (s *Server) readableAttachmentPathByID(sessionID string, meta attachstore.M
 //	（那是「输入框不要了」），如果这里没有第二个引用，最后一个引用消失时后端会
 //	把字节连同索引条目一起删掉——于是历史对话里那条路径永远 404，而界面上什么
 //	都看不出来。踩过一次：发出去的文本附件在索引里消失、`files/` 里留下一个
-//	谁都不认识的文件（硬链接数从 2 变 1，`DeleteOrphans` 也扫不到它）。
+//	谁都不认识的文件（硬链接数从 2 变 1，索引里没有它，设置页也看不到）。
 //
 // **聊天模式返回空串**（不建路径、不 Pin）：那里没有文件工具，路径引用的
 // `fileHandleText` 是一条不可能执行的指令（见 docs/pitfalls/session-modes.md 4.24）。

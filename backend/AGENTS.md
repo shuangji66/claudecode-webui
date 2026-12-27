@@ -38,8 +38,7 @@ internal/attachstore  附件字节：内容寻址（sha256）+ 按草稿键记�
                      **发出去的附件由 `Pin` 登记 `sent:` 永久引用**，前端 Unref 草稿键之后
                      字节仍在（路径与转录同寿）。**不自动清理**
                      （附件进了消息正文之后与转录同寿，TTL 会留下指向不存在路径的指令）；
-                     清理交给用户在「设置 → 附件」里做，见 `ListAll` / `Delete` /
-                     `DeleteOrphans`
+                     清理交给用户在「设置 → 附件」里做，见 `ListAll` / `Delete`
 internal/fsapi       工作区内文件树/文本预览/原始字节（路径围栏 + 符号链接校验）
 internal/gitctl      Git 面板后端：repos/status/diff/stage/commit/log/branch/pull/push/sync
 internal/clitool     托管 gh / glab 安装、版本与配置目录（只调 InstalledPath 的二进制）

@@ -610,6 +610,13 @@ type Page struct {
 // `query` 非空时按文件名做大小写不敏感的包含匹配——附件多了之后不给人搜索框，
 // 找一个三个月前的 `manifest` 只能一页页翻。
 func (s *Store) ListAll(offset, limit int, query string) (Page, error) {
+	return s.ListAllSorted(offset, limit, query, "", "")
+}
+
+// ListAllSorted 与 ListAll 相同，额外支持排序：sortBy 取 name / size / time
+// （空串或其它值按 time），order 取 asc / desc（空串按各字段默认方向：time 倒序、
+// name/size 正序）。排序在分页之前做——只在当前页内排序会让页与页之间的顺序错乱。
+func (s *Store) ListAllSorted(offset, limit int, query, sortBy, order string) (Page, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -645,11 +652,46 @@ func (s *Store) ListAll(offset, limit int, query string) (Page, error) {
 		}
 		all = filtered
 	}
+	switch sortBy {
+	case "name", "size", "time":
+	default:
+		sortBy = "time"
+	}
+	asc := order == "asc" || (order == "" && sortBy != "time")
 	sort.Slice(all, func(i, j int) bool {
-		if all[i].Created != all[j].Created {
-			return all[i].Created > all[j].Created
+		a, b := all[i], all[j]
+		var cmp int
+		switch sortBy {
+		case "name":
+			// 文件名大小写不敏感比较（与搜索框口径一致），相同时按原大小写区分。
+			an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name)
+			cmp = strings.Compare(an, bn)
+			if cmp == 0 {
+				cmp = strings.Compare(a.Name, b.Name)
+			}
+		case "size":
+			if a.Size != b.Size {
+				cmp = 1
+				if a.Size < b.Size {
+					cmp = -1
+				}
+			}
+		default: // time
+			if a.Created != b.Created {
+				cmp = 1
+				if a.Created < b.Created {
+					cmp = -1
+				}
+			}
 		}
-		return all[i].ID < all[j].ID
+		if cmp != 0 {
+			if asc {
+				return cmp < 0
+			}
+			return cmp > 0
+		}
+		// 平手一律按 id 排（不随升降序翻转），保证翻页边界稳定。
+		return a.ID < b.ID
 	})
 	total := len(all)
 	// 越界的 offset 回空页而不是报错：用户可能在别的标签页删了几条，页码就跳过了。
@@ -841,8 +883,8 @@ func (s *Store) DropKey(key string) error {
 // removeObjects 删掉一批已经没有引用的字节文件（调用方必须**不持锁**）。
 //
 // **`files/` 里的可读别名也要一起删**。踩过：只删 blob 时，别名文件还在（硬链接数
-// 从 2 变 1），而索引条目已经没了——于是它既不在设置页里、也不在 `DeleteOrphans`
-// 的判据里，成了永久占空间又谁都清不掉的孤儿。
+// 从 2 变 1），而索引条目已经没了——于是它在设置页里看不到，成了永久
+// 占空间又清不掉的孤儿。
 //
 // 别名可能不止一个名字（同一份字节被不同文件名引用过，比如 `manifest` 与
 // `a.txt` 内容相同），所以按 `<root>/files/<前2位>/<sha>/` 整个目录删。
@@ -1057,75 +1099,6 @@ func (s *Store) Stats() (count int, bytes int64, err error) {
 	return len(idx.Entries), bytes, nil
 }
 
-// DeleteOrphans 删掉**没有任何草稿引用**的字节，返回删掉的份数与字节数。
-//
-// 这就是设置页的「清理草稿附件」：`Refs` 空表示「没有任何输入框草稿挂着它」。
-// 这些字节的来历有三种，删掉都不会让活着的草稿出问题：
-//
-//  1. **发出去之后释放了引用**——正常情况下发送时 `Unref` 会把它删掉，但释放请求
-//     失败（断线、后端重启）时字节会留下，而引用已经不在了；
-//  2. **上传成功、草稿却被丢掉**——用户在等上传的几毫秒里切走了对话，或清了浏览器
-//     数据（清单在 localStorage，服务端不知道）；
-//  3. **索引损坏后重建**——历史引用关系丢了，字节还在。
-//
-// **不能删的**：`Refs` 非空的一律不动。那条引用可能来自一条真实存在的草稿——
-// 用户粘了图、还没发，关掉标签页明天回来还想发。删了就是「我的图没了」。
-//
-// 这个判据只依赖索引，不读磁盘、不猜内容，所以不会误伤。
-func (s *Store) DeleteOrphans() (count int, bytes int64, err error) {
-	var cleanup func()
-	var orphans []string
-	err = func() error {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		idx, err := s.loadLocked()
-		if err != nil {
-			return err
-		}
-		for id, entry := range idx.Entries {
-			if len(entry.Refs) > 0 {
-				continue
-			}
-			delete(idx.Entries, id)
-			orphans = append(orphans, id)
-			bytes += entry.Size
-		}
-		if len(orphans) == 0 {
-			return nil
-		}
-		if err := s.saveLocked(idx); err != nil {
-			return err
-		}
-		cleanup = s.stageRemoveObjects(orphans)
-		return nil
-	}()
-	if err != nil {
-		return 0, 0, err
-	}
-	if cleanup != nil {
-		cleanup()
-	}
-	return len(orphans), bytes, nil
-}
-
-// OrphanStats 返回「没有草稿引用」的字节数与份数（给界面显示「可清理多少」）。
-func (s *Store) OrphanStats() (count int, bytes int64, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx, err := s.loadLocked()
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, entry := range idx.Entries {
-		if len(entry.Refs) > 0 {
-			continue
-		}
-		count++
-		bytes += entry.Size
-	}
-	return count, bytes, nil
-}
-
 // SentRefPrefix 是「这份字节已经被发进某条消息」的引用键前缀。
 //
 // 为什么需要它：附件有两种寿命，必须分开记账。
@@ -1139,7 +1112,7 @@ func (s *Store) OrphanStats() (count int, bytes int64, err error) {
 // 两者共用同一份字节（内容寻址），所以引用是并存的：前端 `Unref` 只摘掉草稿键，
 // `sent:` 这条还在 → 字节留下。这比「发出去时把草稿键改名」简单，也不怕前端重复发。
 //
-// **`DeleteOrphans` 不能碰带 `sent:` 的条目**（它判的是 `len(Refs)==0`，天然安全），
+// **没有 `sent:` 引用的条目在最后一个草稿引用消失时由 `Unref` 自动删字节**，
 // 而设置页的显式删除（`Delete`）仍然可以删——那是用户主动说「这份我不要了」。
 const SentRefPrefix = "sent:"
 

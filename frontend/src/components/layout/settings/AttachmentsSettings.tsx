@@ -4,13 +4,13 @@ import { apiFetch } from "../../../lib/runtime";
 import { formatBytes, imageDataUrl } from "../../../lib/attachments";
 import { askConfirm } from "../../common/SystemDialogs";
 import { Button } from "../../common/Button";
-import { IconAlert, IconClear, IconFile, IconImage, IconRefresh, IconSearch, IconTrash } from "../../common/Icons";
+import { IconAlert, IconChevronDown, IconChevronUp, IconFile, IconImage, IconRefresh, IconSearch, IconTrash } from "../../common/Icons";
 // 灯箱与正文、输入框用的是**同一个**组件（同一套缩放/平移、同一条 Dialog 外壳）。
 // 从 `chat/` 里引一个组件到设置页是本仓库已有的做法（`ModelsSettings` 引 `chat/ApiErrorCard`、
 // `SubagentPanel` 引 `chat/MessageList`）——别为了「层次干净」在这里另抄一份预览弹窗，
 // 那样缩放步进、Esc、移动端居中迟早会漂成两种手感。
 import { ImageLightbox } from "../../chat/ImageLightbox";
-import { Section, SettingsPage } from "./Section";
+import { SettingsPage } from "./Section";
 
 /**
  * 「设置 → 附件」：附件目录里全部字节的列表、搜索、分页与删除。
@@ -82,6 +82,24 @@ export function attachmentPageCount(total: number, size: number): number {
   return Math.max(1, Math.ceil(total / size));
 }
 
+export type SortKey = "name" | "size" | "time";
+export interface SortState {
+  by: SortKey;
+  order: "asc" | "desc";
+}
+
+/**
+ * 表头点击循环：默认方向（文件名/大小升序、时间倒序）→ 反方向 → 取消排序（回到默认时间倒序）。
+ * `sort` 为 null 时后端按上传时间倒序排，与「取消排序」是同一顺序。
+ */
+export function nextSort(current: SortState | null, by: SortKey): SortState | null {
+  const first: SortState["order"] = by === "time" ? "desc" : "asc";
+  const second: SortState["order"] = first === "asc" ? "desc" : "asc";
+  if (current?.by !== by) return { by, order: first };
+  if (current.order === first) return { by, order: second };
+  return null;
+}
+
 export function AttachmentsSettings() {
   const t = useT();
   const [page, setPage] = useState<AttachmentPage | null>(null);
@@ -93,10 +111,8 @@ export function AttachmentsSettings() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [deleting, setDeleting] = useState(false);
-  /** 清理草稿附件（`/api/attachments/purge`）进行中。 */
-  const [purging, setPurging] = useState(false);
-  /** 清理完成的一句回执（「已清理 N 份」），显示在列表上方。 */
-  const [notice, setNotice] = useState<string | null>(null);
+  /** 排序状态：null = 默认（上传时间倒序），由后端在分页前排序。 */
+  const [sort, setSort] = useState<SortState | null>(null);
   /**
    * 正在看大图的那一份（null = 没开预览）。
    *
@@ -134,6 +150,10 @@ export function AttachmentsSettings() {
     try {
       const qs = new URLSearchParams({ offset: String(offset), limit: String(PAGE_SIZE) });
       if (applied) qs.set("q", applied);
+      if (sort) {
+        qs.set("sort", sort.by);
+        qs.set("order", sort.order);
+      }
       const res = await apiFetch<AttachmentPage>(`/api/attachments/all?${qs.toString()}`);
       if (mine !== seq.current) return;
       setPage(res);
@@ -151,7 +171,7 @@ export function AttachmentsSettings() {
     } finally {
       if (mine === seq.current) setLoading(false);
     }
-  }, [offset, applied]);
+  }, [offset, applied, sort]);
 
   useEffect(() => {
     void load();
@@ -161,7 +181,44 @@ export function AttachmentsSettings() {
   // 会与用户看到的对不上。
   useEffect(() => {
     setSelected(new Set());
-  }, [offset, applied]);
+  }, [offset, applied, sort]);
+
+  const cycleSort = (by: SortKey) => {
+    setOffset(0);
+    setSort((cur) => nextSort(cur, by));
+  };
+
+  const sortHeader = (by: SortKey, label: string, align: "left" | "right" = "left") => {
+    const active = sort?.by === by;
+    const order = active ? sort.order : null;
+    const hint = !active
+      ? t(`按${label}排序`, `Sort by ${label}`)
+      : order === "asc"
+        ? t(`按${label}升序，点击切换`, `Sorted by ${label} ascending; click to change`)
+        : t(`按${label}降序，点击切换`, `Sorted by ${label} descending; click to change`);
+    return (
+      <button
+        type="button"
+        onClick={() => cycleSort(by)}
+        aria-label={label}
+        title={hint}
+        className={`inline-flex items-center gap-0.5 rounded px-0.5 py-0.5 transition hover:text-ink ${
+          align === "right" ? "justify-end" : ""
+        } ${active ? "font-medium text-ink" : "text-faint"}`}
+      >
+        <span>{label}</span>
+        {order === "asc" ? (
+          <IconChevronUp size={11} className="shrink-0 text-brand" />
+        ) : order === "desc" ? (
+          <IconChevronDown size={11} className="shrink-0 text-brand" />
+        ) : (
+          <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.5" className="shrink-0 opacity-50" aria-hidden="true">
+            <path d="M5 4.5 7.5 2 10 4.5M5 11.5 7.5 14 10 11.5" />
+          </svg>
+        )}
+      </button>
+    );
+  };
 
   const items = page?.items ?? [];
   const allSelected = items.length > 0 && items.every((it) => selected.has(it.id));
@@ -184,45 +241,6 @@ export function AttachmentsSettings() {
       }
       return new Set([...prev, ...items.map((it) => it.id)]);
     });
-  };
-
-  /**
-   * 清理草稿附件：删掉**没有任何草稿引用**的字节。
-   *
-   * 与 `remove` 的差别是判据由后端决定（`attachstore.DeleteOrphans`）：前端不需要
-   * 知道哪些是孤儿。**有引用的一个都不动**——那是用户明天还想发的图，所以这条
-   * 路径比勾选删除安全，确认文案也就不需要摆「无法撤销」那套吓人的话。
-   */
-  const purge = async () => {
-    const ok = await askConfirm({
-      title: t("清理草稿附件？", "Clean up draft attachments?"),
-      message: t(
-        "只删除没有任何草稿引用的字节：已经发出去、释放失败的，以及草稿被丢掉的。还挂在任何输入框里的附件不会被删。",
-        "Only bytes no draft references any more are removed: files released after sending, and drafts that were discarded. Attachments still sitting in any composer are never touched.",
-      ),
-      confirmText: t("清理", "Clean up"),
-    });
-    if (!ok) return;
-    setPurging(true);
-    setError(null);
-    try {
-      const res = await apiFetch<{ removed?: number; bytes?: number }>("/api/attachments/purge", {
-        method: "POST",
-      });
-      setNotice(
-        res?.removed
-          ? t(
-              `已清理 ${res.removed} 份，释放 ${formatBytes(res.bytes ?? 0)}。`,
-              `Removed ${res.removed} file(s), freed ${formatBytes(res.bytes ?? 0)}.`,
-            )
-          : t("没有可清理的附件。", "Nothing to clean up."),
-      );
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setPurging(false);
-    }
   };
 
   const remove = async (ids: string[]) => {
@@ -309,29 +327,28 @@ export function AttachmentsSettings() {
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
-    // 不传页头：导航那行已经写着「附件」，正文第一块「占用」自带份数/体积与刷新，
-    // 顶上再摆一遍标题与「上传的附件保存在这个目录…」是重复的（手机上多占两行）。
-    <SettingsPage>
-      <Section
-        title={t("占用", "Usage")}
-        desc={
-          page
-            ? t(
-                `共 ${page.total_count} 份，合计 ${formatBytes(page.total_bytes)}`,
-                `${page.total_count} file(s), ${formatBytes(page.total_bytes)} total`,
-              )
-            : undefined
-        }
-        // 「刷新」摆在「占用」这一块的标题行右端，而不是页头：它刷的正是这块的数字
-        // 与下面的列表，贴在它管的东西旁边才说得通（页头是整页的）。
-        // `secondary`（带边框）而不是 `ghost`：ghost 在深色主题下几乎融进背景。
-        actions={
+    <SettingsPage
+      title={t("附件", "Attachments")}
+      desc={t(
+        "上传的附件保存在这个目录，会被历史对话引用，可查看占用并手动清理。",
+        "Uploaded attachments are stored in this directory and referenced by past conversations. Check usage and clean up manually here.",
+      )}
+    >
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[11.5px] text-muted">
+            {page
+              ? t(
+                  `共 ${page.total_count} 份，合计 ${formatBytes(page.total_bytes)}`,
+                  `${page.total_count} file(s), ${formatBytes(page.total_bytes)} total`,
+                )
+              : ""}
+          </p>
           <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
             <IconRefresh size={14} />
             {t("刷新", "Refresh")}
           </Button>
-        }
-      >
+        </div>
         {/* 搜索 + 批量动作：贴在列表上方，与它管的那些行挨在一起。 */}
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <label className="relative min-w-0 flex-1">
@@ -352,32 +369,7 @@ export function AttachmentsSettings() {
               {t(`删除 ${selected.size} 份`, `Delete ${selected.size}`)}
             </Button>
           )}
-          {selected.size === 0 && (
-            // 「清理草稿附件」：只删**没有任何草稿引用**的字节，所以永远安全。
-            //
-            // 与勾选删除的区别说清楚（放在 title 里）：这个按钮不需要用户先知道哪些是
-            // 孤儿——那是实现细节。用户要知道的是「点了会不会删掉我还想发的东西」，
-            // 答案是「不会」。
-            <Button
-              variant="ghost"
-              onClick={() => void purge()}
-              disabled={deleting || purging}
-              title={t(
-                "只清理没有任何草稿引用的字节（发出去之后释放失败的、草稿被丢掉的）。还挂在输入框里的附件不会被删。",
-                "Only removes bytes that no draft references any more (released after sending, or drafts discarded). Attachments still sitting in a composer are never touched.",
-              )}
-            >
-              <IconClear size={14} />
-              {t("清理草稿附件", "Clean up drafts")}
-            </Button>
-          )}
         </div>
-
-        {notice && (
-          <p className="mb-2 text-[11.5px] text-muted" role="status">
-            {notice}
-          </p>
-        )}
 
         {error && (
           <p className="mb-2 flex items-start gap-1.5 text-[11.5px] text-danger">
@@ -394,12 +386,10 @@ export function AttachmentsSettings() {
           </p>
         ) : (
           <div className="overflow-hidden rounded-lg border border-line">
-            {/* 表头：勾选全选 + 三列标题。用 grid 而不是 table——行里要放按钮与
-                截断的路径，table 的列宽算法在窄面板上会把名字挤成省略号。
-
-                **上传时间在宽屏是一列、在窄屏折到文件名下面一行**（见下面每一行的
-                `col-start`）：手机上再挤一列 128px 的时间，文件名就只剩几个字符了。 */}
-            <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 border-b border-line bg-panel/50 px-2.5 py-1.5 text-[10.5px] text-faint sm:grid-cols-[auto_auto_minmax(0,1fr)_auto_auto_auto]">
+            {/* 表头：勾选全选 + 三个可点击循环排序的列标题。用 grid 而不是 table——
+                行里要放按钮与截断的文件名，table 的列宽算法在窄面板上会挤成省略号。
+                窄屏也保留「上传时间」列（宽度收窄），不折行也不藏列。 */}
+            <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_3.25rem_6.25rem_1.5rem] items-center gap-x-1.5 border-b border-line bg-panel/50 px-2.5 py-1.5 text-[10.5px] sm:grid-cols-[auto_auto_minmax(0,1fr)_4rem_7.5rem_1.75rem] sm:gap-x-2">
               <input
                 type="checkbox"
                 checked={allSelected}
@@ -409,12 +399,10 @@ export function AttachmentsSettings() {
               />
               {/* 图标那一格：表头没有图标，留一个空位让列对齐。 */}
               <span className="col-start-2 row-start-1" />
-              <span className="col-start-3 row-start-1 min-w-0">{t("文件名", "File")}</span>
-              <span className="col-start-4 row-start-1 w-16 text-right">{t("大小", "Size")}</span>
-              <span className="col-start-5 row-start-1 hidden w-32 text-right sm:block">
-                {t("上传时间", "Uploaded")}
-              </span>
-              <span className="col-start-5 row-start-1 w-7 sm:col-start-6" />
+              <div className="col-start-3 row-start-1 min-w-0">{sortHeader("name", t("文件名", "File"))}</div>
+              <div className="col-start-4 row-start-1 text-right">{sortHeader("size", t("大小", "Size"), "right")}</div>
+              <div className="col-start-5 row-start-1 text-right">{sortHeader("time", t("上传时间", "Uploaded"), "right")}</div>
+              <span className="col-start-6 row-start-1 w-6 sm:w-7" />
             </div>
             <ul>
               {items.map((it) => {
@@ -422,7 +410,7 @@ export function AttachmentsSettings() {
                 return (
                   <li
                     key={it.id}
-                    className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-0.5 border-b border-line/60 px-2.5 py-1.5 last:border-b-0 hover:bg-panel/30 sm:grid-cols-[auto_auto_minmax(0,1fr)_auto_auto_auto]"
+                    className="grid grid-cols-[auto_auto_minmax(0,1fr)_3.25rem_6.25rem_1.5rem] items-center gap-x-1.5 border-b border-line/60 px-2.5 py-1.5 last:border-b-0 hover:bg-panel/30 sm:grid-cols-[auto_auto_minmax(0,1fr)_4rem_7.5rem_1.75rem] sm:gap-x-2"
                   >
                     <input
                       type="checkbox"
@@ -472,11 +460,10 @@ export function AttachmentsSettings() {
                         </span>
                       </>
                     )}
-                    <span className="col-start-4 row-start-1 w-16 text-right text-[11px] tabular-nums text-muted">
+                    <span className="col-start-4 row-start-1 text-right text-[10.5px] tabular-nums text-muted sm:text-[11px]">
                       {formatBytes(it.size)}
                     </span>
-                    {/* 时间只渲染一次：宽屏落在第 5 列，窄屏折到文件名下面。 */}
-                    <span className="col-start-3 row-start-2 text-[10.5px] tabular-nums text-faint sm:col-start-5 sm:row-start-1 sm:w-32 sm:text-right sm:text-[11px] sm:text-muted">
+                    <span className="col-start-5 row-start-1 whitespace-nowrap text-right text-[10px] tabular-nums text-muted sm:text-[11px]">
                       {formatAttachmentTime(it.created)}
                     </span>
                     <button
@@ -485,7 +472,7 @@ export function AttachmentsSettings() {
                       disabled={deleting}
                       aria-label={t(`删除 ${it.name}`, `Delete ${it.name}`)}
                       title={t("删除", "Delete")}
-                      className="col-start-5 row-start-1 shrink-0 justify-self-end rounded p-1 text-faint transition hover:bg-danger/10 hover:text-danger disabled:opacity-40 sm:col-start-6"
+                      className="col-start-6 row-start-1 shrink-0 justify-self-end rounded p-1 text-faint transition hover:bg-danger/10 hover:text-danger disabled:opacity-40"
                     >
                       <IconTrash size={13} />
                     </button>
@@ -528,7 +515,7 @@ export function AttachmentsSettings() {
             </div>
           </div>
         )}
-      </Section>
+      </div>
 
       {/* 图片预览：与正文气泡、输入框附件芯片**同一个** `ImageLightbox`（同一套
           缩放/平移、同一条 Dialog 外壳、同样的移动端居中）。内联图片没有工作区路径，

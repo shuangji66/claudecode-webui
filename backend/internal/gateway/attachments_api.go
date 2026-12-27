@@ -249,7 +249,7 @@ func (s *Server) handleListAttachments(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	page, err := s.d.Attachments.ListAll(offset, limit, q.Get("q"))
+	page, err := s.d.Attachments.ListAllSorted(offset, limit, q.Get("q"), q.Get("sort"), q.Get("order"))
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -291,24 +291,4 @@ func (s *Server) handleDeleteAttachments(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "removed": removed})
-}
-
-// handlePurgeDraftAttachments 删掉**没有任何草稿引用**的附件字节（设置页的「清理草稿附件」）。
-//
-// 与 `handleDeleteAttachments` 的区别：那个按 id 删（用户勾选的具体文件），这个按
-// 引用状态删——用户不需要知道哪些是孤儿，点一下就把「已经没人引用」的字节清干净。
-//
-// **有引用的一律不动**（见 `attachstore.DeleteOrphans`）：那条引用可能来自一条真实
-// 存在的草稿，用户粘了图还没发。所以这个按钮永远安全，不需要二次确认里的细节。
-func (s *Server) handlePurgeDraftAttachments(w http.ResponseWriter, r *http.Request) {
-	if s.d.Attachments == nil {
-		writeErr(w, "本部署没有启用附件存储", http.StatusServiceUnavailable)
-		return
-	}
-	removed, bytes, err := s.d.Attachments.DeleteOrphans()
-	if err != nil {
-		writeErr(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true, "removed": removed, "bytes": bytes})
 }

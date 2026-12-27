@@ -520,6 +520,48 @@ func TestListAll分页与越界(t *testing.T) {
 	}
 }
 
+func TestListAllSorted按文件名与大小排序(t *testing.T) {
+	s := newTestStore(t)
+	// b(30B) 先上传，A(10B) 次之，c(20B) 最后。
+	s.now = func() time.Time { return time.UnixMilli(1_000) }
+	_, _ = s.Put("s1", "b.txt", "text/plain", []byte("123456789012345678901234567890"))
+	s.now = func() time.Time { return time.UnixMilli(2_000) }
+	_, _ = s.Put("s1", "A.txt", "text/plain", []byte("1234567890"))
+	s.now = func() time.Time { return time.UnixMilli(3_000) }
+	_, _ = s.Put("s1", "c.txt", "text/plain", []byte("12345678901234567890"))
+
+	names := func(p Page) []string {
+		out := make([]string, 0, len(p.Items))
+		for _, m := range p.Items {
+			out = append(out, m.Name)
+		}
+		return out
+	}
+
+	p, _ := s.ListAllSorted(0, 10, "", "name", "asc")
+	if got := names(p); strings.Join(got, ",") != "A.txt,b.txt,c.txt" {
+		t.Fatalf("name asc = %v", got)
+	}
+	p, _ = s.ListAllSorted(0, 10, "", "name", "desc")
+	if got := names(p); strings.Join(got, ",") != "c.txt,b.txt,A.txt" {
+		t.Fatalf("name desc = %v", got)
+	}
+	// 排序在分页前：第 1 页 limit=2 拿前两小，第 2 页拿最大的。
+	p, _ = s.ListAllSorted(0, 2, "", "size", "asc")
+	if got := names(p); strings.Join(got, ",") != "A.txt,c.txt" {
+		t.Fatalf("size asc page1 = %v", got)
+	}
+	p, _ = s.ListAllSorted(2, 2, "", "size", "asc")
+	if got := names(p); strings.Join(got, ",") != "b.txt" {
+		t.Fatalf("size asc page2 = %v", got)
+	}
+	// 非法 sort 键回落默认（时间倒序）。
+	p, _ = s.ListAllSorted(0, 10, "", "bogus", "desc")
+	if got := names(p); strings.Join(got, ",") != "c.txt,A.txt,b.txt" {
+		t.Fatalf("默认时间倒序 = %v", got)
+	}
+}
+
 func TestListAll按文件名过滤(t *testing.T) {
 	s := newTestStore(t)
 	_, _ = s.Put("s1", "Manifest", "text/plain", []byte("1"))
@@ -681,49 +723,8 @@ func TestReadablePath不碰磁盘(t *testing.T) {
 	}
 }
 
-func TestDeleteOrphans只删没有引用的(t *testing.T) {
-	s := newTestStore(t)
-	// 草稿里还挂着的：不能删。
-	kept, _ := s.Put("s1", "draft.txt", "text/plain", []byte("draft"))
-	// 没有引用的：可以删。
-	orphan, _ := s.Put("", "orphan.txt", "text/plain", []byte("orphan"))
-
-	count, bytes, err := s.OrphanStats()
-	if err != nil {
-		t.Fatalf("OrphanStats: %v", err)
-	}
-	if count != 1 || bytes != 6 {
-		t.Fatalf("OrphanStats = %d 份 / %d 字节，want 1 / 6", count, bytes)
-	}
-
-	removed, removedBytes, err := s.DeleteOrphans()
-	if err != nil {
-		t.Fatalf("DeleteOrphans: %v", err)
-	}
-	if removed != 1 || removedBytes != 6 {
-		t.Fatalf("DeleteOrphans = %d 份 / %d 字节，want 1 / 6", removed, removedBytes)
-	}
-	// 草稿里那份必须还在（用户可能明天回来还想发）。
-	if _, err := s.Get(kept); err != nil {
-		t.Fatalf("有引用的那份被误删了: %v", err)
-	}
-	if _, err := s.Get(orphan); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("孤儿字节应当被删掉，得到 %v", err)
-	}
-}
-
-func TestDeleteOrphans没有孤儿时不做事(t *testing.T) {
-	s := newTestStore(t)
-	if _, err := s.Put("s1", "a.txt", "text/plain", []byte("x")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	if count, bytes, err := s.DeleteOrphans(); err != nil || count != 0 || bytes != 0 {
-		t.Fatalf("DeleteOrphans = %d / %d / %v，want 0 / 0 / nil", count, bytes, err)
-	}
-}
-
 // 删字节时必须连可读别名一起删。只删 blob 的话，别名文件还在（硬链接数从 2 变 1），
-// 而索引条目已经没了——它既不在设置页里、也不在 DeleteOrphans 的判据里，成了永久
+// 而索引条目已经没了——设置页里看不到它，成了永久
 // 占空间又谁都清不掉的孤儿（踩过：发出去的文本附件）。
 func TestDelete连可读别名一起删(t *testing.T) {
 	s := newTestStore(t)
@@ -783,14 +784,6 @@ func TestPin发出去之后Unref不掉(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("别名应当还在: %v", err)
-	}
-	// 「清理草稿附件」不能碰它（它有 sent: 引用）。
-	count, _, err := s.OrphanStats()
-	if err != nil {
-		t.Fatalf("OrphanStats: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("已发出的附件不该被算成孤儿，count = %d", count)
 	}
 }
 
