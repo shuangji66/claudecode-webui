@@ -93,6 +93,18 @@ func (s *Server) buildTurnSources(
 	merged *gitctl.TurnResult,
 	sourceBudget *turnBudget,
 ) []turnFileSource {
+	// 轮初就未跟踪（??）的文件：git 没有它们的 numstat，TurnChangesSince 只能按
+	// 轮末整份内容数行，导致「轮初已有、本轮只改了几行」也报成整份新增。这里已经有
+	// 轮初副本（baseFiles）与轮末内容，直接用同一份净 diff 覆盖增删数，保证卡片数字
+	// 与点开后的逐文件 diff 一致。轮初副本因预算等原因没拍下来时保留 git 原值兜底。
+	untrackedBase := make(map[string]bool)
+	for _, b := range bases {
+		for _, e := range b.Entries {
+			if e.XY == "??" {
+				untrackedBase[canonicalTurnPath(filepath.Join(b.Root, filepath.FromSlash(e.Path)))] = true
+			}
+		}
+	}
 	sources := make([]turnFileSource, len(merged.Files))
 	for i := range merged.Files {
 		f := &merged.Files[i]
@@ -108,6 +120,15 @@ func (s *Server) buildTurnSources(
 		case before.Kind == turnRefBinary || after.Kind == turnRefBinary:
 			f.Binary = true
 			f.Added, f.Removed = 0, 0
+		case untrackedBase[canonical] && isTextTurnRef(before) && isTextTurnRef(after):
+			beforeText, _, berr := s.readTurnRef(id, before)
+			afterText, _, aerr := s.readTurnRef(id, after)
+			if berr == nil && aerr == nil {
+				d := diffTurnText(beforeText, afterText)
+				f.Added, f.Removed = d.Added, d.Deleted
+				// 轮初已经存在的文件不算本轮新建（例如本轮中途被 git add 成 A）。
+				f.Created = false
+			}
 		}
 	}
 	recomputeTurnTotals(merged)

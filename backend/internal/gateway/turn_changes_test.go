@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ccweb/backend/internal/gitctl"
@@ -506,5 +507,85 @@ func TestTurnChangesMidTurnQueryDoesNotFreeze(t *testing.T) {
 	again := getTurnChanges(t, srv, "sess-mid")
 	if !again.Available || again.Changes == nil || again.Changes.Total != 2 {
 		t.Fatalf("轮末结果应保持冻结: %+v", again)
+	}
+}
+
+// 基线里已存在但未跟踪（??）的文件，本轮只改了几行：卡片增删数必须是相对轮初的
+// 净增量，而不是整份文件行数，且不算「新建」。
+func TestTurnChangesPreexistingUntrackedCountsOnlyDelta(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+
+	pre := filepath.Join(repo, "draft.txt")
+	if err := os.WriteFile(pre, []byte("l1\nl2\nl3\nl4\nl5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.NoteTurnStart("sess-untracked", repo)
+	// 本轮在末尾追加一行（文件共 6 行；若按整份数会报 +6）。
+	if err := os.WriteFile(pre, []byte("l1\nl2\nl3\nl4\nl5\nl6\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finishTurn(t, srv, "sess-untracked")
+
+	body := getTurnChanges(t, srv, "sess-untracked")
+	if !body.Available || body.Changes == nil || len(body.Changes.Files) != 1 {
+		t.Fatalf("body = %+v", body)
+	}
+	f := body.Changes.Files[0]
+	if f.Added != 1 || f.Removed != 0 || f.Created || body.Changes.Added != 1 || body.Changes.Created != 0 {
+		t.Fatalf("untracked delta file = %+v, totals added=%d created=%d", f, body.Changes.Added, body.Changes.Created)
+	}
+
+	// 点开的逐文件 diff 也应是同一个净增量。
+	req := httptest.NewRequest(http.MethodGet, "/api/session/turn-diff?id=sess-untracked&path="+url.QueryEscape(f.Path), nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var diff struct {
+		Kind  string `json:"kind"`
+		Hunks []struct {
+			Lines []string `json:"lines"`
+		} `json:"hunks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &diff); err != nil || diff.Kind != "text" {
+		t.Fatalf("turn-diff: %v %s", err, rec.Body.String())
+	}
+	added, removed := 0, 0
+	for _, h := range diff.Hunks {
+		for _, line := range h.Lines {
+			if strings.HasPrefix(line, "+") {
+				added++
+			} else if strings.HasPrefix(line, "-") {
+				removed++
+			}
+		}
+	}
+	if added != f.Added || removed != f.Removed {
+		t.Fatalf("卡片与 review diff 不一致：卡片 +%d −%d，diff +%d −%d", f.Added, f.Removed, added, removed)
+	}
+}
+
+// 轮初未跟踪的文件在本轮中途被 git add 暂存：不再算未跟踪，但轮初已有，不应标「新建」。
+func TestTurnChangesPreexistingUntrackedStagedNotCreated(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+
+	pre := filepath.Join(repo, "stage-me.txt")
+	if err := os.WriteFile(pre, []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.NoteTurnStart("sess-staged", repo)
+	runGit(t, repo, "add", "stage-me.txt")
+	finishTurn(t, srv, "sess-staged")
+
+	body := getTurnChanges(t, srv, "sess-staged")
+	if !body.Available || body.Changes == nil || len(body.Changes.Files) != 1 {
+		t.Fatalf("body = %+v", body)
+	}
+	f := body.Changes.Files[0]
+	if f.Added != 0 || f.Created || body.Changes.Created != 0 {
+		t.Fatalf("staged preexisting untracked = %+v, want +0 created=false", f)
 	}
 }

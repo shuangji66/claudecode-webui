@@ -474,7 +474,10 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   过滤（已删除文件）后，下标会与后端 `entry.result.Files` 漂移。每个列出文件在算结果
   时保存两份内容源：改前一侧——基线脏 / 未跟踪文件用轮初副本（`baseFiles`）、干净跟踪
   文件用 `base.Head` 的 blob（`gitctl.ReadBlobAt`）、忽略 / 仓库外文件用捕获、新建为
-  absent；改后一侧是算结果那一刻磁盘内容的 blob。行级差分是自实现的 Myers（步数超限
+  absent；改后一侧是算结果那一刻磁盘内容的 blob。**轮初基线是 `??`（未跟踪）的文件**：
+  git 侧没有 numstat、`deltaCounts` 会按整份行数报新增，这里用轮初副本与轮末内容的净 diff
+  覆盖 `Added`/`Removed` 并把 `Created` 置回 false（卡片数字与 review diff 同口径）。
+  行级差分是自实现的 Myers（步数超限
   降级成整份替换 `coarse`）。内容源与结果一起落盘，重启后仍可看。
 - **PATH 不能假设存在**：`internal/envpath` 是唯一的兜底入口（`Apply` 补进程、
   `Ensure` 补子进程）。`gitctl` 与 `terminal` 都依赖 `exec.LookPath`，空 PATH 会让
