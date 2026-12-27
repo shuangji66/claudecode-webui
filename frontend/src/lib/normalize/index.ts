@@ -130,9 +130,22 @@ export function applyCLI(items: Item[], msg: unknown, at = Date.now(), opts: App
     // N 分 N 秒」、后半截带着「这条通知唤醒了本轮」重新开始——而这一轮明明还在跑
     // （用户截图报的就是这个）。**「刷新之后状态变了」的另一半**：实时路径按
     // `turnSettledByResult` 判、轮内一条都不造，回放路径无条件造，两边因此对不上。
-    if (isTaskNotification(queued.text)) {
-      return applyTaskNotification(items, queued.text, at, { absorbed: true });
+    if (isTaskNotification(queued.rawText)) {
+      return applyTaskNotification(items, queued.rawText, at, { absorbed: true });
     }
+    // 图片不能是纯 `hasImageBlocks` 但一张都画不出来时丢掉：补一句「N 个图片/PDF」占位。
+    let text = queued.text;
+    const images = queued.images;
+    if (queued.hasImageBlocks && images.length === 0 && text === "") {
+      text = "1 个图片/PDF";
+    }
+    // 本地/广播的气泡（`prompt.echo` 已带 `rowKey` = 这条插话的 uuid）已经在流里时，
+    // 回放碰到同一条 `source_uuid` 直接复用、不重复造气泡。
+    if (queued.sourceUUID) {
+      const dupAt = items.findIndex((it) => it.kind === "user" && it.rowKey === queued.sourceUUID);
+      if (dupAt >= 0) return items;
+    }
+    // 先记 `rowKey`（= `source_uuid`）而不是顶层 attachment 行 uuid：那份回声/补读都要能靠它去重。
     return [
       ...items,
       {
@@ -140,9 +153,11 @@ export function applyCLI(items: Item[], msg: unknown, at = Date.now(), opts: App
         seq: seqOf(items),
         ts: at,
         kind: "user",
-        text: queued.text,
+        text,
+        ...(images.length > 0 ? { images } : {}),
         // 它一定是插话（排队投递在回合结束后会写成普通 user 行，不会走 attachment）。
         interjected: true,
+        ...(queued.sourceUUID ? { rowKey: queued.sourceUUID } : {}),
       },
     ];
   }

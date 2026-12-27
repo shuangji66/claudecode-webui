@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { tailGoalItems } from "./transcript";
+import type { Item } from "./model";
+import { tailAbsorbedItems, tailGoalItems } from "./transcript";
 
 const goalLine = (att: Record<string, unknown>, ts = "2026-12-06T06:00:48.997Z") => ({
   type: "attachment",
@@ -81,5 +82,40 @@ describe("tailGoalItems：回合结束时补读目标判定", () => {
         [],
       ),
     ).toEqual([]);
+  });
+});
+
+describe("tailAbsorbedItems：回合结束时补读被吸收的插话（含带图插话）", () => {
+  const line = {
+    type: "attachment",
+    timestamp: "2026-12-27T08:30:03.981Z",
+    attachment: {
+      type: "queued_command",
+      prompt: [
+        { type: "text", text: "标题支持排序" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA", ccweb_sha256: "a".repeat(64) } },
+        { type: "text", text: '[Original file for the image above: "图片.png" (image/png), ...' },
+      ],
+      source_uuid: "u-abs-1",
+    },
+  };
+
+  it("本地还没有时补出干净文案+外置图片的气泡，rowKey 记 source_uuid", () => {
+    const out = tailAbsorbedItems([line], []);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ kind: "user", text: "标题支持排序", rowKey: "u-abs-1", interjected: true });
+    expect((out[0] as Extract<Item, { kind: "user" }>).text).not.toContain("Original file");
+    expect((out[0] as Extract<Item, { kind: "user" }>).images?.[0].ref).toBe("a".repeat(64));
+  });
+
+  it("本地乐观气泡已存在时认领同一 source_uuid，不重复、不覆盖图片", () => {
+    const local: Item[] = [
+      { id: "l1", seq: 0, ts: 1, kind: "user", text: "标题支持排序", images: [{ name: "a.png", mediaType: "image/png", data: "BBBB" }] },
+    ];
+    const out = tailAbsorbedItems([line], local);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ id: "l1", rowKey: "u-abs-1", interjected: true });
+    expect((out[0] as Extract<Item, { kind: "user" }>).images?.[0].data).toBe("BBBB");
+    expect(tailAbsorbedItems([line], out)).toEqual(out);
   });
 });

@@ -10,6 +10,7 @@
 // 现在只有这里一份。
 
 import { isInjectedUserRow, splitContinuation } from "./continuation";
+import type { UserImage } from "./model";
 
 // ---------------------------------------------------------------------------
 // 单行文本判定
@@ -152,6 +153,125 @@ export function isImageAnnotation(text: string): boolean {
   return imageAnnotationRE.test(t);
 }
 
+// 图片 / 文件的「只读路径旁注」（后端 `protocol.imageHandleText` / `fileHandleText`）：
+// 前者附在已内联的图片 block 旁，后者替代文本/PDF 附件内容给模型一个可读路径。
+// 它们**都不是用户说的话**——气泡里不该出现这段英文，标题 / 轮大纲 / 搜索预览也不能拿它当正文。
+const IMAGE_HANDLE_PREFIX = "[Original file for the image above:";
+const FILE_HANDLE_RE = /^\[File "((?:\\.|[^"\\])*)" \((\d+) bytes\):/;
+
+function unquoteName(raw: string): string {
+  try {
+    return JSON.parse(`"${raw}"`) as string;
+  } catch {
+    return raw;
+  }
+}
+
+/** 一个 text 块是不是「文件路径引用」（`[File "…" (N bytes): …]`）。 */
+export function isFileHandleText(text: string): boolean {
+  return FILE_HANDLE_RE.test(text.trim());
+}
+
+/** 从文件路径引用块里取文件名；不是路径引用块返回 undefined。 */
+export function fileHandleName(text: string): string | undefined {
+  const m = FILE_HANDLE_RE.exec(text.trim());
+  return m?.[1] ? unquoteName(m[1]) : undefined;
+}
+
+/** 一个 text 块是不是「图片磁盘副本旁注」（`[Original file for the image above: …]`）。 */
+export function isImageHandleText(text: string): boolean {
+  return text.trim().startsWith(IMAGE_HANDLE_PREFIX);
+}
+
+/** 这份内容里去掉附件旁注后的「用户正文」+ 文本/PDF 附件名（给标题、预览、搜索、轮大纲共用）。 */
+export function cleanUserText(raw: string): { text: string; files: string[] } {
+  const lines = raw.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const files: string[] = [];
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (isImageHandleText(line)) continue;
+    const name = fileHandleName(line);
+    if (name !== undefined) {
+      if (name) files.push(name);
+      continue;
+    }
+    kept.push(line);
+  }
+  return { text: kept.join(" "), files };
+}
+
+const USER_IMAGE_MIMES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** 从一组 content 块（user 行或 queued_command 的 prompt）里取出可渲染的 image 块。 */
+export function userImagesFromBlocks(blocks: unknown[]): UserImage[] {
+  const out: UserImage[] = [];
+  for (const raw of blocks) {
+    if (!raw || typeof raw !== "object") continue;
+    const rec = raw as Record<string, unknown>;
+    if (rec.type !== "image") continue;
+    const source = rec.source as Record<string, unknown> | undefined;
+    const mediaType = typeof source?.media_type === "string" ? source.media_type.toLowerCase() : "";
+    const ext = USER_IMAGE_MIMES[mediaType];
+    const data = typeof source?.data === "string" ? source.data : "";
+    const ref = typeof source?.ccweb_sha256 === "string" ? source.ccweb_sha256 : "";
+    if (!ext || (data === "" && ref === "")) continue;
+    out.push({
+      name: `image-${out.length + 1}.${ext}`,
+      mediaType,
+      data,
+      ...(ref !== "" ? { ref } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * 一组 content 块 / 一段扁平文本的用户气泡展示文案与图片（`applyUser` 与 `queued_command` 共用）。
+ *
+ * 图片不进文字（气泡里直接画出来），文本/PDF 路径引用拼成「附件：<文件名>」，
+ * 图片路径旁注整条忽略。
+ */
+export function userBlocksDisplay(prompt: unknown): { text: string; images: UserImage[] } {
+  const blocks = Array.isArray(prompt) ? prompt : null;
+  if (!blocks) {
+    const text = splitContinuation(typeof prompt === "string" ? prompt : "").rest.trim();
+    const cleaned = cleanUserText(text);
+    const display = [cleaned.text, ...cleaned.files.map((n) => `附件：${n}`)].filter(Boolean).join("\n");
+    return { text: display, images: [] };
+  }
+  const images = userImagesFromBlocks(blocks);
+  let documentCount = 0;
+  for (const b of blocks) {
+    if (b && typeof b === "object" && (b as Record<string, unknown>).type === "document") documentCount++;
+  }
+  const promptTexts: string[] = [];
+  const files: string[] = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== "object") continue;
+    const text = (b as Record<string, unknown>).text;
+    if (typeof text !== "string") continue;
+    if (isImageHandleText(text)) continue;
+    const name = fileHandleName(text);
+    if (name !== undefined) {
+      if (name) files.push(name);
+      continue;
+    }
+    promptTexts.push(text);
+  }
+  const promptText = splitContinuation(promptTexts.join("\n")).rest.trim();
+  const extras = [...files];
+  if (documentCount > 0) extras.push(`${documentCount} 个图片/PDF`);
+  return {
+    text: [promptText, ...extras.map((n) => `附件：${n}`)].filter(Boolean).join("\n"),
+    images,
+  };
+}
+
 // CLI 的「本轮被中断」标记（`[Request interrupted by user]` 之类）。
 //
 // 早期版本用的是宽得多的正则
@@ -291,7 +411,9 @@ export function interjectedPromptRows(lines: unknown[], uuids?: readonly string[
  * 表现就是**刷新之后所有子代理都变成已停止**（实时流里是好的，因为那条路走
  * `applyTaskEvent`）。所以字符串形态必须在这里识别出来，交给调用方去认通知。
  */
-export function queuedCommandOf(row: Record<string, unknown> | undefined): { text: string; sourceUUID: string } | undefined {
+export function queuedCommandOf(
+  row: Record<string, unknown> | undefined,
+): { text: string; rawText: string; images: UserImage[]; hasImageBlocks: boolean; sourceUUID: string } | undefined {
   if (!row || row.type !== "attachment") return undefined;
   const att = row.attachment as Record<string, unknown> | undefined;
   if (!att || att.type !== "queued_command") return undefined;
@@ -300,16 +422,21 @@ export function queuedCommandOf(row: Record<string, unknown> | undefined): { tex
   if (typeof prompt === "string") {
     const text = prompt.trim();
     if (!text) return undefined;
-    return { text, sourceUUID: str(att.source_uuid) };
+    return { text, rawText: text, images: [], hasImageBlocks: false, sourceUUID: str(att.source_uuid) };
   }
   const blocks = Array.isArray(prompt) ? prompt : [];
-  const text = blocks
+  const hasImageBlocks = blocks.some(
+    (b) => b && typeof b === "object" && (b as Record<string, unknown>).type === "image",
+  );
+  // `text` 是展示用文案（已剔除图片/文件旁注）；`rawText` 保留原始 text 拼接（供 isTaskNotification 认 XML）。
+  const rawText = blocks
     .map((b) => (b && typeof b === "object" ? str((b as Record<string, unknown>).text) : ""))
     .filter(Boolean)
     .join("\n")
     .trim();
-  if (!text) return undefined;
-  return { text, sourceUUID: str(att.source_uuid) };
+  const shown = userBlocksDisplay(blocks);
+  if (!shown.text && shown.images.length === 0 && !hasImageBlocks) return undefined;
+  return { text: shown.text, rawText: rawText || shown.text, images: shown.images, hasImageBlocks, sourceUUID: str(att.source_uuid) };
 }
 
 /**

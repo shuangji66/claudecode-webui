@@ -104,14 +104,21 @@ func extractText(raw json.RawMessage) string {
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(raw, &blocks); err == nil {
+		// 图片 / 文件路径旁注是随附件自动附上的英文说明（`protocol.imageHandleText` /
+		// `fileHandleText`），不是用户说的话：直接从提取文本里剔除，标题 / 预览 / 搜索
+		// 才不会出现「这是啥 [Original file for the image above: …]」。
 		var sb strings.Builder
 		for _, b := range blocks {
-			if b.Type == "text" && b.Text != "" {
-				if sb.Len() > 0 {
-					sb.WriteByte(' ')
-				}
-				sb.WriteString(b.Text)
+			if b.Type != "text" || b.Text == "" || isImageHandleBlock(b.Text) {
+				continue
 			}
+			if _, ok := fileHandleBlockName(b.Text); ok {
+				continue
+			}
+			if sb.Len() > 0 {
+				sb.WriteByte(' ')
+			}
+			sb.WriteString(b.Text)
 		}
 		return strings.TrimSpace(sb.String())
 	}
@@ -341,17 +348,25 @@ func LocateRows(projectsDir, id string, keys []string) (map[string]int, error) {
 		}
 	}
 	out := make(map[string]int, len(want))
-	// 只认 `uuid` 一个字段：这里不需要走 `scanTranscript` 那套过滤（被过滤掉的行
-	// 同样有 uuid，而我们要的正是**所有**行的物理编号）。
+	// 只认 `uuid`（外加 attachment 行的 `source_uuid`）：这里不需要走 `scanTranscript`
+	// 那套过滤（被过滤掉的行同样有 uuid，而我们要的正是**所有**行的物理编号）。
+	// `source_uuid` 对应被 `absorbed_mid_turn` 吸收的插话气泡（其 `rowKey` 就是 `source_uuid`，
+	// 见前端 `transcriptRows.queuedCommandOf`），它的行号就是这条 attachment 所在行。
 	err = scanLines(f, 8<<20, func(row int, line []byte) bool {
 		var meta struct {
-			UUID string `json:"uuid"`
+			UUID       string `json:"uuid"`
+			Attachment struct {
+				SourceUUID string `json:"source_uuid"`
+			} `json:"attachment"`
 		}
-		if json.Unmarshal(line, &meta) != nil || meta.UUID == "" {
+		if json.Unmarshal(line, &meta) != nil {
 			return true
 		}
-		if want[meta.UUID] {
+		if meta.UUID != "" && want[meta.UUID] {
 			out[meta.UUID] = row
+		}
+		if meta.Attachment.SourceUUID != "" && want[meta.Attachment.SourceUUID] {
+			out[meta.Attachment.SourceUUID] = row
 		}
 		return true
 	})
@@ -417,7 +432,9 @@ func TailGoalStatuses(projectsDir, id string, tailBytes int64, limit int) ([]jso
 			continue
 		}
 		// 先做一个便宜的字节预筛：这两串都在 JSON 里以 `"type":"…"` 的形式出现。
-		if !bytes.Contains(line, []byte("goal_status")) && !bytes.Contains(line, []byte("stop_hook_summary")) {
+		isGoalOrHook := bytes.Contains(line, []byte("goal_status")) || bytes.Contains(line, []byte("stop_hook_summary"))
+		isQueued := bytes.Contains(line, []byte("queued_command"))
+		if !isGoalOrHook && !isQueued {
 			continue
 		}
 		if !isTailOnlyRow(line) {
@@ -444,8 +461,9 @@ func isTailOnlyRow(line []byte) bool {
 		Type       string `json:"type"`
 		Subtype    string `json:"subtype"`
 		Attachment struct {
-			Type     string `json:"type"`
-			Sentinel bool   `json:"sentinel"`
+			Type       string `json:"type"`
+			Sentinel   bool   `json:"sentinel"`
+			SourceUUID string `json:"source_uuid"`
 		} `json:"attachment"`
 		HookErrors []string `json:"hookErrors"`
 	}
@@ -454,6 +472,11 @@ func isTailOnlyRow(line []byte) bool {
 	}
 	switch probe.Type {
 	case "attachment":
+		if probe.Attachment.Type == "queued_command" {
+			// 只补**人类插话**（带非空 source_uuid，前端再排除 `<task-notification>`）；
+			// 通知类走 `system/task_*` 实时流，补回来会多一条「用户消息」。
+			return probe.Attachment.SourceUUID != "" && !bytes.Contains(line, []byte("<task-notification>"))
+		}
 		return probe.Attachment.Type == "goal_status" && !probe.Attachment.Sentinel
 	case "system":
 		return probe.Subtype == "stop_hook_summary" && len(probe.HookErrors) > 0

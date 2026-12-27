@@ -2085,3 +2085,52 @@ func TestLoadPreviewIgnoresTaskNotification(t *testing.T) {
 		t.Fatalf("User = %q，后台任务通知不该覆盖它", p.User)
 	}
 }
+
+func TestExtractText剔除图片与文件旁注(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"type":"text","text":"这是啥"},
+		{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA"}},
+		{"type":"text","text":"[Original file for the image above: \"image\" (image/jpeg), a verbatim read-only copy saved at \"/tmp/x\".]"},
+		{"type":"text","text":"[File \"a.txt\" (12 bytes): a verbatim read-only copy is saved at \"/tmp/a.txt\".]"}
+	]`)
+	if got := extractText(raw); got != "这是啥" {
+		t.Fatalf("extractText = %q, want %q", got, "这是啥")
+	}
+	// 纯旁注 / 纯图片提取为空（userRowText 仍会因非 tool_result 判为用户消息）。
+	onlyImg := json.RawMessage(`[{"type":"image","source":{"type":"base64","data":"AA"}},{"type":"text","text":"[Original file for the image above: x]"}]`)
+	if got := extractText(onlyImg); got != "" {
+		t.Fatalf("纯图片+旁注 extractText = %q, want 空", got)
+	}
+}
+
+func TestTailGoalStatuses也返回被吸插话QueuedCommand(t *testing.T) {
+	root := t.TempDir()
+	id := "12345678-1234-4abc-8abc-123456789abc"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"attachment","uuid":"a1","timestamp":"2026-12-27T08:30:03Z","attachment":{"type":"queued_command","source_uuid":"u-interj-1","prompt":[{"type":"text","text":"排序"}]}}`,
+		`{"type":"attachment","uuid":"n1","timestamp":"2026-12-27T08:30:04Z","attachment":{"type":"queued_command","prompt":"<task-notification><task-id>t</task-id></task-notification>"}}`,
+	)
+	got, err := TailGoalStatuses(root, id, 64<<10, 8)
+	if err != nil {
+		t.Fatalf("TailGoalStatuses: %v", err)
+	}
+	if len(got) != 1 || !strings.Contains(string(got[0]), "u-interj-1") {
+		t.Fatalf("应只返回人类插话 queued_command，得到 %v", got)
+	}
+}
+
+func TestLocateRows支持attachmentSourceUUID(t *testing.T) {
+	root := t.TempDir()
+	id := "12345678-1234-4abc-8abc-123456789abd"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","uuid":"u-first","message":{"role":"user","content":"hi"}}`,
+		`{"type":"attachment","uuid":"att-own","attachment":{"type":"queued_command","source_uuid":"src-interj","prompt":"补一句"}}`,
+	)
+	got, err := LocateRows(root, id, []string{"src-interj", "u-first"})
+	if err != nil {
+		t.Fatalf("LocateRows: %v", err)
+	}
+	if got["src-interj"] != 1 || got["u-first"] != 0 {
+		t.Fatalf("LocateRows = %v, want src-interj:1 / u-first:0", got)
+	}
+}

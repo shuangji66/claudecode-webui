@@ -41,6 +41,20 @@
   **全是 `queued_command`**。回归：`history_test.go` 的
   `TestLoadTranscriptKeepsInterjectionWithBlockRendered`（修复前它报
   「保留行 = [user/u-1 assistant/a-1]」）。
+- **`queued_command` 的 `prompt` 是块数组时绝不能直接当气泡正文渲染**（图片旁注泄漏）：
+  带图插话被 `absorbed_mid_turn` 吸收时，`attachment.prompt` 是
+  `[{type:"text",text:用户正文}, {type:"image",…}, {type:"text",text:"[Original file for the image above: …]"}]`——
+  最后那段是后端 `protocol.imageHandleText` 给模型看的只读路径说明，不是用户说的话。
+  只取 `.text` 拼成气泡会把整段英文路径说明画出来，图片本身反而丢掉（且回放出来的这条没有
+  `rowKey`，`prompt.echo` 的 uuid 去重认不出它，重连合并时还可能出第二条）。
+  修法（前后端同一口径）：① 前端 `queuedCommandOf` 走 `userBlocksDisplay` 剔除
+  `isImageHandleText` / `fileHandleName` 旁注、提取 `userImagesFromBlocks` 里的图片，
+  气泡记 `rowKey = source_uuid`（= `prompt.echo` 的 id），按 `source_uuid` 去重；
+  ② 后端 `extractText` 同样跳过这两种旁注块，标题/搜索/预览/轮大纲才不会出现
+  `[Original file …]`；③ 回合结束时 `/api/history/goal-tail` 一并返回人类插话的
+  `queued_command`（排除 `<task-notification>`），`tailAbsorbedItems` 把「实时流里
+  没有任何回显（被后端拦掉的回显帧）+ 被吸成 attachment 不写 user 行」的插话补进消息流，
+  已有的乐观气泡按文本认领、补 `rowKey` 而不重画。
 - **`prompt.echo` 广播必须紧跟写 stdin，排在所有磁盘记账之前；去重要能跨过「刚落地的
   交棒 result」**（两半是一个 bug，拆开修任何一半都会复发）：
   插话打断一个正在跑的回合时（模型正在写正文、工具挪不进后台），CLI **几毫秒内**就发

@@ -1,7 +1,7 @@
 // 只在磁盘转录里的内容补读：子代理用量、实时条目行号、/goal 尾行、启动注入。
 
 import { apiFetch } from "../lib/runtime";
-import { flattenInjectionSets, tailGoalItems } from "../lib/transcript";
+import { flattenInjectionSets, tailAbsorbedItems, tailGoalItems } from "../lib/transcript";
 import { nextId } from "../lib/normalize/raw";
 import { LOCATE_BATCH, applyRows, pendingRowKeys } from "./rowLocate";
 import { settleSubagents } from "../lib/normalize";
@@ -115,13 +115,14 @@ export async function attachTailGoal(id: string): Promise<void> {
   appStore.setState((s) => {
     const live = s.items[id];
     if (!live) return {};
-    const add = tailGoalItems(lines, live);
-    if (add.length === 0) return {};
+    const afterAbsorbed = tailAbsorbedItems(lines, live);
+    const add = tailGoalItems(lines, afterAbsorbed);
+    if (afterAbsorbed.length === live.length && add.length === 0) return {};
     // 正在跑下一轮时别把横幅插到它中间：只在「本地流末尾」追加，seq 接着排。
     // 这段很短的窗口里用户已经发了下一条消息的话，横幅会落在那条消息之后——
     // 那是它的真实时刻，不该硬挪到前面。
-    let seq = live.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
-    return { items: { ...s.items, [id]: [...live, ...add.map((it) => ({ ...it, seq: seq++ }))] } };
+    let seq = afterAbsorbed.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
+    return { items: { ...s.items, [id]: [...afterAbsorbed, ...add.map((it) => ({ ...it, seq: seq++ }))] } };
   });
 }
 

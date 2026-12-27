@@ -3,6 +3,7 @@ package history
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -266,4 +267,28 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// 图片 / 文件路径旁注（与前端 `transcriptRows.ts` 同一份判据）：
+//   - `[Original file for the image above: …]`（图片已内联，这段只是给模型看的磁盘路径）
+//   - `[File "name" (12 bytes): …]`（文本/PDF 附件走路径引用）
+//
+// 它们都不是用户说的话——混进 `extractText` 拼出来的字符串后，侧栏标题会变成
+// 「这是啥 [Original file for the image above: …]」，轮大纲预览同理。
+const imageHandleTextPrefix = "[Original file for the image above:"
+
+var fileHandleTextRE = regexp.MustCompile(`^\[File "((?:\\.|[^"\\])*)" \([0-9]+ bytes\):`)
+
+func isImageHandleBlock(t string) bool { return strings.HasPrefix(strings.TrimSpace(t), imageHandleTextPrefix) }
+
+func fileHandleBlockName(t string) (string, bool) {
+	m := fileHandleTextRE.FindStringSubmatch(strings.TrimSpace(t))
+	if m == nil {
+		return "", false
+	}
+	name, err := strconv.Unquote(`"` + m[1] + `"`)
+	if err != nil {
+		name = m[1]
+	}
+	return name, true
 }

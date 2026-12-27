@@ -155,6 +155,36 @@ func externalizeLine(line []byte, store *imageStore) (out []byte, changed bool) 
 	if err := json.Unmarshal(line, &row); err != nil {
 		return line, false
 	}
+	// `attachment/queued_command` 的图片在 `attachment.prompt` 里（不在 message.content）。
+	if row["type"] != nil {
+		var rowType string
+		_ = json.Unmarshal(row["type"], &rowType)
+		if rowType == "attachment" {
+			attRaw, ok := row["attachment"]
+			if !ok {
+				return line, false
+			}
+			var att map[string]json.RawMessage
+			if err := json.Unmarshal(attRaw, &att); err != nil {
+				return line, false
+			}
+			newPrompt, any := externalizeBlocks(att["prompt"], store)
+			if !any {
+				return line, false
+			}
+			att["prompt"] = newPrompt
+			newAtt, err := json.Marshal(att)
+			if err != nil {
+				return line, false
+			}
+			row["attachment"] = newAtt
+			newRow, err := json.Marshal(row)
+			if err != nil {
+				return line, false
+			}
+			return newRow, true
+		}
+	}
 	msgRaw, ok := row["message"]
 	if !ok {
 		return line, false

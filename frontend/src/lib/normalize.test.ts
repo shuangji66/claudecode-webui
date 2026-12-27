@@ -4727,3 +4727,75 @@ describe("英文界面纯附件回显去重", () => {
     expect(items).toHaveLength(1);
   });
 });
+
+describe("图片旁注与 queued_command 插话不泄漏内部提示", () => {
+  const handleText =
+    '[Original file for the image above: "图片.png" (image/png), a verbatim read-only copy saved at ' +
+    '"/vol1/@appdata/ClaudeCode/attachments/files/97/abc/图片.png". You can already see the image itself; ' +
+    'do not read it again to view it.]';
+  const imgData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
+
+  it("普通 user 行：文字与图片保留，[Original file …] 旁注不进正文", () => {
+    const items = applyCLI([], {
+      type: "user",
+      uuid: "u-1",
+      timestamp: "2026-12-27T08:30:00.000Z",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "图片的额外提示漏出来了" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: imgData } },
+          { type: "text", text: handleText },
+        ],
+      },
+    }, Date.parse("2026-12-27T08:30:00.000Z"), { replay: true });
+    const users = items.filter((it) => it.kind === "user");
+    expect(users).toHaveLength(1);
+    expect(users[0]).toMatchObject({ text: "图片的额外提示漏出来了", rowKey: "u-1" });
+    expect((users[0] as Extract<Item, { kind: "user" }>).images).toHaveLength(1);
+    expect(JSON.stringify(users[0])).not.toContain("Original file");
+  });
+
+  it("queued_command 数组 prompt 带文字+图片+[Original file 旁注：完整还原气泡，不整段倾倒英文", () => {
+    const row = {
+      type: "attachment",
+      uuid: "att-1",
+      timestamp: "2026-12-27T08:30:03.981Z",
+      attachment: {
+        type: "queued_command",
+        prompt: [
+          { type: "text", text: "标题的文件名 大小 上传时间 支持一下点击循环排序，移动页面窄屏没有上传时间" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: imgData } },
+          { type: "text", text: handleText },
+        ],
+        source_uuid: "737565f3-f2ab-43d8-bb5e-286f3664a20d",
+      },
+    };
+    const items = applyCLI([], row, Date.parse("2026-12-27T08:30:03.981Z"), { replay: true });
+    const users = items.filter((it) => it.kind === "user");
+    expect(users).toHaveLength(1);
+    expect(users[0]).toMatchObject({
+      text: "标题的文件名 大小 上传时间 支持一下点击循环排序，移动页面窄屏没有上传时间",
+      interjected: true,
+      rowKey: "737565f3-f2ab-43d8-bb5e-286f3664a20d",
+    });
+    expect((users[0] as Extract<Item, { kind: "user" }>).images).toHaveLength(1);
+    expect((users[0] as Extract<Item, { kind: "user" }>).text).not.toContain("Original file");
+  });
+
+  it("queued_command 的 source_uuid 已经在本地气泡的 rowKey 上时，回放不重复", () => {
+    const row = {
+      type: "attachment",
+      uuid: "att-1",
+      attachment: {
+        type: "queued_command",
+        prompt: [{ type: "text", text: "补一句" }],
+        source_uuid: "src-uuid-1",
+      },
+    };
+    let items = applyCLI([], row, 1000, { replay: true });
+    expect(items.filter((it) => it.kind === "user")).toHaveLength(1);
+    items = applyCLI(items, row, 1001, { replay: true });
+    expect(items.filter((it) => it.kind === "user")).toHaveLength(1);
+  });
+});

@@ -22,7 +22,7 @@ import {
   turnsFromTranscript,
 } from "./normalize";
 import { nextId, seqOf, str } from "./normalize/raw";
-import { goalRowWorthShowing, goalStatusOf } from "./transcriptRows";
+import { goalRowWorthShowing, goalStatusOf, isTaskNotification, queuedCommandOf } from "./transcriptRows";
 
 /**
  * 转录里最后一个可用时间戳（毫秒）。补建的占位卡用它当 `ts`。
@@ -308,6 +308,69 @@ export function tailGoalItems(lines: readonly unknown[], local: readonly Item[])
       seen.add(key);
       out.push({ ...it, id: nextId(), seq: 0 });
     }
+  }
+  return out;
+}
+
+/**
+ * 回合结束时把本轮磁盘上「实时流不下发」的 `queued_command` attachment（被 CLI 吸收进当前回合的插话）
+ * 折进现有消息流（补漏，不重复）：
+ *  - 若本地已有 `rowKey` = `source_uuid` 的气泡（乐观插入或 `prompt.echo` 已绑定），直接跳过；
+ *  - 若本地已有正文与图片张数一致的乐观气泡（还没拿到 uuid），给它补上 `rowKey` 与 `interjected`；
+ *  - 都没有时才在末尾补一条（被重连/别的设备发出的插话）。
+ *
+ * 为什么单靠「本地乐观气泡」不够：回合还在跑时实时流里看不到任何回显，用户在回合中途
+ * 发的消息要等 `result` 后补读转录才落进来；而下次重连 `mergeReplayed` 会拿磁盘转录覆盖，
+ * 两边都要认 `rowKey`（= `source_uuid`）才不会出现两次或互相吞掉。
+ */
+export function tailAbsorbedItems(lines: readonly unknown[], local: readonly Item[]): Item[] {
+  const out = local.slice();
+  const knownUUID = new Set(
+    out.map((it) => (it.kind === "user" && it.rowKey ? it.rowKey : "")).filter(Boolean),
+  );
+  for (const raw of lines) {
+    if (!raw || typeof raw !== "object") continue;
+    const row = raw as Record<string, unknown>;
+    if (row.type !== "attachment") continue;
+    const att = row.attachment as Record<string, unknown> | undefined;
+    if (att?.type !== "queued_command" || typeof att.source_uuid !== "string" || !att.source_uuid) continue;
+    if (knownUUID.has(att.source_uuid)) continue;
+    const queued = queuedCommandOf(row);
+    if (!queued || isTaskNotification(queued.rawText)) continue;
+    const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : Date.now();
+    // 本地乐观气泡还没绑定 uuid：文本一致且（若两边都有图）图片张数一致时认领它。
+    const matchIdx = out.findIndex(
+      (it) =>
+        it.kind === "user" &&
+        !it.rowKey &&
+        it.text === queued.text &&
+        (it.images?.length ?? 0) === (queued.images.length || (it.images?.length ?? 0)),
+    );
+    if (matchIdx >= 0) {
+      const prev = out[matchIdx] as Extract<Item, { kind: "user" }>;
+      out[matchIdx] = {
+        ...prev,
+        interjected: true,
+        rowKey: att.source_uuid,
+        ...(prev.images?.length ? {} : queued.images.length ? { images: queued.images } : {}),
+      };
+      knownUUID.add(att.source_uuid);
+      continue;
+    }
+    let text = queued.text;
+    if (!text && queued.hasImageBlocks && queued.images.length === 0) text = "1 个图片/PDF";
+    if (!text && queued.images.length === 0) continue;
+    out.push({
+      id: nextId(),
+      seq: out.reduce((m, it) => Math.max(m, it.seq ?? 0), 0) + 1,
+      ts: Number.isFinite(ts) ? ts : Date.now(),
+      kind: "user",
+      text,
+      ...(queued.images.length ? { images: queued.images } : {}),
+      interjected: true,
+      rowKey: att.source_uuid,
+    });
+    knownUUID.add(att.source_uuid);
   }
   return out;
 }

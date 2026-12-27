@@ -9,7 +9,10 @@ import { timelinePromptContent } from "../timeline";
 import { type Item, type SubagentInfo, type UserImage, interruptReason } from "../model";
 
 import {
+  fileHandleName,
+  isFileHandleText,
   isImageAnnotation,
+  isImageHandleText,
   isInterruptMarker,
   isLocalCommandEcho,
   isTaskNotification,
@@ -35,17 +38,6 @@ import { applyTaskNotification, forkedSkillSubagent, isAgentTool, subagentFromRe
  * （一大段文件内容铺在气泡里）；只认旧的，新消息的附件名会从气泡里消失。
  */
 const FILE_BLOCK_RE = /^<file name="([^"]*)">/;
-/** 路径引用的形态；文件名允许含转义引号，所以用非贪婪匹配到 `" (`。 */
-const FILE_HANDLE_RE = /^\[File "(.*?)" \(\d+ bytes\)/;
-/**
- * 图片的**旁注**（`protocol.imageHandleText`）：图片本身已经内联在消息里了，
- * 这段只是告诉模型「同一张图的磁盘副本在哪」。
- *
- * **回放时必须整段忽略**，既不算正文、也不算附件名：图片已经在气泡里画出来了，
- * 再补一行「附件：a.png」是重复信息（而且这段是给模型看的英文说明，显示给用户
- * 只会让人莫名其妙）。
- */
-const IMAGE_HANDLE_RE = /^\[Original file for the image above:/;
 
 /**
  * 插话广播可以跨过的「刚落地的 result」窗口。
@@ -60,15 +52,8 @@ function fileNameOfBlock(block: unknown): string | undefined {
   if (typeof text !== "string") return undefined;
   const inline = FILE_BLOCK_RE.exec(text);
   if (inline?.[1]) return inline[1];
-  const handle = FILE_HANDLE_RE.exec(text);
-  if (!handle?.[1]) return undefined;
-  // 路径引用里的名字是 Go 的 `strconv.Quote` 转义过的：先按 JSON 字符串还原
-  // （`\"` → `"`、`\\` → `\`），失败就原样用——显示成 `a\"b.txt` 也比丢掉好。
-  try {
-    return JSON.parse(`"${handle[1]}"`) as string;
-  } catch {
-    return handle[1];
-  }
+  if (!isFileHandleText(text)) return undefined;
+  return fileHandleName(text);
 }
 
 /** 回显与本地气泡是否同一条消息：比提示词前缀，不比附件名（CLI 不带文件名）。 */
@@ -259,10 +244,10 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
   // 额外的 text block）。回放历史时没有本地气泡兜底，这里必须自己拼出
   // 「提示词 + 附件名」——否则内联的文件全文会当成用户说的话显示出来。
   const textBlocks = blocks.filter((b) => asRecord(b)?.type === "text");
-  // 图片旁注（见 `IMAGE_HANDLE_RE`）先剔掉：它既不是正文，也不该变成「附件：」。
+  // 图片旁注（见 `isImageHandleText`）先剔掉：它既不是正文，也不该变成「附件：」。
   const isImageNote = (b: unknown) => {
     const text = asRecord(b)?.text;
-    return typeof text === "string" && IMAGE_HANDLE_RE.test(text);
+    return typeof text === "string" && isImageHandleText(text);
   };
   const contentBlocks = textBlocks.filter((b) => !isImageNote(b));
   const fileBlocks = contentBlocks.filter((b) => fileNameOfBlock(b) !== undefined);
@@ -320,7 +305,10 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
 
   // 纯用户文本：本地发送时已经插过一条，这里按内容去重，避免重复。
   // 转录回放例外（见 `ApplyOptions.replay`）：那里的每条 user 行都是真的发过的。
-  const rawText = split.rest;
+  // 走到这里理论上只剩纯文本（没有 fileBlocks、没有 image 旁注），但保险起见再剔一次
+  // 块级旁注（比如内联 <file> 与文本混排时 contentBlocks 计数边界没盖住的情况）。
+  const cleanedRaw = promptBlocks.map((b) => asRecord(b)?.text).filter((t): t is string => typeof t === "string").join("\n") || split.rest;
+  const rawText = splitContinuation(cleanedRaw).rest;
   const text = timelinePromptContent(rawText) ?? rawText;
   if (!text) return items;
   if (!opts.replay && echoAlreadyShown(items, text)) return items;

@@ -496,7 +496,9 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 		// （`interjected` 在下面才读得到，这里先按类型收下，真正的判定在前端——
 		// 后端不该为了这一条把记账文件提前读进来，而 attachment 行本身量很小）。
 		if meta.Type == "attachment" && meta.Attachment.Type == "queued_command" && meta.Attachment.SourceUUID != "" {
-			win.push(line, row, seq)
+			// 带图的被吸插话同样要把图片字节外置（attachment.prompt 里的 image 块），
+			// 否则一条回放行就是几 MB base64。
+			win.push(externalizeOrKeep(line, images), row, seq)
 			return true
 		}
 		if meta.IsMeta || (meta.IsSidechain && !keepSidechain) {
