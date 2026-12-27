@@ -109,6 +109,8 @@ type Manager struct {
 	// chatMCPConfig 返回聊天模式的内联 `--mcp-config` JSON（只含内置搜索那一条）。
 	// 装配层接上（见 SetChatMCPConfig）：搜索被停用时返回空串 → 聊天模式零工具。
 	chatMCPConfig func() string
+	// extraSandboxWrite 返回沙箱「工作区内修改」档额外放行的可写目录（厂商连接器凭据目录）。
+	extraSandboxWrite func() []string
 	// envExtra 返回额外注入给 claude 子进程的环境变量（KEY=VALUE）。
 	// 目前用于当前对话是群聊机器人绑定时注入 CCWEB_GROUP_HISTORY_KEY。
 	envExtra func(sessionID string) []string
@@ -745,7 +747,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		StrictMCPConfig: chat && chatMCP != "",
 		// 命令沙箱：按权限档位推导，设置里关掉就一律不注入。
 		// 注意完全权限（bypassPermissions）返回 nil —— 它要跳出沙箱才有意义。
-		Sandbox: sandboxFor(permissionMode, abs, sandboxEnabled),
+		Sandbox: m.sandboxForSession(permissionMode, abs, sandboxEnabled),
 		// 转录保留期：与沙箱同一份 `--settings`（见 process.Options.CleanupPeriodDays）。
 		// 转录保留期：与沙箱同一份 `--settings`（见 process.Options.CleanupPeriodDays）。
 		// 它**同时**会被写进 claude 的用户级 settings.json（gateway 的

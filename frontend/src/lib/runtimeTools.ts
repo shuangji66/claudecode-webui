@@ -234,6 +234,14 @@ export function builtinShortName(id: string, t: (zh: string, en?: string) => str
       return "Office 引擎";
     case "fonts":
       return t("中文字体", "CJK fonts");
+    case "gh":
+      return "gh";
+    case "glab":
+      return "glab";
+    case "lark-cli":
+      return "lark-cli";
+    case "dws":
+      return "dws";
     default:
       return id;
   }

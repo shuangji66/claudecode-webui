@@ -133,6 +133,23 @@ func sandboxFor(permissionMode, workspaceRoot string, enabled bool) *process.San
 	return nil
 }
 
+// SetExtraSandboxWriteDirs 接上「沙箱内额外允许写入的凭据目录」（厂商连接器 CLI 刷新 token 用）。
+// 只在「工作区内修改」沙箱档生效；每次新建会话现取，已装连接器后新开会话即生效。
+func (m *Manager) SetExtraSandboxWriteDirs(fn func() []string) {
+	m.extraSandboxWrite = fn
+}
+
+func (m *Manager) sandboxForSession(permissionMode, workspaceRoot string, enabled bool) *process.Sandbox {
+	sb := sandboxFor(permissionMode, workspaceRoot, enabled)
+	if sb != nil && permissionMode == ModeWorkspaceEdit && m.extraSandboxWrite != nil {
+		extra := m.extraSandboxWrite()
+		if len(extra) > 0 {
+			sb.AllowWrite = append(append([]string{}, sb.AllowWrite...), extra...)
+		}
+	}
+	return sb
+}
+
 // nativePermissionModes 是 claude CLI 认识的权限模式（`--permission-mode` 的取值）。
 //
 // 与 session.ClaudePermissionMode 的折算表配套：那边负责把本项目的两个组合档翻成

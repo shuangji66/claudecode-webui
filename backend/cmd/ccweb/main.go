@@ -248,6 +248,8 @@ func main() {
 	sandboxMgr := sandboxbin.New(filepath.Join(cfg.DataDir, "sandbox"))
 	ghToolMgr := clitool.New(clitool.ToolGH, filepath.Join(cfg.DataDir, "clitool", "gh"))
 	glabToolMgr := clitool.New(clitool.ToolGlab, filepath.Join(cfg.DataDir, "clitool", "glab"))
+	larkCLIMgr := clitool.New(clitool.ToolLark, filepath.Join(cfg.DataDir, "clitool", "lark-cli"))
+	dwsCLIMgr := clitool.New(clitool.ToolDWS, filepath.Join(cfg.DataDir, "clitool", "dws"))
 	forgeSvc := forge.NewService(ghToolMgr, glabToolMgr)
 	forgeSvc.Proxy = proxyNow
 	if !sandboxMgr.Available(context.Background()) {
@@ -564,6 +566,8 @@ func main() {
 		dirs := append(sandboxMgr.PathDirs(), runtimeMgr.PathDirs()...)
 		dirs = append(dirs, ghToolMgr.PathDirs()...)
 		dirs = append(dirs, glabToolMgr.PathDirs()...)
+		dirs = append(dirs, larkCLIMgr.PathDirs()...)
+		dirs = append(dirs, dwsCLIMgr.PathDirs()...)
 		return append(dirs, customRTMgr.BinDir())
 	})
 
@@ -576,7 +580,17 @@ func main() {
 	// 只加 `attachments/files`（可读别名那一层），不加整个附件根：`blobs/` 里是
 	// 裸 sha 文件名的字节，对模型没有意义；`index.json` 里还有别的对话的引用关系。
 	mgr.SetAddDirs(func() []string {
-		return []string{filepath.Join(attachStore.Root(), "files")}
+		dirs := []string{filepath.Join(attachStore.Root(), "files")}
+		// dws 子指南落盘在数据目录下，需要 --add-dir 模型才能直接 Read。
+		if dwsSkills := dwsCLIMgr.StableSkillsDir(); dwsSkills != "" {
+			dirs = append(dirs, dwsSkills)
+		}
+		return dirs
+	})
+
+	// 厂商连接器 CLI 的凭据目录在会话沙箱内可写（否则 token 刷新/写锁失败会被误报成未登录）。
+	mgr.SetExtraSandboxWriteDirs(func() []string {
+		return append(larkCLIMgr.SharedWriteDirs(), dwsCLIMgr.SharedWriteDirs()...)
 	})
 
 	// 聊天模式的 `--mcp-config`：只内联内置搜索那一条（用户级配置里真有、且没被
@@ -639,6 +653,8 @@ func main() {
 		Sandbox:        sandboxMgr,
 		GH:             ghToolMgr,
 		Glab:           glabToolMgr,
+		LarkCLI:        larkCLIMgr,
+		DWS:            dwsCLIMgr,
 		Forge:          forgeSvc,
 		Plugins:        pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
@@ -709,6 +725,8 @@ func main() {
 	// gh / glab 用的也是同一份登录态（只注入配置目录路径，绝不注入 token 环境变量）。
 	mgr.SetEnvExtra(func(id string) []string {
 		out := append(ghToolMgr.SharedConfigEnv(), glabToolMgr.SharedConfigEnv()...)
+		out = append(out, larkCLIMgr.SharedConfigEnv()...)
+		out = append(out, dwsCLIMgr.SharedConfigEnv()...)
 		if botSup != nil {
 			if key := botSup.GroupHistoryKey(id); key != "" {
 				out = append(out, "CCWEB_GROUP_HISTORY_KEY="+key)

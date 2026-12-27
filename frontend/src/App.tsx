@@ -171,6 +171,16 @@ function AppShell() {
     window.addEventListener("ccweb:open-settings", onOpen);
     return () => window.removeEventListener("ccweb:open-settings", onOpen);
   }, []);
+  useEffect(() => {
+    const onFeature = (e: Event) => {
+      const key = (e as CustomEvent<{ key?: FeatureKey }>).detail?.key;
+      if (!key) return;
+      setSettingsOpen(false);
+      setView(key);
+    };
+    window.addEventListener("ccweb:open-feature", onFeature);
+    return () => window.removeEventListener("ccweb:open-feature", onFeature);
+  }, []);
   const workspaceMounted = useLazyMount(workspaceOpen);
   const viewMounted = useLazyMount(view !== null);
   /**

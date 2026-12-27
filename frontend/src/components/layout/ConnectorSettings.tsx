@@ -19,11 +19,13 @@ import { useAppStore } from "../../store/useAppStore";
 import { useMcpStore } from "../../store/useMcpStore";
 import { mcpCallbackUrl } from "../../lib/mcpAuth";
 import { MCP_CONNECTOR_GROUPS, MCP_CONNECTORS, buildConnectorServer, connectorSecretOf, type McpConnector } from "../../lib/mcpConnectors";
-import { runtimeBase } from "../../lib/runtime";
+import { apiFetch, runtimeBase } from "../../lib/runtime";
+import { consumePendingFeature } from "../../lib/openFeature";
 import { Button } from "../common/Button";
 import { Collapsible } from "../common/Collapsible";
 import { askConfirm } from "../common/SystemDialogs";
 import { IconExternal, IconGlobe } from "../common/Icons";
+import { CONNECTOR_CLI_ITEMS, ConnectorCLIAuthRow } from "./ConnectorCLIAuthPanel";
 import type { McpServer } from "../../transport/types";
 
 const inputClass =
@@ -425,29 +427,63 @@ export function ConnectorSettings() {
     void loadRuntime(activeId ?? "");
   }, [activeId, loadRuntime]);
 
+  // 从运行时页「去连接账号」跳过来时自动展开这一块（Collapsible 的 defaultOpen 只在挂载时生效）。
+  const [autoOpenKey, setAutoOpenKey] = useState(0);
+  const [forceOpen, setForceOpen] = useState(false);
+  useEffect(() => {
+    const expand = () => {
+      setForceOpen(true);
+      setAutoOpenKey((k) => k + 1);
+    };
+    if (consumePendingFeature("mcp")) expand();
+    const onFeature = (e: Event) => {
+      if ((e as CustomEvent<{ key?: string }>).detail?.key === "mcp") expand();
+    };
+    window.addEventListener("ccweb:open-feature", onFeature);
+    return () => window.removeEventListener("ccweb:open-feature", onFeature);
+  }, []);
+
   const installed = data.user.filter((s) => MCP_CONNECTORS.some((c) => c.name === s.name));
   const connectedCount = MCP_CONNECTORS.filter((c) => runtime[c.name]?.status === "connected").length;
+  // CLI 连接器的登录态由 /api/connector-cli 直接查（不依赖活跃会话），一起计入摘要。
+  const [cliConnected, setCliConnected] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    void apiFetch<{ accounts: { state: string }[] }>("/api/connector-cli")
+      .then((st) => {
+        if (alive) setCliConnected(st.accounts.filter((a) => a.state === "connected").length);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // 摘要：收起时就说明「装了几个、连了几个」。不知道状态时（没有活跃对话）
   // 只说装了哪些，不把「不知道」写成「未连接」。
   // 摘要措辞避开「添加」二字：页头的按钮就叫「添加」，折叠行里再出现一次会让人
   // 在无障碍树里分不清哪颗是哪颗（组件测试也是这么撞上的）。
-  const summary = !installed.length
+  const summary = !installed.length && cliConnected === 0
     ? t("未接入", "None")
-    : !activeId
-      ? t(`已接入 ${installed.length} 个`, `${installed.length} added`)
-      : t(`${connectedCount}/${installed.length} 已连接`, `${connectedCount}/${installed.length} connected`);
+    : cliConnected > 0
+      ? t(`已连接 ${connectedCount + cliConnected} 项`, `${connectedCount + cliConnected} connected`)
+      : !activeId
+        ? t(`已接入 ${installed.length} 个`, `${installed.length} added`)
+        : t(`${connectedCount}/${installed.length} 已连接`, `${connectedCount}/${installed.length} connected`);
 
   return (
     <div className="mb-5" data-mcp-card="connectors">
-      <Collapsible title={t("官方连接器", "Official connectors")} icon={<IconGlobe size={13} />} summary={summary} tone="muted">
+      <Collapsible key={autoOpenKey} defaultOpen={forceOpen} title={t("官方连接器", "Official connectors")} icon={<IconGlobe size={13} />} summary={summary} tone="muted">
         <div className="space-y-2">
           <p className="text-[11px] leading-relaxed text-muted">
             {t(
-              "厂商官方维护的远程 MCP 服务，装上就能在对话里直接使用。连接器一律写到用户级配置，换工作区不用重配；改完要重开会话才生效。",
-              "Vendor-maintained remote MCP servers, usable in conversations once added. Connectors are written to user scope, so they survive workspace switches. Reopen a conversation to apply.",
+              "厂商官方连接器：下面的 CLI 连接器通过官方命令行 + 技能接入（设备流授权、自动刷新凭据），不需要活跃会话即可登录；其余为远程 MCP 服务（写到用户级配置，改完需重开会话）。",
+              "Official vendor connectors: the CLI connectors below use vendor CLIs with auto-mounted skills and device-flow sign-in (no active session needed); the rest are remote MCP servers (user scope, reopen session to apply).",
             )}
           </p>
+          {CONNECTOR_CLI_ITEMS.map((item) => (
+            <ConnectorCLIAuthRow key={item.id} tool={item.id} />
+          ))}
           {!activeId && (
             <p className="text-[11px] leading-relaxed text-warn">
               {t(

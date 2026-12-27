@@ -27,6 +27,8 @@ function builtinItem(id: BuiltinRuntimeId, patch: Partial<BuiltinRuntimeItem> = 
     office: "libreoffice-kit 0.2.5",
     gh: "2.108.0",
     glab: "1.141.0",
+    "lark-cli": "1.0.102",
+    dws: "1.0.74",
     fonts: "20240730+repack1-1",
   };
   const base: BuiltinRuntimeItem = {
@@ -49,7 +51,7 @@ function builtinItem(id: BuiltinRuntimeId, patch: Partial<BuiltinRuntimeItem> = 
 }
 
 function snapshot(builtinPatch: Partial<BuiltinRuntimeItem>[] = [], custom: CustomRuntimeItem[] = [], supported = true): RuntimeRegistrySnapshot {
-  const ids: BuiltinRuntimeId[] = ["sandbox", "node", "python", "libs", "browser", "office", "fonts", "gh", "glab"];
+  const ids: BuiltinRuntimeId[] = ["sandbox", "node", "python", "libs", "browser", "office", "fonts", "gh", "glab", "lark-cli", "dws"];
   return {
     supported,
     custom,
@@ -83,11 +85,11 @@ beforeEach(() => {
 });
 
 describe("RuntimesSettings 内置托管分区", () => {
-  it("九项全部就绪时显示已安装，每行各有「重新安装」（Python 库也有），且不显示绝对路径", () => {
+  it("全部内置项就绪时显示已安装，每行各有「重新安装」（Python 库也有），且不显示绝对路径", () => {
     setSnap(snapshot());
     const { container } = render(<RuntimesSettings />);
-    expect(screen.getAllByText("已安装")).toHaveLength(9);
-    expect(screen.getAllByText("重新安装")).toHaveLength(9);
+    expect(screen.getAllByText("已安装")).toHaveLength(11);
+    expect(screen.getAllByText("重新安装")).toHaveLength(11);
     expect(screen.getByText("内置托管")).toBeTruthy();
     expect(container.textContent).not.toContain("/data/");
   });
@@ -129,7 +131,7 @@ describe("RuntimesSettings 内置托管分区", () => {
       ]),
     );
     render(<RuntimesSettings />);
-    expect(screen.getAllByText("已安装")).toHaveLength(8);
+    expect(screen.getAllByText("已安装")).toHaveLength(10);
     expect(screen.getByText(/连不上镜像/)).toBeTruthy();
   });
 
@@ -151,7 +153,7 @@ describe("RuntimesSettings 内置托管分区", () => {
     render(<RuntimesSettings />);
     expect(screen.getByText("取消")).toBeTruthy();
     expect(screen.getByText(/正在下载 Node.js/)).toBeTruthy();
-    expect(screen.getAllByText("重新安装")).toHaveLength(8);
+    expect(screen.getAllByText("重新安装")).toHaveLength(10);
   });
 
   it("sandbox 不支持取消：即使 running 也没有可点的取消（不会误调接口）", () => {
@@ -365,7 +367,7 @@ describe("RuntimesSettings 检查更新提示", () => {
 
   it("没有任何已安装的运行时时不弹「已是最新」提示", async () => {
     setSnap(
-      snapshot(["sandbox", "node", "python", "libs", "browser", "office", "fonts", "gh", "glab"].map((id) => ({
+      snapshot(["sandbox", "node", "python", "libs", "browser", "office", "fonts", "gh", "glab", "lark-cli", "dws"].map((id) => ({
         id: id as BuiltinRuntimeId,
         installed: false,
       }))),

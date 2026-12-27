@@ -48,6 +48,63 @@ var (
 	ErrNotSkill = errors.New("不是技能：需要一个含 SKILL.md 的目录，或 SKILL.md 文件")
 )
 
+// ManagedMarkerName 是连接器托管技能目录下的标记文件名。
+// 带这个标记的普通技能由连接器生命周期维护（升级时刷新内容、卸载时删除），
+// 在技能列表里显示为只读，拒绝通过通用 Save/Delete 修改或删除（否则用户改了又会被同步覆盖）。
+const ManagedMarkerName = ".ccweb-managed"
+
+func isManagedSkillDir(dir string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, ManagedMarkerName))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// IsManagedSkill 报告某个技能是否为连接器托管的只读技能（供 SyncSkills 卸载前核对）。
+func (m *Manager) IsManagedSkill(scope, cwd, name string) bool {
+	dir, _, err := m.skillDir(scope, cwd, name)
+	if err != nil {
+		return false
+	}
+	return isManagedSkillDir(dir)
+}
+
+// WriteManaged 由连接器后台写入/刷新托管技能（绕过 Save 的托管只读保护），
+// 仅当目录原本不存在或已经是托管技能时才写入，绝不覆盖用户手建的同名目录。
+func (m *Manager) WriteManaged(scope, cwd, name, content string) (Doc, error) {
+	dir, _, err := m.skillDir(scope, cwd, name)
+	if err != nil {
+		return Doc{}, err
+	}
+	if err := m.rejectSymlinkPath(scope, cwd, dir); err != nil {
+		return Doc{}, err
+	}
+	if _, statErr := os.Lstat(dir); statErr == nil && !isManagedSkillDir(dir) {
+		return Doc{}, ErrReadOnly
+	}
+	doc, err := m.save(scope, cwd, name, content)
+	if err != nil {
+		return doc, err
+	}
+	if err := atomicfile.Write(filepath.Join(dir, ManagedMarkerName), []byte("managed by ccweb connectorcli\n"), atomicfile.Options{Perm: 0o600}); err != nil {
+		return doc, err
+	}
+	return doc, nil
+}
+
+// RemoveManaged 删除连接器托管技能；没有标记文件的目录一律不动。
+func (m *Manager) RemoveManaged(scope, cwd, name string) error {
+	if !m.IsManagedSkill(scope, cwd, name) {
+		return ErrNotFound
+	}
+	dir, _, err := m.skillDir(scope, cwd, name)
+	if err != nil {
+		return err
+	}
+	if err := m.rejectSymlinkPath(scope, cwd, filepath.Dir(dir)); err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
 // maxContent 是 SKILL.md 的读写上限。技能是提示词，正常只有几 KB。
 const maxContent = 1 << 20
 
@@ -251,6 +308,9 @@ func (m *Manager) List(scope, cwd string) ([]Skill, error) {
 			continue
 		}
 		if skill, ok := readMeta(dir, name, scope, readOnly); ok {
+			if isManagedSkillDir(dir) {
+				skill.ReadOnly = true
+			}
 			out = append(out, skill)
 		}
 	}
@@ -319,6 +379,7 @@ func (m *Manager) Read(scope, cwd, name string) (Doc, error) {
 		return Doc{}, err
 	}
 	_, desc := ParseFrontmatter(string(b))
+	isRO := readOnly || isManagedSkillDir(dir)
 	return Doc{
 		Skill: Skill{
 			Name:        name,
@@ -327,7 +388,7 @@ func (m *Manager) Read(scope, cwd, name string) (Doc, error) {
 			Path:        path,
 			Updated:     info.ModTime(),
 			Size:        info.Size(),
-			ReadOnly:    readOnly,
+			ReadOnly:    isRO,
 		},
 		Content: string(b),
 	}, nil
@@ -338,6 +399,13 @@ func (m *Manager) Read(scope, cwd, name string) (Doc, error) {
 // 先写同目录临时文件再 rename：claude 会监听技能目录，半截文件会被当成
 // 技能内容读进去。
 func (m *Manager) Save(scope, cwd, name, content string) (Doc, error) {
+	if m.IsManagedSkill(scope, cwd, name) {
+		return Doc{}, ErrReadOnly
+	}
+	return m.save(scope, cwd, name, content)
+}
+
+func (m *Manager) save(scope, cwd, name, content string) (Doc, error) {
 	dir, readOnly, err := m.skillDir(scope, cwd, name)
 	if err != nil {
 		return Doc{}, err
@@ -375,6 +443,9 @@ func (m *Manager) Save(scope, cwd, name, content string) (Doc, error) {
 // 只删 skills 根目录的直接子目录，且必须真的含 SKILL.md：避免把
 // 误传的名字变成对任意目录的 RemoveAll。
 func (m *Manager) Delete(scope, cwd, name string) error {
+	if m.IsManagedSkill(scope, cwd, name) {
+		return ErrReadOnly
+	}
 	dir, readOnly, err := m.skillDir(scope, cwd, name)
 	if err != nil {
 		return err

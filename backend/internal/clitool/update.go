@@ -28,6 +28,9 @@ func (m *Manager) CheckUpdate(ctx context.Context) {
 }
 
 func (m *Manager) fetchLatestVersion(ctx context.Context) (string, error) {
+	if IsVendorConnectorTool(m.tool) {
+		return m.fetchNpmLatestVersion(ctx)
+	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var endpoints []string
@@ -141,6 +144,9 @@ func (m *Manager) Remove() error {
 	m.st.Version = ""
 	m.stateMu.Unlock()
 	m.persistState()
+	if IsVendorConnectorTool(m.tool) {
+		_ = os.Remove(m.currentLinkPath())
+	}
 	return nil
 }
 

@@ -33,6 +33,7 @@ import (
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/clitool"
 	"ccweb/backend/internal/config"
+	"ccweb/backend/internal/connectorcli"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/customruntime"
 	"ccweb/backend/internal/forge"
@@ -148,7 +149,12 @@ type Deps struct {
 	Sandbox *sandboxbin.Manager
 	GH      *clitool.Manager
 	Glab    *clitool.Manager
-	Forge   *forge.Service
+	// LarkCLI / DWS 是厂商连接器 CLI 的托管管理器（lark-cli / dws）；可空。
+	LarkCLI *clitool.Manager
+	DWS     *clitool.Manager
+	// ConnectorCLI 管理厂商连接器 CLI 的账号授权与入口技能；为 nil 时按上面字段兜底创建。
+	ConnectorCLI *connectorcli.Service
+	Forge        *forge.Service
 	// CustomRuntimes 管理「模型下载备货、ccweb 落位注册」的自定义命令行运行时；
 	// 为 nil 时自定义运行时接口回 503（单测未装配时）。
 	CustomRuntimes *customruntime.Manager
@@ -221,6 +227,9 @@ type Server struct {
 	// mcpAuth 是「刚发起、还没回调」的 MCP 授权，按 CLI 给的 state 索引。
 	// 回调页凭 state 找回会话 id —— 授权常常在另一台设备上完成，发起方拿不到它。
 	mcpAuth mcpAuthTable
+
+	// connectorCLI 管理 lark-cli / dws 的账号授权流程与模型入口技能（New 时按 Deps 创建）。
+	connectorCLI *connectorcli.Service
 
 	// runner 是自动化任务的调度循环（装配层创建后接进来）；为 nil 时
 	// 「立即执行」返回 503。
@@ -341,6 +350,22 @@ func New(d Deps, logger *log.Logger) *Server {
 		proxy = func() string { return d.Settings.Get().ProxyURL }
 	}
 	s.translation = translate.New(translate.Config{CacheDir: cacheDir, Proxy: proxy})
+	s.connectorCLI = d.ConnectorCLI
+	if s.connectorCLI == nil && (d.LarkCLI != nil || d.DWS != nil) {
+		s.connectorCLI = connectorcli.New(connectorcli.Deps{
+			Lark:   d.LarkCLI,
+			DWS:    d.DWS,
+			Skills: d.Skills,
+			OnChanged: func() {
+				if s.d.Hub != nil {
+					s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "runtimes.changed"})
+				}
+			},
+		})
+	}
+	if s.connectorCLI != nil {
+		s.connectorCLI.SyncSkills()
+	}
 	s.initTurnResume()
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
 	// 而不是启动时快照一份。unix socket 通道本来就不校验它。
@@ -642,6 +667,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/runtimes/builtin/{action}", s.authed(s.handleBuiltinRuntimeAction))
 	s.mux.HandleFunc("DELETE /api/runtimes/builtin", s.authed(s.handleBuiltinRuntimeRemove))
 	s.mux.HandleFunc("DELETE /api/runtimes/custom", s.authed(s.handleCustomRuntimeRemove))
+	s.mux.HandleFunc("GET /api/connector-cli", s.authed(s.handleConnectorCLIStatus))
+	s.mux.HandleFunc("POST /api/connector-cli/auth", s.authed(s.handleConnectorCLIAuthStart))
+	s.mux.HandleFunc("POST /api/connector-cli/auth/cancel", s.authed(s.handleConnectorCLIAuthCancel))
 	// 自定义运行时内部 RPC（模型经 mcp-ccweb 调用）：只接受 unix socket 通道。
 	s.mux.HandleFunc("POST /api/internal/runtimes/list", s.authed(s.handleInternalRuntimesList))
 	s.mux.HandleFunc("POST /api/internal/runtimes/register", s.authed(s.handleInternalRuntimesRegister))

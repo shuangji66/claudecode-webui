@@ -7,7 +7,7 @@
 // 强行合并成一个包风险大，也没必要。统一发生在这一层：**对运行时页和 MCP
 // 只暴露同一种 Item 结构与一组动作**，具体怎么做仍委派回各自的 Manager。
 //
-// 内置 id：sandbox / node / python / libs / browser / office / fonts / gh / glab。
+// 内置 id：sandbox / node / python / libs / browser / office / fonts / gh / glab / lark-cli / dws。
 // 加新的内置运行时只需往 Default 里追加一个实现 Item 适配器的条目。
 package runtimereg
 
@@ -37,6 +37,8 @@ const (
 	IDFonts   = "fonts"
 	IDGh      = "gh"
 	IDGlab    = "glab"
+	IDLark    = "lark-cli"
+	IDDWS     = "dws"
 )
 
 var (
@@ -91,6 +93,8 @@ type Deps struct {
 	Sandbox *sandboxbin.Manager
 	GH      *clitool.Manager
 	Glab    *clitool.Manager
+	Lark    *clitool.Manager
+	DWS     *clitool.Manager
 }
 
 // Registry 持有内置运行时适配器（注册顺序即界面展示顺序）。
@@ -105,20 +109,24 @@ type Registry struct {
 func New(deps Deps) *Registry {
 	return &Registry{
 		deps:  deps,
-		order: []string{IDSandbox, IDNode, IDPython, IDLibs, IDBrowser, IDOffice, IDFonts, IDGh, IDGlab},
+		order: []string{IDSandbox, IDNode, IDPython, IDLibs, IDBrowser, IDOffice, IDFonts, IDGh, IDGlab, IDLark, IDDWS},
 	}
 }
 
 // Lang 返回底层语言运行时 Manager（给 MCP 判断 node/uv 可用性用）。
 func (r *Registry) Lang() *runtimebin.Manager { return r.deps.Lang }
 
-// CliTool 返回 gh / glab 底层管理器（非 cli 工具 id 或 nil 时返回 nil）。
+// CliTool 返回 gh / glab / lark-cli / dws 底层管理器（非 cli 工具 id 或 nil 时返回 nil）。
 func (r *Registry) CliTool(id string) *clitool.Manager {
 	switch id {
 	case IDGh:
 		return r.deps.GH
 	case IDGlab:
 		return r.deps.Glab
+	case IDLark:
+		return r.deps.Lark
+	case IDDWS:
+		return r.deps.DWS
 	default:
 		return nil
 	}
@@ -311,7 +319,7 @@ func (r *Registry) item(ctx context.Context, id string) BuiltinItem {
 			b.CanUpdate = false
 			b.CanCancel = false
 		}
-	case IDGh, IDGlab:
+	case IDGh, IDGlab, IDLark, IDDWS:
 		if m := r.CliTool(id); m != nil {
 			st := m.Status()
 			b.Version = st.Version
@@ -372,7 +380,7 @@ func (r *Registry) Install(ctx context.Context, id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.StartFontInstall()
-	case IDGh, IDGlab:
+	case IDGh, IDGlab, IDLark, IDDWS:
 		m := r.CliTool(id)
 		if m == nil {
 			return ErrUnknownID
@@ -405,7 +413,7 @@ func (r *Registry) Cancel(id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.CancelFonts()
-	case IDGh, IDGlab:
+	case IDGh, IDGlab, IDLark, IDDWS:
 		m := r.CliTool(id)
 		if m == nil {
 			return ErrUnknownID
@@ -449,7 +457,7 @@ func (r *Registry) CheckOne(ctx context.Context, id string) error {
 				_ = m.CheckFontsUpdate(ctx)
 			}
 		}
-	case IDGh, IDGlab:
+	case IDGh, IDGlab, IDLark, IDDWS:
 		if m := r.CliTool(id); m != nil && m.Status().Installed {
 			m.CheckUpdate(ctx)
 		}
@@ -461,7 +469,7 @@ func (r *Registry) CheckOne(ctx context.Context, id string) error {
 func (r *Registry) CheckAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	// CheckOne 内部各自只查已安装的那一项；node / python 并发写 state 由底层 stateMu / writeMu 保护。
-	for _, id := range []string{IDSandbox, IDNode, IDPython, IDBrowser, IDOffice, IDFonts, IDGh, IDGlab} {
+	for _, id := range []string{IDSandbox, IDNode, IDPython, IDBrowser, IDOffice, IDFonts, IDGh, IDGlab, IDLark, IDDWS} {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
@@ -502,7 +510,7 @@ func (r *Registry) Update(ctx context.Context, id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.StartFontUpdate()
-	case IDGh, IDGlab:
+	case IDGh, IDGlab, IDLark, IDDWS:
 		m := r.CliTool(id)
 		if m == nil {
 			return ErrUnknownID
@@ -528,7 +536,7 @@ func (r *Registry) Prune(id string) error {
 			_, err := r.deps.Office.PruneStale()
 			return err
 		}
-	case IDGh, IDGlab:
+	case IDGh, IDGlab, IDLark, IDDWS:
 		if m := r.CliTool(id); m != nil {
 			_, err := m.PruneStale()
 			return err
@@ -572,7 +580,7 @@ func (r *Registry) RemoveFiles(id string) error {
 			return errors.New("内置 Office 未启用")
 		}
 		return r.deps.Office.RemoveFonts()
-	case IDGh, IDGlab:
+	case IDGh, IDGlab, IDLark, IDDWS:
 		m := r.CliTool(id)
 		if m == nil {
 			return ErrUnknownID

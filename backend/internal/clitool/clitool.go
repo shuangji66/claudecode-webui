@@ -41,9 +41,13 @@ import (
 const (
 	ToolGH   = "gh"
 	ToolGlab = "glab"
+	ToolLark = "lark-cli"
+	ToolDWS  = "dws"
 )
 
 // 默认版本与钉死的 SHA-256（离线或镜像首查失败时的回退）。
+// 对 dws 而言这是**内层** `dws-linux-<arch>.tar.gz` 的 SHA-256（外层的 npm tgz 摘要
+// 随 npm 版本发布，由外层 npm integrity 覆盖）。
 var defaultRelease = map[string]struct {
 	version string
 	shaAMD  string
@@ -59,6 +63,21 @@ var defaultRelease = map[string]struct {
 		shaAMD:  "0147da1669cc0833533cc31d444294a9cac14577637eb181a327383c7a063893",
 		shaARM:  "0ecd71faac5a744fbf0abd35224d2bda3a008f6211effd7190020c1f461d0e5e",
 	},
+	ToolLark: {
+		version: "1.0.102",
+		shaAMD:  "4cc1d7b6b9c24421ee6a4e16341928640e3d007251b55437c0070e4d53b3d28a",
+		shaARM:  "09a7b2a0d0bb22ba578203ced14b98eadbbb0a92b7940818f39f585319d64e8b",
+	},
+	ToolDWS: {
+		version: "1.0.74",
+		shaAMD:  "bb763cf81661c0d3e32120846bfdea4fc53de3ad2ce7ba455da28be01e9c0934",
+		shaARM:  "c0266a6384775d3512b114407a1238a7eb64f33bf52e9fc692dac0952df40579",
+	},
+}
+
+// IsVendorConnectorTool 报告该托管工具是否为官方连接器厂商 CLI（lark-cli / dws）。
+func IsVendorConnectorTool(tool string) bool {
+	return tool == ToolLark || tool == ToolDWS
 }
 
 var (
@@ -297,6 +316,11 @@ func toolEnv(m *Manager, extra []string) []string {
 		"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=",
 		"GITLAB_HOST=", "GITLAB_URI=", "GL_HOST=", "GITLAB_API_HOST=", "GITLAB_REPO=",
 		"GLAB_REMOTE_ALIAS=", "GH_HOST=",
+		// 厂商连接器的 token 环境变量不能从宿主透传：否则面板里看着「未登录」，
+		// CLI 却因为继承到宿主的环境变量直接用了另一份身份。
+		"LARKSUITE_CLI_USER_ACCESS_TOKEN=", "LARKSUITE_CLI_TENANT_ACCESS_TOKEN=",
+		"LARKSUITE_CLI_APP_ID=", "LARKSUITE_CLI_APP_SECRET=",
+		"DWS_CLIENT_ID=", "DWS_CLIENT_SECRET=", "DWS_DISABLE_KEYCHAIN=",
 	}
 	for _, kv := range os.Environ() {
 		skip := false
@@ -326,7 +350,55 @@ func toolEnv(m *Manager, extra []string) []string {
 		"NO_COLOR=1", "CLICOLOR=0", "GIT_TERMINAL_PROMPT=0",
 	)
 	out = append(out, extra...)
+	// 厂商连接器自带独立的配置/密钥目录环境变量（SharedConfigEnv 同源），
+	// 既让面板子进程与 claude 会话读写同一份登录态，又把可写凭据限定在自己的子目录内。
+	out = append(out, m.connectorEnv()...)
 	return envpath.Ensure(out)
+}
+
+// connectorEnv 是厂商连接器专用的目录与行为环境变量；与 SharedConfigEnv 保持一致。
+func (m *Manager) connectorEnv() []string {
+	base := m.connectorDataRoot()
+	switch m.tool {
+	case ToolLark:
+		// LARKSUITE_CLI_DATA_DIR 存加密密钥与 token（appsecret_*.enc / master.key），
+		// LARKSUITE_CLI_CONFIG_DIR 存 config.json；两个都显式固定，不依赖 HOME。
+		return []string{
+			"LARKSUITE_CLI_CONFIG_DIR=" + filepath.Join(base, "config"),
+			"LARKSUITE_CLI_DATA_DIR=" + filepath.Join(base, "data"),
+			"LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1",
+			"LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1",
+		}
+	case ToolDWS:
+		return []string{
+			"DWS_CONFIG_DIR=" + filepath.Join(base, "config"),
+			"DWS_KEYCHAIN_DIR=" + filepath.Join(base, "keychain"),
+			// 把 dws 的 XDG 缓存也收进凭据根目录下，避免往 claude 的 HOME/.cache 写文件
+			// （ClaudeHome/.cache 不在沙箱写白名单里）。
+			"XDG_CACHE_HOME=" + filepath.Join(base, "cache"),
+		}
+	default:
+		return nil
+	}
+}
+
+// connectorDataRoot 是厂商连接器凭据与配置的独立根目录（位于 ConfigHome 下，删除二进制时保留）。
+func (m *Manager) connectorDataRoot() string {
+	return filepath.Join(m.ConfigHome(), m.tool)
+}
+
+// SharedWriteDirs 返回会话沙箱「工作区内修改」档里需要额外允许写入的凭据目录（工作区外绝对路径）。
+// 只含 CLI 自身的配置/密钥目录，绝不包含整个 claude HOME。
+func (m *Manager) SharedWriteDirs() []string {
+	switch m.tool {
+	case ToolLark, ToolDWS:
+		if m.InstalledPath() == "" {
+			return nil
+		}
+		return []string{m.connectorDataRoot()}
+	default:
+		return nil
+	}
 }
 
 func (m *Manager) toolEnv(extra []string) []string { return toolEnv(m, extra) }
@@ -377,14 +449,17 @@ func (b *limitedBuf) Write(p []byte) (int, error) {
 
 func (b *limitedBuf) String() string { return b.buf.String() }
 
-// StartInstall 在后台安装（version 为空装 ActiveVersion 或 Latest；pruneOld 为真时清理旧版本目录）。
+// StartInstall 在后台安装（version 为空时 gh/glab 装 ActiveVersion 或 Latest，
+// lark-cli / dws 在后台任务里现查 registry latest 装最新版；pruneOld 为真时清理旧版本目录）。
 func (m *Manager) StartInstall(version string, pruneOld bool) error {
 	m.mu.Lock()
 	if m.job.Running {
 		m.mu.Unlock()
 		return ErrBusy
 	}
-	if version == "" {
+	if version == "" && IsVendorConnectorTool(m.tool) {
+		// 厂商 CLI 不钉默认版本：留空交给后台任务现查 registry 的 latest。
+	} else if version == "" {
 		version = m.ActiveVersion()
 		m.stateMu.RLock()
 		if m.st.Latest != "" && compareSemver(m.st.Latest, version) > 0 {
@@ -393,7 +468,11 @@ func (m *Manager) StartInstall(version string, pruneOld bool) error {
 		m.stateMu.RUnlock()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
-	m.job = Job{Phase: "downloading", Note: "准备下载 " + version, Running: true}
+	note := "准备下载 " + version
+	if version == "" {
+		note = "查询最新版本…"
+	}
+	m.job = Job{Phase: "downloading", Note: note, Running: true}
 	m.cancel = cancel
 	m.mu.Unlock()
 
@@ -446,6 +525,9 @@ func (m *Manager) StartUpdate() error {
 }
 
 func (m *Manager) install(ctx context.Context, version string, pruneOld bool) error {
+	if IsVendorConnectorTool(m.tool) {
+		return m.installConnectorCLI(ctx, version, pruneOld)
+	}
 	if !validVersion(version) {
 		return fmt.Errorf("clitool: 非法的版本号 %q", version)
 	}
@@ -856,7 +938,7 @@ func (m *Manager) ExecDirEnv(ctx context.Context, dir string, extraEnv []string,
 }
 
 // SharedConfigEnv 返回与面板托管 CLI 子进程一致的配置目录环境变量（供 claude 会话注入）。
-// 只注入目录路径，不注入任何 token；gh / glab 凭据都落在该目录下的配置文件里。
+// 只注入目录路径，不注入任何 token。
 func (m *Manager) SharedConfigEnv() []string {
 	switch m.tool {
 	case ToolGH:
@@ -864,7 +946,7 @@ func (m *Manager) SharedConfigEnv() []string {
 	case ToolGlab:
 		return []string{"GLAB_CONFIG_DIR=" + filepath.Join(m.ConfigHome(), "glab-cli")}
 	default:
-		return nil
+		return m.connectorEnv()
 	}
 }
 

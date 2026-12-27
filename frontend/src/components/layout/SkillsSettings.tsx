@@ -445,7 +445,7 @@ export function SkillsSettings({
                   >
                     {dirty ? t("取消", "Cancel") : t("关闭", "Close")}
                   </Button>
-                  <span className="ml-auto text-[10.5px] text-faint">{readOnly ? t("该来源只读", "Read-only source") : ""}</span>
+                  <span className="ml-auto text-[10.5px] text-faint">{readOnly ? (doc?.scope === "synced" ? t("该来源只读", "Read-only source") : t("由连接器托管，随连接器启停自动维护", "Managed by a connector; maintained automatically")) : ""}</span>
                 </div>
               </>
             ) : (

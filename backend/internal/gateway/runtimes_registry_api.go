@@ -44,11 +44,16 @@ func (s *Server) runtimeReg() *runtimereg.Registry {
 		Sandbox: s.d.Sandbox,
 		GH:      s.d.GH,
 		Glab:    s.d.Glab,
+		Lark:    s.d.LarkCLI,
+		DWS:     s.d.DWS,
 	})
 }
 
 // handleRuntimeRegistry 返回内置托管 + 自定义运行的全量快照（挂 s.authed）。
 func (s *Server) handleRuntimeRegistry(w http.ResponseWriter, r *http.Request) {
+	if s.connectorCLI != nil {
+		s.connectorCLI.SyncSkills()
+	}
 	snap := registrySnapshot{
 		Builtin:   s.runtimeReg().Builtin(r.Context()),
 		Custom:    []customruntime.View{},
@@ -102,6 +107,10 @@ func (s *Server) builtinRuntimeAction(w http.ResponseWriter, r *http.Request, ac
 	}
 	if id == runtimereg.IDGh || id == runtimereg.IDGlab {
 		s.disableForgeSwitchIfCLIUninstalled(id)
+	}
+	if s.connectorCLI != nil {
+		// 安装/卸载/更新后收敛入口技能（无变化时内部直接跳过写盘）。
+		s.connectorCLI.SyncSkills()
 	}
 	s.broadcastRuntimesChanged()
 	writeJSON(w, map[string]any{"ok": true})

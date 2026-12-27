@@ -1916,7 +1916,18 @@ export interface RuntimePython {
 /* ---------------------------------------------------------------- 运行时注册制统一门面 */
 
 /** 统一门面下的内置托管运行时 id（与后端 runtimereg 常量一一对应）。 */
-export type BuiltinRuntimeId = "sandbox" | "node" | "python" | "libs" | "browser" | "office" | "fonts" | "gh" | "glab";
+export type BuiltinRuntimeId =
+  | "sandbox"
+  | "node"
+  | "python"
+  | "libs"
+  | "browser"
+  | "office"
+  | "fonts"
+  | "gh"
+  | "glab"
+  | "lark-cli"
+  | "dws";
 
 /** 内置托管运行时行（`GET /api/runtimes/registry` 的 builtin 项）。 */
 export interface BuiltinRuntimeItem {
@@ -2073,4 +2084,36 @@ export interface BotsPayload {
   bots: BotInfo[];
   /** 后端支持接入的平台 id。 */
   platforms: string[];
+}
+
+/** 厂商连接器 CLI 的账号状态（`GET /api/connector-cli`）。 */
+export interface ConnectorCLIAccount {
+  tool: string;
+  installed: boolean;
+  version?: string;
+  /** not_installed | unconfigured | signed_out | connected | checking */
+  state: "not_installed" | "unconfigured" | "signed_out" | "connected" | "checking" | "unverified";
+  user_name?: string;
+  corp_name?: string;
+  app_id?: string;
+  note?: string;
+}
+
+/** 厂商连接器 CLI 的一次授权流程。 */
+export interface ConnectorCLIFlow {
+  id: string;
+  tool: string;
+  kind: "link_app" | "sign_in" | "sign_out";
+  phase: "running" | "done" | "error" | "cancelled";
+  auth_url?: string;
+  user_code?: string;
+  message?: string;
+  error?: string;
+  admin_url?: string;
+  started_at: number;
+}
+
+export interface ConnectorCLIStatus {
+  accounts: ConnectorCLIAccount[];
+  flows: Record<string, ConnectorCLIFlow>;
 }

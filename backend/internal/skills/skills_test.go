@@ -420,3 +420,53 @@ func TestImportRejectsOversizedSource(t *testing.T) {
 		t.Fatalf("失败的导入不应落盘: %v", got)
 	}
 }
+
+func TestManagedSkillIsReadOnlyAndProtected(t *testing.T) {
+	root := t.TempDir()
+	m := New(root)
+	// WriteManaged 创建并打标记
+	if _, err := m.WriteManaged(ScopePersonal, "", "dws", "managed content"); err != nil {
+		t.Fatalf("WriteManaged: %v", err)
+	}
+	if !m.IsManagedSkill(ScopePersonal, "", "dws") {
+		t.Fatal("expected IsManagedSkill true")
+	}
+	// 列表和读取都标 read_only=true
+	items, err := m.List(ScopePersonal, "")
+	if err != nil || len(items) != 1 || !items[0].ReadOnly {
+		t.Fatalf("expected managed skill read-only in List: %+v %v", items, err)
+	}
+	doc, err := m.Read(ScopePersonal, "", "dws")
+	if err != nil || !doc.ReadOnly {
+		t.Fatalf("expected read_only in Read: %+v %v", doc, err)
+	}
+	// 通用 Save / Delete 拒绝
+	if _, err := m.Save(ScopePersonal, "", "dws", "user edit"); err != ErrReadOnly {
+		t.Fatalf("expected ErrReadOnly on Save, got %v", err)
+	}
+	if err := m.Delete(ScopePersonal, "", "dws"); err != ErrReadOnly {
+		t.Fatalf("expected ErrReadOnly on Delete, got %v", err)
+	}
+	// WriteManaged 再次刷新允许
+	if _, err := m.WriteManaged(ScopePersonal, "", "dws", "managed v2"); err != nil {
+		t.Fatalf("WriteManaged refresh failed: %v", err)
+	}
+	// RemoveManaged 删除成功
+	if err := m.RemoveManaged(ScopePersonal, "", "dws"); err != nil {
+		t.Fatalf("RemoveManaged failed: %v", err)
+	}
+
+	// 用户自己手建的同名目录：WriteManaged / RemoveManaged 都不能碰
+	_, _ = m.WriteManaged(ScopePersonal, "", "custom-user", "x")
+	// 先删托管的再手建普通目录
+	_ = m.RemoveManaged(ScopePersonal, "", "custom-user")
+	if _, err := m.Save(ScopePersonal, "", "custom-user", "user own"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.WriteManaged(ScopePersonal, "", "custom-user", "hijack"); err != ErrReadOnly {
+		t.Fatalf("WriteManaged must not overwrite user skill: %v", err)
+	}
+	if err := m.RemoveManaged(ScopePersonal, "", "custom-user"); err != ErrNotFound {
+		t.Fatalf("RemoveManaged must not delete user skill: %v", err)
+	}
+}

@@ -27,6 +27,8 @@ import { IconAlert, IconCheck, IconDownload, IconRefresh, IconTrash } from "../c
 import { Section, SettingsPage } from "./settings/Section";
 import { useSettingsNotice } from "./settings/SettingsToast";
 import { openAppSettings } from "../../lib/openSettings";
+import { openFeaturePage } from "../../lib/openFeature";
+import { isConnectorCLIRuntime } from "./ConnectorCLIAuthPanel";
 import type {
   BuiltinRuntimeId,
   BuiltinRuntimeItem,
@@ -84,6 +86,8 @@ export interface RuntimeRowProps {
   errorText?: string | null;
   progressPercent?: number | null;
   loading?: boolean;
+  /** 行正文下方附加的自定义区块（如厂商 CLI 的登录状态与授权入口）。 */
+  extra?: ReactNode;
   /** 不给 installLabel 表示这一行没有安装/重装按钮（自定义运行时只有删除）。 */
   installLabel?: string;
   onInstall?: () => void;
@@ -116,6 +120,7 @@ function RuntimeRow({
   loading = false,
   onInstall,
   onCancel,
+  extra,
   installLabel,
   disabled = false,
   cancelDisabled = false,
@@ -199,6 +204,7 @@ function RuntimeRow({
         </div>
       )}
       {err && <div className="mt-1 break-words text-[11px] leading-relaxed text-danger">{err}</div>}
+      {extra}
     </div>
   );
 }
@@ -338,6 +344,38 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
       message: t(
         "会删掉本应用托管的 glab 二进制；已保存的登录凭据保留，重新安装后无需重新登录。",
         "This deletes the managed glab binary. Saved credentials are kept and reused after reinstalling.",
+      ),
+    }),
+  },
+  {
+    id: "lark-cli",
+    title: (t) => t("飞书 CLI（lark-cli）（可选）", "Feishu/Lark CLI (lark-cli) (optional)"),
+    description: (t) =>
+      t(
+        "飞书官方命令行工具，覆盖文档、多维表格、电子表格、消息、日历、邮件、审批等，装好后自动挂载技能。安装后到「MCP → 官方连接器」里登录（设备流授权，手机也能完成）。",
+        "Official Feishu/Lark CLI covering docs, Base, sheets, messages, calendar, mail and approvals. Installs its skill automatically. Sign in under MCP → Official connectors via browser device flow.",
+      ),
+    removeConfirm: (_item, t) => ({
+      title: t("删除托管的飞书 CLI？", "Remove the managed Feishu CLI?"),
+      message: t(
+        "会删掉本应用托管的 lark-cli 二进制与挂载的飞书技能；已保存的应用配置与登录凭据保留，重新安装后无需重新登录。",
+        "This deletes the managed lark-cli binary and its skill. App configuration and credentials are kept for reinstallation.",
+      ),
+    }),
+  },
+  {
+    id: "dws",
+    title: (t) => t("钉钉 CLI（dws）（可选）", "DingTalk CLI (dws) (optional)"),
+    description: (t) =>
+      t(
+        "钉钉官方 Workspace CLI，覆盖日程、待办、群聊、通讯录、文档、钉盘、知识库、AI 表格、邮箱、听记、审批等，附官方子指南技能。需组织管理员已开启 CLI 访问权限。",
+        "Official DingTalk Workspace CLI covering calendar, tasks, chats, contacts, docs, drive, wiki, AI tables, mail, minutes and approvals, with official guides. Requires your org admin to enable CLI access.",
+      ),
+    removeConfirm: (_item, t) => ({
+      title: t("删除托管的钉钉 CLI？", "Remove the managed DingTalk CLI?"),
+      message: t(
+        "会删掉本应用托管的 dws 二进制与钉钉技能；已保存的登录凭据保留，重新安装后无需重新登录。",
+        "This deletes the managed dws binary and DingTalk skills. Saved credentials are kept for reinstallation.",
       ),
     }),
   },
@@ -542,6 +580,14 @@ export function RuntimesSettings() {
       disabled: !supported || !item.can_install || Object.entries(busyIds).some(([k, v]) => v && k.startsWith(`${item.id}:`)),
       cancelDisabled: !item.can_cancel || Boolean(busyIds[`${item.id}:cancel`]),
       actions: actions.length > 0 ? <>{actions}</> : undefined,
+      extra: isConnectorCLIRuntime(item.id) && item.installed ? (
+        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-muted">
+          <span>{t("登录与账号连接在「MCP → 官方连接器」里管理。", "Sign in and account connection live under MCP → Official connectors.")}</span>
+          <Button size="sm" variant="ghost" onClick={() => openFeaturePage("mcp")}>
+            {t("去连接账号", "Connect account")}
+          </Button>
+        </div>
+      ) : undefined,
     };
   });
 
@@ -614,7 +660,20 @@ export function RuntimesSettings() {
     const updates = installedCheckable
       .filter((b) => b.update_available && b.latest && b.can_update)
       .map((b) => {
-        const label = b.id === "node" ? "Node.js" : b.id === "python" ? "Python" : b.id === "browser" ? "playwright" : b.id === "office" ? "libreoffice-kit" : b.id === "sandbox" ? "bubblewrap" : b.id === "gh" ? "gh" : b.id === "glab" ? "glab" : "fonts-noto-cjk";
+        const label =
+          b.id === "node"
+            ? "Node.js"
+            : b.id === "python"
+              ? "Python"
+              : b.id === "browser"
+                ? "playwright"
+                : b.id === "office"
+                  ? "libreoffice-kit"
+                  : b.id === "sandbox"
+                    ? "bubblewrap"
+                    : b.id === "fonts"
+                      ? "fonts-noto-cjk"
+                      : b.id;
         return `${label} ${b.latest}`;
       });
     const failed = installedCheckable.some((b) => b.check_error) || Boolean(useRuntimeRegistryStore.getState().error);
