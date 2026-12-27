@@ -283,6 +283,11 @@ type Server struct {
 	// 只从已结算的请求推进，落盘到对话元数据的 usage 字段并推 conversation.usage。
 	usageStateMu sync.Mutex
 	usageStates  map[string]*usageTracker
+	// winCache 缓存「提供商 /v1/models 查到的模型上下文窗口」（key = provider\x00model），
+	// 给设置里没手填 context_window 的模型在首轮进行中就补出分母（见 usage_window.go）。
+	winCacheMu  sync.Mutex
+	winCache    map[string]windowCacheEntry
+	winFetching map[string]bool
 
 	// translation 是思考翻译服务（匿名端点 + 按对话落盘缓存）。
 	translation *translate.Service

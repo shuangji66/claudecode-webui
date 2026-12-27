@@ -224,7 +224,7 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			e.Mode = rec.Mode
 			e.PermissionMode = rec.PermissionMode
 			// 用量投影与 session_stats 合成一份下发：前端只消费这一份，不再自己拼。
-			e.Usage = s.usageJSONOfRecord(rec.Usage, rec.SessionStats)
+			e.Usage = s.usageJSONOfRecord(rec.ID, rec.Usage, rec.SessionStats)
 			if rec.SessionStats != nil {
 				stats := *rec.SessionStats
 				e.SessionStats = &stats

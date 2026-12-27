@@ -292,6 +292,12 @@ func (s *Server) observeUsageResult(sid string, raw json.RawMessage) {
 		s.usageStateMu.Unlock()
 		return
 	}
+	// result 报的窗口只在「设置与网关列表都没给出窗口」时才写；更好的窗口由
+	// publishUsageState → fillUsageWindow 统一回填。
+	if win, _, _ := s.declaredWindowFor(sid); win > 0 {
+		s.usageStateMu.Unlock()
+		return
+	}
 	tr.state.ContextWindow = window
 	state := tr.state
 	s.usageStateMu.Unlock()
@@ -391,6 +397,8 @@ func (s *Server) publishUsageState(sid string, tr *usageTracker, state history.U
 		payload.DecodeMs = stats.DecodeMs
 		payload.DecodeTokens = stats.DecodeTokens
 	}
+	// 补上设置声明或网关列表给出的窗口：首轮进行中就拿到分母，不用等轮末 result。
+	s.fillUsageWindow(sid, &payload.ContextWindow)
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -402,6 +410,7 @@ func (s *Server) publishUsageState(sid string, tr *usageTracker, state history.U
 	tr.lastSent = rawStr
 	// 落盘内容不带 decode 字段（decode 由 session_stats 单独持久化），单独比对 lastSaved。
 	saveState := state
+	saveState.ContextWindow = payload.ContextWindow
 	saveState.DecodeMs = 0
 	saveState.DecodeTokens = 0
 	if raw, mErr := json.Marshal(saveState); mErr == nil {
@@ -456,6 +465,8 @@ func (s *Server) usageSnapshotForSession(id string) *history.UsageState {
 		state.DecodeMs = stats.DecodeMs
 		state.DecodeTokens = stats.DecodeTokens
 	}
+	// 同步补齐已知的设置/网关窗口（首轮 result 之前也有分母）；没查到则后台拉。
+	s.fillUsageWindow(id, &state.ContextWindow)
 	return &state
 }
 
@@ -491,6 +502,7 @@ func (s *Server) hostUsageState(id string, fallback *history.UsageState, persist
 	if state.ContextWindow == 0 && hasSaved {
 		state.ContextWindow = saved.ContextWindow
 	}
+	s.fillUsageWindow(id, &state.ContextWindow)
 	if state.UpdatedAt == 0 && hasSaved {
 		state.UpdatedAt = saved.UpdatedAt
 	}
@@ -504,21 +516,34 @@ func (s *Server) hostUsageState(id string, fallback *history.UsageState, persist
 }
 
 // usageJSONOfRecord 把对话记录里存的用量投影与 session_stats 合成前端要的 JSON。
-func (s *Server) usageJSONOfRecord(usage json.RawMessage, stats *conversation.SessionStats) json.RawMessage {
-	var state history.UsageState
-	hasUsage := len(usage) > 0 && json.Unmarshal(usage, &state) == nil
-	if !hasUsage && stats == nil {
+func (s *Server) usageJSONOfRecord(id string, usage json.RawMessage, stats *conversation.SessionStats) json.RawMessage {
+	if len(usage) == 0 && stats == nil {
 		return nil
 	}
-	if hasUsage && stats == nil && len(usage) > 0 {
-		// 保持老快照里可能存在的额外字段（如旧前端写的 decode）原样可用。
-		return usage
+	var fields map[string]json.RawMessage
+	if len(usage) > 0 {
+		if err := json.Unmarshal(usage, &fields); err != nil || fields == nil {
+			fields = map[string]json.RawMessage{}
+		}
+	} else {
+		fields = map[string]json.RawMessage{}
+	}
+	// 窗口：内存已知（设置声明 / 网关列表缓存）优先，否则保留快照里已有的窗口。
+	var curWin int64
+	if raw, ok := fields["contextWindow"]; ok {
+		_ = json.Unmarshal(raw, &curWin)
+	}
+	if id != "" {
+		s.fillUsageWindow(id, &curWin)
+	}
+	if curWin > 0 {
+		fields["contextWindow"], _ = json.Marshal(curWin)
 	}
 	if stats != nil {
-		state.DecodeMs = stats.DecodeMs
-		state.DecodeTokens = stats.DecodeTokens
+		fields["decodeMs"], _ = json.Marshal(stats.DecodeMs)
+		fields["decodeTokens"], _ = json.Marshal(stats.DecodeTokens)
 	}
-	b, err := json.Marshal(state)
+	b, err := json.Marshal(fields)
 	if err != nil {
 		return nil
 	}

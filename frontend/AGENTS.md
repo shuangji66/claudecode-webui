@@ -609,7 +609,7 @@ src/
   `GET /api/conversations` 都带同一份投影（`decodeMs/decodeTokens` 由 host 的
   `session_stats` 合成进去）。前端 `store.usage` 只被这三处覆盖（`newerUsage` 比
   `updatedAt`），不从 `cli` 帧自己算；`/clear` 时清空（`session.replaced` 掉 key）。
-  窗口再兜底用设置里的模型窗口（`ChatPane.windowFromSettings`，CLI 报的作兜底）。
+  窗口由后端 `usage_window.go` 补（设置声明 > 网关模型列表缓存 > `result.modelUsage` > 默认 1M），前端再优先用设置里的模型窗口覆盖（`ChatPane.windowFromSettings`）。
   只存原料（token、耗时、decode 累计），tok/s 与百分比都是算出来的。
 - 新增事件类型：先改 `transport/types.ts` → 再在 `applyEvent` 里分支 → 最后补测试。
 - **退出登录只在需要鉴权时出现**：`info.auth_required` 为真时，侧栏底部在「设置」上方

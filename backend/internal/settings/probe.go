@@ -363,9 +363,22 @@ func sendRequest(c *http.Client, req *http.Request, limit int64) (int, []byte, b
 // 「认证方式」这个选择失去意义，也与对话路径不一致——对话按 Auth 只注入一个
 // 环境变量，CLI 只发一个头。
 func doAuth(ctx context.Context, c *http.Client, method, url string, p Provider, body []byte) (int, []byte, bool, error) {
+	return doAuthVersion(ctx, c, method, url, p, body, true)
+}
+
+// doAuthVersion 同 doAuth，可控制 GET 是否带 anthropic-version。
+//
+// 为什么 GET /v1/models 要先不带 anthropic-version：wb2api 这类网关见到这个头会
+// 退回 Anthropic 官方精简格式（只给 id/display_name，丢掉 context_length、
+// max_output_tokens 等字段），不带时才回完整的 OpenAI 兼容元数据（DSH 拉模型列表
+// 同样不带这个头）。POST /v1/messages 不受影响，恒带该头。
+func doAuthVersion(ctx context.Context, c *http.Client, method, url string, p Provider, body []byte, withVersion bool) (int, []byte, bool, error) {
 	req, err := newRequest(ctx, method, url, body)
 	if err != nil {
 		return 0, nil, false, err
+	}
+	if !withVersion {
+		req.Header.Del("anthropic-version")
 	}
 	if p.APIKey != "" {
 		if NormalizeAuth(p.Auth) == AuthBearer {

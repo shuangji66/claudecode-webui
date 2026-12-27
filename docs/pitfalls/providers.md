@@ -70,3 +70,17 @@
   - 同一份响应里 `context_length` / `limit.context` 这类**标量**优先于对象形态，
     它们的语义就是上限。
 
+
+## 拉模型列表不要带 `anthropic-version`（wb2api 会降级成 Anthropic 精简格式）
+
+`backend/internal/settings/probe.go` 的 `newRequest` 统一给请求设了 `anthropic-version: 2023-06-01`。
+对 `POST /v1/messages` 这是必须且正确的，但 wb2api 这类同时兼容 OpenAI 与 Anthropic 两套模型的网关
+会按它区分格式：**GET `/v1/models` 带了这个头就只回 Anthropic 官方那 4 个字段**
+（`id` / `type` / `display_name` / `created_at`），`context_length`、`max_output_tokens`、推理档位、
+图片能力全部消失；不带才回 26 个字段的 OpenAI 兼容完整列表（DSH 拉列表不带这个头，所以 DSH 能显示容量、
+ccweb 在模型页显示不出窗口——设置页那两个 `1M` / `128K` 只是 placeholder，不是值）。
+
+现在 `oneListing` 的首次 `GET` 用 `doAuthVersion(..., withVersion=false)` 不带该头；只有严格端点
+（官方 Anthropic 缺头回 400 参数缺失）返回 **400 / 422** 时才补头重试一次——**不要扩大到 401/403**，
+401 是「换认证头」逻辑的输入，多打一次 401 会打乱候选循环与认证头回退计数
+（见回归测试 `TestOneListingOmitsVersionHeaderAndRetriesWhenRequired`）。

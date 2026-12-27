@@ -334,7 +334,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   的 `message_start` + `message_delta` usage 按字段合并（后出现的字段覆盖先出现的），到
   `message_stop` 才更新一次；`message_start` 的估算值（中转按字符数/图片 base64 估出来的）
   绝不进上下文占用或会话累计；`system/compact_boundary` 用 `post_tokens` 改写占用；
-  `result.modelUsage.contextWindow` 补窗口；子代理帧（`parent_tool_use_id` 非空）不计入。
+  窗口（`contextWindow`，分母）按「该会话设置声明 `context_window` > 网关 `/v1/models` 的 `context_length`（`usage_window.go` 异步拉取并缓存回填，缺窗口时后台查、查到推 `conversation.usage`）> 快照已有 / `result.modelUsage.contextWindow` > 默认 1M（对齐 DSH `DEFAULT_CONTEXT_WINDOW`，拉不到也有分母）」补齐——**不能只在 `result` 补**：长工具循环第一轮要十几分钟才发 `result`，首轮进行中就会只有占用数没有圆环；子代理帧（`parent_tool_use_id` 非空）不计入。
   会话累计 / 已见 `message.id` 从整份转录 fold 预热（`history.LoadUsageState`，进程重开
   不重算也不漏算），每条已结算请求落盘（`conversation.Store.SetUsage`，只校验合法 JSON 且
   ≤ 2KB）并经系统通道推 `conversation.usage`（带 `updatedAt`）。`session.snapshot`、

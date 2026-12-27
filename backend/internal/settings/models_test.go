@@ -245,8 +245,8 @@ func TestFetchModelsAnthropicUsesKeyHeader(t *testing.T) {
 	if gotAuth != "" {
 		t.Fatalf("不应同时发 Bearer: %q", gotAuth)
 	}
-	if gotVersion != "2023-06-01" {
-		t.Fatalf("应带 anthropic-version，实际 %q", gotVersion)
+	if gotVersion != "" {
+		t.Fatalf("首次拉模型列表不应带 anthropic-version（带上去 wb2api 只回精简字段），实际 %q", gotVersion)
 	}
 	if res.Auth.Header != AuthXAPIKey {
 		t.Fatalf("Auth.Header 应为 %s，实际 %q", AuthXAPIKey, res.Auth.Header)
@@ -889,5 +889,67 @@ func TestListModelsMixedNetAnd404(t *testing.T) {
 	}
 	if len(all404.attempts) == 0 {
 		t.Fatal("应该至少问过一条")
+	}
+}
+
+func TestOneListingOmitsVersionHeaderAndRetriesWhenRequired(t *testing.T) {
+	// 模拟 wb2api：不带 anthropic-version 时回完整元数据（含容量）。
+	srvRich := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		if r.Header.Get("anthropic-version") != "" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"m1","display_name":"M1"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1","display_name":"M1","context_length":1000000,"max_output_tokens":128000}]}`))
+	}))
+	defer srvRich.Close()
+	_, ms, _, _, _, err := oneListing(t.Context(), http.DefaultClient, srvRich.URL+"/v1/models", Provider{BaseURL: srvRich.URL, APIKey: "k"})
+	if err != nil || len(ms) != 1 || ms[0].ContextLength != 1_000_000 || ms[0].MaxOutputTokens != 128_000 {
+		t.Fatalf("不带 anthropic-version 应解析到完整容量: %+v err=%v", ms, err)
+	}
+
+	// 模拟官方 Anthropic 严格校验：缺 anthropic-version 回 400，带上去才 200。
+	srvStrict := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		if r.Header.Get("anthropic-version") != "2023-06-01" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"anthropic-version: Field required"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-x"}]}`))
+	}))
+	defer srvStrict.Close()
+	_, ms2, status, _, _, err := oneListing(t.Context(), http.DefaultClient, srvStrict.URL+"/v1/models", Provider{BaseURL: srvStrict.URL, APIKey: "k"})
+	if err != nil || status != http.StatusOK || len(ms2) != 1 || ms2[0].ID != "claude-x" {
+		t.Fatalf("严格端点应补 anthropic-version 重试成功: status=%d ms=%+v err=%v", status, ms2, err)
+	}
+}
+
+func TestParseModelsKeepsSlashRouteIDs(t *testing.T) {
+	body := `{"data":[
+		{"id":"deepseek/deepseek-v4-flash","display_name":"DS V4 Flash"},
+		{"id":"openrouter/anthropic/claude-4","display_name":"Claude 4"}
+	]}`
+	got, err := parseModels([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "deepseek/deepseek-v4-flash" || got[1].ID != "openrouter/anthropic/claude-4" {
+		t.Fatalf("带 / 的模型 ID 不应被截断或丢弃: %+v", got)
+	}
+}
+
+func TestParseModelsKeepsChannelAliasIDs(t *testing.T) {
+	// 渠道别名（`<id>/<渠道名>`）也是网关真实可调用的模型 ID：与 DSH 一致不过滤，全部保留。
+	body := `{"data":[
+		{"id":"dsflash-high","display_name":"DeepSeek V4.1 Flash 1214"},
+		{"id":"dsflash-high/玻尔科学空间 · Magpie","display_name":"dsflash-high/玻尔科学空间 · Magpie"}
+	]}`
+	got, err := parseModels([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1].ID != "dsflash-high/玻尔科学空间 · Magpie" {
+		t.Fatalf("渠道别名应原样保留完整 ID: %+v", got)
 	}
 }

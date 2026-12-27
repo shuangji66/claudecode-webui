@@ -315,9 +315,15 @@
     去重：CLI 把同一条 assistant 消息按内容块写多行、每行都带整条 usage（实测 546 条
     assistant 行只有 327 个 id），不去重会把累计翻倍。种子来自整份转录的 host fold
     （`history.LoadUsageState`），实时只补新结算的请求；进程重开 / 掉线重放都不会重算或漏算。
-  - **`result.usage` / `result.modelUsage` 是整轮累计**（不是单次请求上下文）：只用来补
-    窗口（`modelUsage.contextWindow`）、回答下面那行的本轮消耗（`turnInputTokens` +
-    `outputTokens`）与 API 耗时；不拿它当上下文占用。`contextWindow` 前端仍优先用设置里
+  - **`contextWindow` 不能只靠 `result.modelUsage.contextWindow` 补**：`result` 是整轮结束才发，
+    长工具循环的第一轮能跑十几分钟，只等它会出现「首轮只有会话累计、没有占用圆环，第一轮结束
+    才出圆环，后续正常」（用户截图实测）。后端 `gateway/usage_window.go` 按「该会话设置声明的
+    `context_window`（按对话的 provider/model 查，不是全局 Selected）> 网关 `/v1/models` 的
+    `context_length`（异步拉取、按 provider+model 缓存，查到回填投影并推 `conversation.usage`）>
+    快照已有 / `result.modelUsage.contextWindow` > 默认 1M（对齐 DSH `DEFAULT_CONTEXT_WINDOW`）」补分母，保证第一次 `message_stop` 后就能出环。
+    **`result.usage` / `result.modelUsage` 是整轮累计**（不是单次请求上下文）：窗口只作兜底，
+    其余只用来算回答下面那行的本轮消耗（`turnInputTokens` + `outputTokens`）与 API 耗时；不拿它
+    当上下文占用。`contextWindow` 前端仍优先用设置里
     当前模型声明的窗口（`ChatPane.windowFromSettings`），CLI 报的作兜底——窗口是进程启动
     参数，同提供商内热切换后 CLI 仍报旧模型窗口；模型容量变了要重启进程
     （`lib/providerForm.capacityApply`），两边判据共用同一个函数。

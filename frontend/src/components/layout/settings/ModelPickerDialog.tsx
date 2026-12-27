@@ -150,7 +150,11 @@ export function ModelPickerDialog({
           )}
           {!loading &&
             filtered.map((m) => (
-              <label key={m.id} className="flex items-center gap-2 rounded-md px-2 py-1 text-[11.5px] hover:bg-panel-strong">
+              <label
+                key={m.id}
+                title={m.display_name && m.display_name !== m.id ? m.display_name : undefined}
+                className="flex items-center gap-2 rounded-md px-2 py-1 text-[11.5px] hover:bg-panel-strong"
+              >
                 <input
                   type="checkbox"
                   className="accent-[var(--c-brand)]"
@@ -164,9 +168,10 @@ export function ModelPickerDialog({
                     });
                   }}
                 />
+                {/* 主标题只放完整 id（对齐 DSH）：display_name 与 id 并排容易看成两个不同模型，
+                    显示名放悬停提示；右侧保留窗口大小便于挑选。 */}
                 <span className="min-w-0 flex-1 truncate font-mono text-ink">{m.id}</span>
                 {m.context_length ? <span className="shrink-0 text-[10px] text-faint">{formatTokens(m.context_length)}</span> : null}
-                {m.display_name && <span className="max-w-[40%] truncate text-[10px] text-muted">{m.display_name}</span>}
               </label>
             ))}
         </div>

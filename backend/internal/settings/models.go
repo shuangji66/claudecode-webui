@@ -226,7 +226,14 @@ const perListingTimeout = 3 * time.Second
 func oneListing(ctx context.Context, c *http.Client, url string, p Provider) (Attempt, []Model, int, []byte, bool, error) {
 	tryCtx, cancel := context.WithTimeout(ctx, perListingTimeout)
 	defer cancel()
-	status, body, truncated, err := doAuth(tryCtx, c, http.MethodGet, url, p, nil)
+	status, body, truncated, err := doAuthVersion(tryCtx, c, http.MethodGet, url, p, nil, false)
+	// 官方 Anthropic 等严格端点要求 GET /v1/models 必须带 anthropic-version（缺失回 400 参数缺失）：
+	// 只在参数校验失败（400/422）时补头重试，401/403 留给既有的「换认证头」逻辑处理，避免多打请求干扰判定。
+	if err == nil && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
+		if s2, b2, t2, e2 := doAuthVersion(tryCtx, c, http.MethodGet, url, p, nil, true); e2 == nil {
+			status, body, truncated = s2, b2, t2
+		}
+	}
 	attempt := Attempt{Path: pathOf(url), Status: status}
 	switch {
 	case err != nil:
@@ -338,6 +345,52 @@ func listModels(ctx context.Context, c *http.Client, p Provider) listingOutcome 
 }
 
 const rawPreviewBytes = 600
+
+// LookupModelContextWindow 尽力从提供商的模型列表里查某个模型的上下文窗口。
+//
+// 只用于运行期用量投影补窗口（模型在设置里没手填 `context_window` 时）：
+// 复用 listModels 的候选地址与认证头回退，但拿到**第一条成功列表**就停——不为
+// 了找一个模型而继续试后面的候选地址或另一种认证头。
+func LookupModelContextWindow(ctx context.Context, p Provider, model string) (int, error) {
+	if strings.TrimSpace(model) == "" {
+		return 0, nil
+	}
+	// listModels 会遍历所有候选与认证头重试；这里按同样的顺序逐个问、命中模型即返回，
+	// 没命中但列表拿到了也立刻停（避免为查一个模型把 5 条候选都打一遍）。
+	candidates := listingCandidates(p)
+	alt, _, canSwitch := p.switchAuth()
+	findIn := func(url string, prov Provider) (int, error) {
+		_, models, _, _, _, err := oneListing(ctx, proxyClient(), url, prov)
+		if err != nil {
+			return 0, err
+		}
+		for _, m := range models {
+			if m.ID == model && m.ContextLength > 0 {
+				return m.ContextLength, nil
+			}
+		}
+		return 0, nil
+	}
+	for _, url := range candidates {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, err := findIn(url, p)
+		if err != nil {
+			continue
+		}
+		if n > 0 {
+			return n, nil
+		}
+		if canSwitch {
+			if n2, err2 := findIn(url, alt); err2 == nil {
+				return n2, nil
+			}
+		}
+		return 0, nil
+	}
+	return 0, nil
+}
 
 // FetchModels 询问端点「你提供哪些模型」。
 //
@@ -496,9 +549,11 @@ func decodeItems(items []any) []Model {
 	seen := make(map[string]bool, len(items))
 	add := func(id, display, owned string, ctxLen, maxOut int) {
 		id = strings.TrimSpace(id)
-		// Gemini 的条目名形如 models/gemini-1.5-pro，对外只留模型名。
-		if i := strings.LastIndex(id, "/"); i >= 0 {
-			id = id[i+1:]
+		// Gemini 的条目名形如 models/gemini-1.5-pro，对外只剥这个固定前缀；
+		// 其他带 `/` 的 ID（如 agent2api 的 `raccoon-090dd3/小浣熊`）是完整路由 ID，
+		// 砍掉最后一段会让不同模型撞成同一个名字再被 `seen` 去重丢掉。
+		if strings.HasPrefix(id, "models/") {
+			id = strings.TrimPrefix(id, "models/")
 		}
 		if id == "" || seen[id] {
 			return
