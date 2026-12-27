@@ -247,8 +247,7 @@
     `token_endpoint_auth_method: none` 四种 DCR 变体都一样被拒——**没有绕过余地**。
     **这条白名单是给「跑在用户自己电脑上」的客户端写的**（mcporter / OpenClaw 那类
     本地 CLI，回调落在本机 localhost）；我们的 claude 进程跑在 NAS 上、浏览器在
-    另一台机器，`localhost` 指的是用户自己那台，回调永远收不到。所以飞书改走
-    `X-Lark-MCP-TAT` 请求头，腾讯文档与**钉钉（12 个服务）不收录**。
+    另一台机器，`localhost` 指的是用户自己那台，回调永远收不到。所以腾讯文档与**钉钉（12 个服务）不收录**。飞书早期曾改走 `X-Lark-MCP-TAT` 请求头（2 小时过期），现已由官方连接器里的 `lark-cli` 替代。
   - 教训：**「能拉到 authorize URL」不等于「能完成授权」**。钉钉当初是照
     「DCR 接受任意 https」收进来的，实测发现那句话对它是错的——授权要等到 DCR
     真正跑过一遍才算数（前端表现是点了「连接」之后报
@@ -337,9 +336,7 @@
   他自己写的，我们不知道它会做什么，仍然逐次审批。
 - **目录只收实测过、且 NAS 上真能用的**。摆一个点了必然失败的条目比没有这个条目更糟——
   腾讯文档就是这么被排除的（界面上**不要写这段话**：「没收录 XX」是内部决策，用户读到的
-  只是「为什么这里少一个」，而他本来也不知道该有）。同样地，飞书的
-  `X-Lark-MCP-Allowed-Tools` **必填**：不给这个头 `tools/list` 返回空，一个工具都发现不了
-  （官方文档：「如果未提供此头，AI 将无法发现和调用任何工具」）。
+  只是「为什么这里少一个」，而他本来也不知道该有）。飞书曾要求 `X-Lark-MCP-Allowed-Tools` 必填（不给 `tools/list` 为空），该远程 MCP 条目现已移除（见下）。
 - **钉钉的 12 个服务曾经在目录里，现已整组移除**（`dingtalk-calendar` / `-doc` /
   `-todo` / `-contact` / `-aitable` / `-sheet` / `-group` / `-conference` / `-oa` /
   `-mail` / `-drive` / `-report`）。当初的收录理由只验证到「能 `mcp_authenticate`
@@ -357,3 +354,14 @@
   那条，于是 `X-Tencent-Meeting-Token`、`X-Lark-MCP-TAT` 这些真实存在的头名被判成
   非法——那两家的凭据在界面上根本填不进去，只能手改 `.claude.json`。后端一直没这个
   限制（`envKeyRE` 只校验 env）。
+
+## 飞书旧远程 MCP 连接器（`feishu` / `X-Lark-MCP-TAT`）已移除
+
+- 飞书早期走 `https://mcp.feishu.cn/mcp` + `X-Lark-MCP-TAT` 请求头（tenant_access_token 2 小时过期、
+  只开放 9 个云文档工具、还要手填 `X-Lark-MCP-Allowed-Tools` 否则 `tools/list` 为空）。
+  现改由 MCP 页「官方连接器」顶部的 **`lark-cli` CLI 连接器**接入（npm 托管安装、设备流授权、
+  自动刷新凭据、内嵌 20+ 业务指南），`MCP_CONNECTORS` 与后端 `gateway.OfficialConnectorNames`
+  **均已同步删除 `feishu`**，不要加回来。
+- **升级时已保存在用户级配置里的旧 `mcpServers.feishu` 不自动删除**（避免悄悄改用户 `.claude.json`）：
+  它会留在 MCP 页下方的用户级列表里供用户手动删除；同时因为名字已不在 `OfficialConnectorNames`，
+  它的 `mcp__feishu__*` 工具不再自动预放行（恢复逐次审批）。

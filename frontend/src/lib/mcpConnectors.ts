@@ -10,9 +10,10 @@
 //   1. **OAuth**（Notion / Linear）：只要 URL，点「连接」走浏览器授权。
 //      DCR 接受任意 https 回调地址（实测 2026-12：`nas.example.com` 也能注册成功），
 //      所以 NAS 部署下可以走我们自己的 SPA 回调页。
-//   2. **Header 凭据**（企业微信 / 腾讯会议 / 飞书）：URL 之外还要一个长期凭据。
-//      这些厂商没有对 ALB 友好的 OAuth 回调（飞书的 DCR 只认 localhost），
-//      所以走 Header —— 用户在厂商后台拿一个 token 贴进来。
+//   2. **Header 凭据**（企业微信 / 腾讯会议）：URL 之外还要一个凭据。
+//      这些厂商没有适用于 NAS 回调的 OAuth，所以走 Header —— 用户在厂商后台拿凭据贴进来。
+//   注：飞书已改走官方连接器里的 CLI 形态（lark-cli 设备流登录、自动刷新凭据），
+//      不再提供 X-Lark-MCP-TAT 远程 MCP 条目。
 //   3. 不支持的（腾讯文档 / 钉钉）：DCR 的白名单只认 localhost 与自家域名。
 //      那条规则是给**跑在用户自己电脑上**的客户端写的（mcporter / OpenClaw 那类本地
 //      CLI，回调落在本机 localhost）——而我们的 claude 进程跑在 NAS 上，浏览器在
@@ -29,7 +30,7 @@ export type McpConnectorAuth =
       header: string;
       /** 这个值去哪拿（界面上照原文给出入口）。 */
       where: { zh: string; en: string };
-      /** 除凭据之外必须一起带的固定头（飞书要求显式列出可用工具）。 */
+      /** 除凭据之外必须一起带的固定头。 */
       extra?: Record<string, string>;
       /** URL 末尾要拼上凭据的形态（企业微信把 apikey 放在 query 里）。 */
       queryKey?: string;
@@ -124,27 +125,6 @@ export const MCP_CONNECTORS: McpConnector[] = [
       },
     },
   },
-  {
-    name: "feishu",
-    title: "飞书",
-    desc: {
-      zh: "在对话里使用飞书云文档（搜索、读取、创建、更新、评论）。",
-      en: "Use Feishu/Lark cloud docs: search, read, create, update and comment.",
-    },
-    url: "https://mcp.feishu.cn/mcp",
-    auth: {
-      kind: "header",
-      header: "X-Lark-MCP-TAT",
-      // 不给这个头，tools/list 是空的（飞书官方文档：未提供则 AI 无法发现任何工具）。
-      extra: { "X-Lark-MCP-Allowed-Tools": "search-doc,create-doc,fetch-doc,update-doc,list-docs,get-comments,add-comments,get-user,search-user" },
-      where: {
-        zh: "飞书开放平台建一个自建应用并申请云文档权限，用它的 app_id / app_secret 换 tenant_access_token（有效期 2 小时，需定期刷新）。本应用不替你保存这对密钥——换好的 token 贴在这里。",
-        en: "Create a Feishu app with docs permissions, then exchange its app_id/app_secret for a tenant_access_token (valid 2 hours). This app does not store those keys — paste the exchanged token here.",
-      },
-    },
-    alwaysLoad: true,
-  },
-
 ];
 
 /**

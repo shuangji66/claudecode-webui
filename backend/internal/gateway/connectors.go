@@ -14,5 +14,4 @@ var OfficialConnectorNames = map[string]bool{
 	"linear":          true,
 	"wecom":           true,
 	"tencent-meeting": true,
-	"feishu":          true,
 }

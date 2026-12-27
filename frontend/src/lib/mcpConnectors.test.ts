@@ -43,11 +43,9 @@ describe("buildConnectorServer", () => {
     expect(s.headers ?? {}).not.toHaveProperty("Authorization");
   });
 
-  it("飞书即使没填 token 也要带上 Allowed-Tools，否则 tools/list 是空的", () => {
-    const s = buildConnectorServer(connectorOf("feishu")!, "");
-    expect(s.headers?.["X-Lark-MCP-Allowed-Tools"]).toBeTruthy();
-    expect(s.headers).not.toHaveProperty("X-Lark-MCP-TAT");
-    expect(s.always_load).toBe(true);
+  it("飞书旧远程 MCP（X-Lark-MCP-TAT）已移除，改由官方连接器里的 lark-cli 接入", () => {
+    expect(connectorOf("feishu")).toBeUndefined();
+    expect(MCP_CONNECTORS.some((c) => c.name === "feishu")).toBe(false);
   });
 });
 
@@ -82,7 +80,7 @@ describe("connectorGroups", () => {
   it("无 group 的条目归一段且保持在原顺序", () => {
     const g = connectorGroups();
     expect(g[0].title).toBeUndefined();
-    expect(g[0].items.map((c) => c.name)).toEqual(["notion", "linear", "wecom", "tencent-meeting", "feishu"]);
+    expect(g[0].items.map((c) => c.name)).toEqual(["notion", "linear", "wecom", "tencent-meeting"]);
   });
 
   // 目录里现在没有带 group 的条目，但分段能力保留（重新收录「一个厂商多个服务」

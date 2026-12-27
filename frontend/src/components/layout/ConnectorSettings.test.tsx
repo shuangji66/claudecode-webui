@@ -18,7 +18,7 @@ const AUTH_URL = "https://mcp.notion.com/authorize?client_id=abc";
 /** Notion：OAuth 形态、未添加。 */
 const OAUTH = connectorOf("notion")!;
 /** 飞书：Header 形态、需要填凭据。 */
-const FEISHU = connectorOf("feishu")!;
+const HEADER_CONNECTOR = connectorOf("tencent-meeting")!;
 
 /** 假的占位窗口：记录导航与切断的顺序，可配置哪一步抛错。 */
 function fakeWindow(opts: { onReplace?: () => void; openerSet?: () => void; openerThrows?: boolean; replaceThrows?: boolean } = {}) {
@@ -183,7 +183,7 @@ describe("ConnectorRow 的展开/收起", () => {
   // 未添加的 Header 卡只有「配置」这一颗按钮，它自己必须是开关：只写
   // `setOpen(true)` 的话展开之后界面上再没有任何一颗能把它收起来。
   it("「配置」展开之后还能收起", () => {
-    setup(FEISHU);
+    setup(HEADER_CONNECTOR);
     const row = screen.getByRole("button", { name: "配置" }).closest(".rounded-xl") as HTMLElement;
 
     fireEvent.click(within(row).getByRole("button", { name: "配置" }));
