@@ -16,7 +16,7 @@ import type { AuthMethod, GatewayModel, ModelSpec, ProbeResult } from "../../../
 import { formatTokens } from "../../../lib/usage";
 import { PROVIDER_PRESETS, findProviderPreset, presetFormFields, presetModels } from "../../../lib/providerCatalog";
 import type { ProviderPreset } from "../../../lib/providerCatalog";
-import { PageShell } from "../FeaturePage";
+import { FEATURE_PAGE_MAX_W, PageShell } from "../FeaturePage";
 import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
 import { askConfirm } from "../../common/SystemDialogs";
@@ -133,17 +133,17 @@ export function ModelsSettings({
           （右侧归各页的滚动容器自己），这块在滚动区外，不自己补右边就会一边贴面板
           边沿、一边空 16px。 */}
       {saveError && (
-        <div className="mb-2 shrink-0 pr-4 md:pr-6">
-          <p className="mx-auto w-full max-w-2xl break-words rounded-lg bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-danger dark:bg-rose-950/30">
+        <div className="mb-2 shrink-0 pr-4 md:pr-8">
+          <p className={`mx-auto w-full ${FEATURE_PAGE_MAX_W} break-words rounded-lg bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-danger dark:bg-rose-950/30`}>
             {saveError}
           </p>
         </div>
       )}
-      {/* 右内边距给在**滚动容器自己**身上（`pr-4 md:pr-6`，与 `SETTINGS_PANE_FLEX`
+      {/* 右内边距给在**滚动容器自己**身上（`pr-4 md:pr-8`，与 `SETTINGS_PANE_FLEX`
           的左侧内边距对称）：滚动条贴着这一层的右沿画，内边距在外层的话它会停在
-          离面板右沿还有一段空白的位置。正文仍由内层 `max-w-2xl` 居中。 */}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(var(--ccweb-safe-bottom)+16px)] md:pr-6 md:pb-6">
-        <div className="mx-auto max-w-2xl space-y-4">
+          离面板右沿还有一段空白的位置。正文仍由内层 `FEATURE_PAGE_MAX_W` 居中。 */}
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(var(--ccweb-safe-bottom)+16px)] md:pr-8 md:pb-6">
+        <div className={`mx-auto w-full ${FEATURE_PAGE_MAX_W} space-y-4`}>
           <p className="text-[11px] leading-relaxed text-muted">
             {t(
               "添加提供商，拉取或手动添加模型；每个模型可以声明推理强度与图片支持。对话固定走 Anthropic Messages，所以端点必须是 Anthropic 兼容的。",

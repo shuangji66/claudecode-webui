@@ -112,9 +112,11 @@
 18. **本地 AI 开发禁止开分支提交**。所有改动直接提交到当前分支（`master`），
     不要 `git checkout -b` / `git switch -c`、不要建 worktree、不要开 PR 走分支流程。
     这是单人本地开发。注意这与「AI 默认先开分支」的通用习惯相反——那条习惯**不适用于本仓库**。
-19. **改完代码不许直接提交**。流程固定：改完 → 跑 `make test` / `make vet` → 把改动清单与验证结果
-    **报给用户** → 等用户明确说「提交 / commit」之后才动 `git commit`。用户没说就停在「改动完成」；
-    「简单审查」不算授权。例外只有：用户在同一条消息里既要求改又要求提交。
+19. **改完代码不许直接提交**。流程固定：改完 → 跑 `gofmt`（`make fmt` 或 `gofmt -w <改过的.go>`）→
+    跑 `make test` / `make vet` → 把改动清单与验证结果 **报给用户** → 等用户明确说「提交 / commit」
+    之后才动 `git commit`。**提交前必须确认改过的 `.go` 文件已跑过 `gofmt`**
+    （`gofmt -l backend/` 为空）。用户没说就停在「改动完成」；「简单审查」不算授权。
+    例外只有：用户在同一条消息里既要求改又要求提交。
 
 ## 2. 坑库索引（docs/pitfalls/）
 
@@ -195,7 +197,8 @@ make dev                 # 开发构建 → bin/ccweb
 make release V=1.0.0     # 发布构建（-s -w）
 make diag                # 取证版：不压缩 + sourcemap + React 开发构建（别发布，见 security-rendering.md 6.2）
 make test                # 后端 + 前端全部测试
-make vet && make fmt
+make fmt                 # gofmt -w backend/（提交前必跑）
+make vet
 make clean
 
 # 调试模式（临时排障，见坑库 debug-mode）：只绑回环、免访问密码，端口随机并打印在启动日志里
@@ -219,6 +222,7 @@ Makefile 已设好仓库内的 `GOCACHE` / `GOMODCACHE`（默认 `go env GOCACHE
 
 - [ ] 提交是否落在**当前分支**（`master`）？没开分支、没建 worktree（约定 18）。
 - [ ] **有没有在用户同意之前提交？**（约定 19：报清单后等一句明确的「提交」再 `git commit`。）
+- [ ] **提交前跑过 `gofmt` 了吗？**（`make fmt` 或 `gofmt -w` 改过的 `.go`；`gofmt -l backend/` 应为空。）
 - [ ] 是否新增了硬编码路径 / 端口 / 前缀？
 - [ ] 新 HTTP 路由是否挂了鉴权？WS 是否校验 token？鉴权判定是否用了 `channelOf(r)`（而不是写死通道）？
       **新增的路由会不会被调试通道（`/_debug` 那种 mux 外的路径）绕过鉴权？**

@@ -123,7 +123,7 @@ describe("McpSettings", () => {
     const scroller = document.querySelector(".dsh-scroll") as HTMLElement;
     const classes = scroller.className.split(/\s+/);
     expect(classes).toContain("pr-4");
-    expect(classes).toContain("md:pr-6");
+    expect(classes).toContain("md:pr-8");
   });
 
   // 内置增强（服务名 `ccweb`）这一块只回答「这是个啥」：服务由启动流程维护、

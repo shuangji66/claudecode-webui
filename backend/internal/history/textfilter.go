@@ -279,7 +279,9 @@ const imageHandleTextPrefix = "[Original file for the image above:"
 
 var fileHandleTextRE = regexp.MustCompile(`^\[File "((?:\\.|[^"\\])*)" \([0-9]+ bytes\):`)
 
-func isImageHandleBlock(t string) bool { return strings.HasPrefix(strings.TrimSpace(t), imageHandleTextPrefix) }
+func isImageHandleBlock(t string) bool {
+	return strings.HasPrefix(strings.TrimSpace(t), imageHandleTextPrefix)
+}
 
 func fileHandleBlockName(t string) (string, bool) {
 	m := fileHandleTextRE.FindStringSubmatch(strings.TrimSpace(t))

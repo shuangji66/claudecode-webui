@@ -45,7 +45,7 @@ import type {
   ScheduleTarget,
   Selection,
 } from "../../transport/types";
-import { PageShell } from "./FeaturePage";
+import { PageBodyColumn, PageShell } from "./FeaturePage";
 import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
@@ -289,27 +289,29 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
       }
       bodyClassName="dsh-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(var(--ccweb-safe-bottom)+16px)] pt-4 md:px-8 md:pb-6 md:pt-5"
     >
-      {error && (
-        <p className="mb-2 rounded-lg bg-rose-50 px-3 py-2 text-[11.5px] text-danger dark:bg-rose-950/30">
-          {error}
-        </p>
-      )}
+      <PageBodyColumn>
+        {error && (
+          <p className="mb-2 rounded-lg bg-rose-50 px-3 py-2 text-[11.5px] text-danger dark:bg-rose-950/30">
+            {error}
+          </p>
+        )}
 
-      <TaskList
-        tasks={tasks}
-        emptyText={t("还没有自动化任务。点右上角「新建」，或直接让 Claude 帮你建一条。", "No automations yet. Create one, or ask Claude to do it.")}
-        onPick={(task) => {
-          setDraft(draftOf(task));
-          setError(null);
-          setFormError(null);
-        }}
-        nextRunText={(task) => nextRunText(task, locale, t)}
-        // 「指定对话」不列会话设置：那几项对它不生效（投递时沿用对话自己那份），
-        // 列出来等于告诉用户「这条任务按仅查看跑」。
-        settingsText={(task) =>
-          task.target.kind === "conversation" ? "" : settingsSummary(task.settings, settings?.sandbox_enabled ?? true, locale)
-        }
-      />
+        <TaskList
+          tasks={tasks}
+          emptyText={t("还没有自动化任务。点右上角「新建」，或直接让 Claude 帮你建一条。", "No automations yet. Create one, or ask Claude to do it.")}
+          onPick={(task) => {
+            setDraft(draftOf(task));
+            setError(null);
+            setFormError(null);
+          }}
+          nextRunText={(task) => nextRunText(task, locale, t)}
+          // 「指定对话」不列会话设置：那几项对它不生效（投递时沿用对话自己那份），
+          // 列出来等于告诉用户「这条任务按仅查看跑」。
+          settingsText={(task) =>
+            task.target.kind === "conversation" ? "" : settingsSummary(task.settings, settings?.sandbox_enabled ?? true, locale)
+          }
+        />
+      </PageBodyColumn>
 
       <Dialog
         open={draft !== null}

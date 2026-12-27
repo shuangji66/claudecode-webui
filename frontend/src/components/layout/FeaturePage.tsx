@@ -163,3 +163,20 @@ export function FeaturePage({
     </Suspense>
   );
 }
+
+/** 左侧栏功能区整页视图的正文最大宽度（技能中心与代码评审除外：前者两栏、后者要铺满）。 */
+export const FEATURE_PAGE_MAX_W = "max-w-3xl";
+
+/**
+ * 功能区整页视图的正文宽度列：水平居中、宽度不超过 `FEATURE_PAGE_MAX_W`。
+ * `className` 给调用方补纵向间距（如 `space-y-4`）。
+ */
+export function PageBodyColumn({
+  className = "",
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return <div className={`mx-auto w-full ${FEATURE_PAGE_MAX_W} ${className}`.trim()}>{children}</div>;
+}

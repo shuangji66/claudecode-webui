@@ -15,7 +15,7 @@ import {
   type HistorySort,
 } from "../../lib/retention";
 import { useLocale, useT } from "../../lib/i18n";
-import { PageShell } from "./FeaturePage";
+import { FEATURE_PAGE_MAX_W, PageShell } from "./FeaturePage";
 import { Menu, type MenuItem } from "../common/Menu";
 import { Button } from "../common/Button";
 import { Select } from "../common/Select";
@@ -297,218 +297,220 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
         )
       }
     >
-      <div className="border-b border-line px-4 py-2.5 md:px-6">
-        <div className="flex items-center gap-2 rounded-[10px] border border-line-strong px-2.5 py-1.5 focus-within:border-brand/60">
-          <IconSearch size={14} className="text-muted" />
-          {/* 不要 autoFocus：手机上打开历史记录会直接弹出键盘，把大半个列表顶走。 */}
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("搜索历史会话", "Search history")}
-            className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-faint"
-          />
-        </div>
-        {/* 统计 + 排序：左边是「一共多少条、其中多少条 15 天内会被 claude 清掉」，
-            右边是排序方式。两者都基于**完整**列表，不跟搜索框变。 */}
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <p className="min-w-0 flex-1 truncate text-[10px] leading-relaxed text-faint">
-            {t(`${stats.total} 条对话`, `${stats.total} conversations`)}
-            {periodDays > 0 && (
-              <>
-                {" · "}
-                <span className={stats.expiringSoon > 0 ? "text-warn" : undefined}>
-                  {t(
-                    `${stats.expiringSoon} 条 ${EXPIRY_SOON_DAYS} 天内过期`,
-                    `${stats.expiringSoon} expiring within ${EXPIRY_SOON_DAYS} d`,
-                  )}
-                </span>
-              </>
+      <div className={`mx-auto flex min-h-0 w-full ${FEATURE_PAGE_MAX_W} flex-1 flex-col`}>
+        <div className="border-b border-line px-4 py-2.5 md:px-8">
+          <div className="flex items-center gap-2 rounded-[10px] border border-line-strong px-2.5 py-1.5 focus-within:border-brand/60">
+            <IconSearch size={14} className="text-muted" />
+            {/* 不要 autoFocus：手机上打开历史记录会直接弹出键盘，把大半个列表顶走。 */}
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("搜索历史会话", "Search history")}
+              className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-faint"
+            />
+          </div>
+          {/* 统计 + 排序：左边是「一共多少条、其中多少条 15 天内会被 claude 清掉」，
+              右边是排序方式。两者都基于**完整**列表，不跟搜索框变。 */}
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <p className="min-w-0 flex-1 truncate text-[10px] leading-relaxed text-faint">
+              {t(`${stats.total} 条对话`, `${stats.total} conversations`)}
+              {periodDays > 0 && (
+                <>
+                  {" · "}
+                  <span className={stats.expiringSoon > 0 ? "text-warn" : undefined}>
+                    {t(
+                      `${stats.expiringSoon} 条 ${EXPIRY_SOON_DAYS} 天内过期`,
+                      `${stats.expiringSoon} expiring within ${EXPIRY_SOON_DAYS} d`,
+                    )}
+                  </span>
+                </>
+              )}
+            </p>
+            <Select
+              value={sort}
+              onChange={(v) => {
+                const next = v as HistorySort;
+                setSort(next);
+                saveHistorySort(next);
+              }}
+              ariaLabel={t("排序方式", "Sort by")}
+              variant="pill"
+              options={[
+                { value: "recent", label: t("最近更新", "Last updated"), icon: <IconClock size={13} /> },
+                { value: "title", label: t("名称排列", "Title"), icon: <IconType size={13} /> },
+                {
+                  value: "retention",
+                  label: t("保留时间", "Retention"),
+                  icon: <IconHistory size={13} />,
+                },
+              ]}
+            />
+          </div>
+          {/* 提示行兼作反馈行：切换/报错时替换掉说明文字，不额外占一条底部栏。
+              底部不再有「共 N 条对话」和「关闭」——右上角 × 与 Esc/遮罩都能关。 */}
+          <p className="mt-1.5 text-[10px] leading-relaxed text-faint">
+            {err ? (
+              <span className="text-danger">{err}</span>
+            ) : busyCwd ? (
+              t(`正在切换到 ${busyCwd}…`, `Switching to ${busyCwd}…`)
+            ) : selecting ? (
+              t("点条目勾选要删除的对话，再按右上角删除。", "Tap entries to select them, then delete from the top right.")
+            ) : (
+              t(
+                "点击条目会恢复该对话并回放转录内容；未授权的目录会自动添加授权。",
+                "Clicking an entry resumes the conversation and replays its transcript. Unauthorized directories are added automatically.",
+              )
             )}
           </p>
-          <Select
-            value={sort}
-            onChange={(v) => {
-              const next = v as HistorySort;
-              setSort(next);
-              saveHistorySort(next);
-            }}
-            ariaLabel={t("排序方式", "Sort by")}
-            variant="pill"
-            options={[
-              { value: "recent", label: t("最近更新", "Last updated"), icon: <IconClock size={13} /> },
-              { value: "title", label: t("名称排列", "Title"), icon: <IconType size={13} /> },
-              {
-                value: "retention",
-                label: t("保留时间", "Retention"),
-                icon: <IconHistory size={13} />,
-              },
-            ]}
-          />
         </div>
-        {/* 提示行兼作反馈行：切换/报错时替换掉说明文字，不额外占一条底部栏。
-            底部不再有「共 N 条对话」和「关闭」——右上角 × 与 Esc/遮罩都能关。 */}
-        <p className="mt-1.5 text-[10px] leading-relaxed text-faint">
-          {err ? (
-            <span className="text-danger">{err}</span>
-          ) : busyCwd ? (
-            t(`正在切换到 ${busyCwd}…`, `Switching to ${busyCwd}…`)
-          ) : selecting ? (
-            t("点条目勾选要删除的对话，再按右上角删除。", "Tap entries to select them, then delete from the top right.")
-          ) : (
-            t(
-              "点击条目会恢复该对话并回放转录内容；未授权的目录会自动添加授权。",
-              "Clicking an entry resumes the conversation and replays its transcript. Unauthorized directories are added automatically.",
-            )
-          )}
-        </p>
-      </div>
 
-      {/* 底部没有 footer 了，安全区留白挪到这里：滚动区最后一行的下沿不能让
-          iPhone 的 Home Indicator 压住。 */}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto px-2 pt-2 pb-[calc(var(--ccweb-safe-bottom)+8px)] md:px-4">
-        {rows.length === 0 && <p className="px-3 py-8 text-center text-[12px] text-muted">{t("没有匹配的历史会话。", "No matching sessions.")}</p>}
-        {rows.map((c) => {
-          const checked = selecting && selected.has(c.id);
-          // 保留期倒计时（算不出来是 null：新建的空对话 / 转录已被 claude 清掉的空壳）。
-          const expiry = retentionExpiry(c, periodDays);
-          return (
-            <div
-              key={c.id}
-              // 行本身不再是 <button>：右侧两颗操作按钮嵌不进去（button 不能嵌套）。
-              // 路径仍留在 title 里，悬浮可见，但不再占一行（一堆 /vol1/… 只是噪音）。
-              className={`side-row items-start ${checked ? "bg-brand/10" : ""}`}
-              title={c.cwd}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                // 多选模式下右键菜单没有意义（归档/删除各自有别的入口），
-                // 弹出来只会让人以为那两颗按钮还能用。
-                if (locked || selecting) return;
-                // 同一行再右键一次 = 收起（与「更多」按钮同一套循环开合）。
-                const anchor = e.currentTarget;
-                setMenu((prev) => (prev?.anchor === anchor ? null : { id: c.id, anchor }));
-              }}
-            >
-              <button
-                type="button"
-                disabled={locked}
-                // 多选模式下这一下是「勾选」而不是「打开」：同一次点击不能既选又切走。
-                onClick={() => (selecting ? toggleSelected(c.id) : void openHistory(c.id, c.cwd))}
-                aria-pressed={selecting ? checked : undefined}
-                className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:opacity-50"
+        {/* 底部没有 footer 了，安全区留白挪到这里：滚动区最后一行的下沿不能让
+            iPhone 的 Home Indicator 压住。 */}
+        <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto px-2 pt-2 pb-[calc(var(--ccweb-safe-bottom)+8px)] md:px-8">
+          {rows.length === 0 && <p className="px-3 py-8 text-center text-[12px] text-muted">{t("没有匹配的历史会话。", "No matching sessions.")}</p>}
+          {rows.map((c) => {
+            const checked = selecting && selected.has(c.id);
+            // 保留期倒计时（算不出来是 null：新建的空对话 / 转录已被 claude 清掉的空壳）。
+            const expiry = retentionExpiry(c, periodDays);
+            return (
+              <div
+                key={c.id}
+                // 行本身不再是 <button>：右侧两颗操作按钮嵌不进去（button 不能嵌套）。
+                // 路径仍留在 title 里，悬浮可见，但不再占一行（一堆 /vol1/… 只是噪音）。
+                className={`side-row items-start ${checked ? "bg-brand/10" : ""}`}
+                title={c.cwd}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  // 多选模式下右键菜单没有意义（归档/删除各自有别的入口），
+                  // 弹出来只会让人以为那两颗按钮还能用。
+                  if (locked || selecting) return;
+                  // 同一行再右键一次 = 收起（与「更多」按钮同一套循环开合）。
+                  const anchor = e.currentTarget;
+                  setMenu((prev) => (prev?.anchor === anchor ? null : { id: c.id, anchor }));
+                }}
               >
-                {selecting ? (
-                  // 勾选位占用原来文件夹图标的位置：多选时那个图标没有信息量，
-                  // 而两颗图标并排会把标题挤窄。
-                  <span
-                    className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
-                      checked ? "border-brand bg-brand text-white" : "border-line-strong bg-panel-strong text-transparent"
-                    }`}
-                  >
-                    <IconCheck size={13} />
-                  </span>
-                ) : (
-                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel-strong text-muted">
-                    <IconFolder size={14} />
-                  </span>
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className={`block truncate text-[12.5px] ${c.superseded_by ? "text-muted" : "text-ink"}`}>
-                    {titleOf(c)}
-                  </span>
-                  {/* 来源标记：这一页没有悬浮概览，所以这里给的是**图标 + 名字**，
-                      不是侧栏那种只有图标的写法（那里悬停有卡片说全，这里没有）。 */}
-                  {c.bot && (
-                    <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-faint" title={c.bot}>
-                      <IconBot size={11} className="shrink-0" />
-                      <span className="truncate">{c.bot}</span>
+                <button
+                  type="button"
+                  disabled={locked}
+                  // 多选模式下这一下是「勾选」而不是「打开」：同一次点击不能既选又切走。
+                  onClick={() => (selecting ? toggleSelected(c.id) : void openHistory(c.id, c.cwd))}
+                  aria-pressed={selecting ? checked : undefined}
+                  className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:opacity-50"
+                >
+                  {selecting ? (
+                    // 勾选位占用原来文件夹图标的位置：多选时那个图标没有信息量，
+                    // 而两颗图标并排会把标题挤窄。
+                    <span
+                      className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+                        checked ? "border-brand bg-brand text-white" : "border-line-strong bg-panel-strong text-transparent"
+                      }`}
+                    >
+                      <IconCheck size={13} />
+                    </span>
+                  ) : (
+                    <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel-strong text-muted">
+                      <IconFolder size={14} />
                     </span>
                   )}
-                  {c.schedule && (
-                    <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-faint" title={c.schedule}>
-                      <IconClock size={11} className="shrink-0" />
-                      <span className="truncate">{t(`自动化任务：${c.schedule}`, `Automation: ${c.schedule}`)}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className={`block truncate text-[12.5px] ${c.superseded_by ? "text-muted" : "text-ink"}`}>
+                      {titleOf(c)}
                     </span>
-                  )}
-                  <span className="mt-0.5 block truncate text-[10px] text-faint">
-                    {relativeTime(conversationTime(c), Date.now(), locale)}
-                    {/* 保留期倒计时：按**转录文件 mtime** 算（claude 的 sweep 就按它判定，
-                        见 lib/retention）。没有转录的条目（新建空对话、已被清掉的空壳）
-                        没有倒计时，这里什么都不显示。快过期的用警示色，否则用户要一行行
-                        去读「还剩 87 天」才知道该处理哪条。
-                        **放在消息数/归档标记之前**：这一行窄屏会被 `truncate` 截掉尾巴，
-                        被截掉的应该是「12 条」而不是这条唯一能提醒用户「快被清了」的信息。 */}
-                    {expiry && (
-                      <>
-                        {" · "}
-                        <span className={expirySoon(expiry) ? "text-warn" : undefined}>{expiryLabel(expiry, locale)}</span>
-                      </>
+                    {/* 来源标记：这一页没有悬浮概览，所以这里给的是**图标 + 名字**，
+                        不是侧栏那种只有图标的写法（那里悬停有卡片说全，这里没有）。 */}
+                    {c.bot && (
+                      <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-faint" title={c.bot}>
+                        <IconBot size={11} className="shrink-0" />
+                        <span className="truncate">{c.bot}</span>
+                      </span>
                     )}
-                    {" · "}
-                    {/* 归档状态原本占右栏一行，现在并进这条元信息里，给操作按钮让位。
-                        被 `/clear` 取代的那条要在这里说清来历，否则一行「已归档 / 12 条」旁边
-                        还有一条同名的，用户不知道点哪条。 */}
-                    {c.superseded_by
-                      ? t("被 /clear 清空前的历史", "Before /clear")
-                      : c.archived
-                        ? t("已归档", "Archived")
-                        : t(`${c.messages} 条`, `${c.messages} msgs`)}
+                    {c.schedule && (
+                      <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-faint" title={c.schedule}>
+                        <IconClock size={11} className="shrink-0" />
+                        <span className="truncate">{t(`自动化任务：${c.schedule}`, `Automation: ${c.schedule}`)}</span>
+                      </span>
+                    )}
+                    <span className="mt-0.5 block truncate text-[10px] text-faint">
+                      {relativeTime(conversationTime(c), Date.now(), locale)}
+                      {/* 保留期倒计时：按**转录文件 mtime** 算（claude 的 sweep 就按它判定，
+                          见 lib/retention）。没有转录的条目（新建空对话、已被清掉的空壳）
+                          没有倒计时，这里什么都不显示。快过期的用警示色，否则用户要一行行
+                          去读「还剩 87 天」才知道该处理哪条。
+                          **放在消息数/归档标记之前**：这一行窄屏会被 `truncate` 截掉尾巴，
+                          被截掉的应该是「12 条」而不是这条唯一能提醒用户「快被清了」的信息。 */}
+                      {expiry && (
+                        <>
+                          {" · "}
+                          <span className={expirySoon(expiry) ? "text-warn" : undefined}>{expiryLabel(expiry, locale)}</span>
+                        </>
+                      )}
+                      {" · "}
+                      {/* 归档状态原本占右栏一行，现在并进这条元信息里，给操作按钮让位。
+                          被 `/clear` 取代的那条要在这里说清来历，否则一行「已归档 / 12 条」旁边
+                          还有一条同名的，用户不知道点哪条。 */}
+                      {c.superseded_by
+                        ? t("被 /clear 清空前的历史", "Before /clear")
+                        : c.archived
+                          ? t("已归档", "Archived")
+                          : t(`${c.messages} 条`, `${c.messages} msgs`)}
+                    </span>
                   </span>
-                </span>
-              </button>
-              {/* 固定按钮（不靠悬停）：触屏没有 hover，历史记录在手机上用得最多。
-                  多选模式下整组隐藏：删除已经在页头，归档与「勾选」同时可点只会误触。 */}
-              {!selecting && (
-                <span className="ml-1 flex shrink-0 items-center gap-1 self-center">
-                  {/* 续期按钮**只给快过期的行**（`expirySoon`）：每一行都摆一颗的话，
-                      它在这张列表上就是噪音——绝大多数对话还有半年才到期，没有可续的。
-                      用警示色：它出现时那行元信息也正标着「还剩 N 天过期」。 */}
-                  {expirySoon(expiry) && (
+                </button>
+                {/* 固定按钮（不靠悬停）：触屏没有 hover，历史记录在手机上用得最多。
+                    多选模式下整组隐藏：删除已经在页头，归档与「勾选」同时可点只会误触。 */}
+                {!selecting && (
+                  <span className="ml-1 flex shrink-0 items-center gap-1 self-center">
+                    {/* 续期按钮**只给快过期的行**（`expirySoon`）：每一行都摆一颗的话，
+                        它在这张列表上就是噪音——绝大多数对话还有半年才到期，没有可续的。
+                        用警示色：它出现时那行元信息也正标着「还剩 N 天过期」。 */}
+                    {expirySoon(expiry) && (
+                      <button
+                        type="button"
+                        disabled={locked}
+                        onClick={() => void askExtend(c)}
+                        className="rounded-md p-1.5 text-warn transition hover:bg-warn/10 disabled:opacity-50"
+                        aria-label={`${t("续期保留期", "Extend retention")} ${titleOf(c)}`}
+                        title={t("续期保留期", "Extend retention")}
+                      >
+                        <IconRetry size={15} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={locked}
-                      onClick={() => void askExtend(c)}
-                      className="rounded-md p-1.5 text-warn transition hover:bg-warn/10 disabled:opacity-50"
-                      aria-label={`${t("续期保留期", "Extend retention")} ${titleOf(c)}`}
-                      title={t("续期保留期", "Extend retention")}
+                      onClick={() => void archiveConversation(c.id, !c.archived)}
+                      // 已归档的行这颗按钮是「取消归档」：用主题色，与灰色的「归档」区分开，
+                      // 否则同一颗图标两种语义只能靠 tooltip 分辨。
+                      className={`rounded-md p-1.5 transition disabled:opacity-50 ${
+                        c.archived ? "text-brand hover:bg-brand/10" : "text-muted hover:bg-black/5 hover:text-ink"
+                      }`}
+                      aria-label={`${archiveLabel(c)} ${titleOf(c)}`}
+                      title={archiveLabel(c)}
                     >
-                      <IconRetry size={15} />
+                      <IconArchive size={15} />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={locked}
-                    onClick={() => void archiveConversation(c.id, !c.archived)}
-                    // 已归档的行这颗按钮是「取消归档」：用主题色，与灰色的「归档」区分开，
-                    // 否则同一颗图标两种语义只能靠 tooltip 分辨。
-                    className={`rounded-md p-1.5 transition disabled:opacity-50 ${
-                      c.archived ? "text-brand hover:bg-brand/10" : "text-muted hover:bg-black/5 hover:text-ink"
-                    }`}
-                    aria-label={`${archiveLabel(c)} ${titleOf(c)}`}
-                    title={archiveLabel(c)}
-                  >
-                    <IconArchive size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={locked}
-                    onClick={() => void askDelete(c)}
-                    className="rounded-md p-1.5 text-muted transition hover:bg-black/5 hover:text-danger disabled:opacity-50"
-                    aria-label={`${t("删除", "Delete")} ${titleOf(c)}`}
-                    title={t("删除", "Delete")}
-                  >
-                    <IconTrash size={15} />
-                  </button>
-                </span>
-              )}
-            </div>
-          );
-        })}
-        {/* 两种「不该再占着列表」的残骸，方向相反、各管一边，都一条没有时返回 null：
-            - OrphanTranscripts：老版本软删除留下的**文件**（记录已删、转录还在）；
-            - LostConversations：claude 保留期清理留下的**记录**（转录已删、记录还在）。 */}
-        <OrphanTranscripts />
-        <LostConversations />
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => void askDelete(c)}
+                      className="rounded-md p-1.5 text-muted transition hover:bg-black/5 hover:text-danger disabled:opacity-50"
+                      aria-label={`${t("删除", "Delete")} ${titleOf(c)}`}
+                      title={t("删除", "Delete")}
+                    >
+                      <IconTrash size={15} />
+                    </button>
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          {/* 两种「不该再占着列表」的残骸，方向相反、各管一边，都一条没有时返回 null：
+              - OrphanTranscripts：老版本软删除留下的**文件**（记录已删、转录还在）；
+              - LostConversations：claude 保留期清理留下的**记录**（转录已删、记录还在）。 */}
+          <OrphanTranscripts />
+          <LostConversations />
+        </div>
       </div>
 
       {/* 右键等同于点行内那两颗按钮：统一的 Menu 原语，不在组件里另写一套监听。 */}

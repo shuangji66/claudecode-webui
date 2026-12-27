@@ -82,3 +82,28 @@ describe("功能区整页视图", () => {
     expect(onOpenSidebar).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("功能区正文最大宽度统一", () => {
+  it("除技能中心与代码评审外，正文列统一收在 max-w-3xl 内居中", async () => {
+    for (const [view, title] of [
+      ["models", "模型"],
+      ["plugins", "插件"],
+      ["mcp", "MCP"],
+      ["bots", "BOT"],
+      ["schedules", "自动化任务"],
+      ["usage", "用量"],
+      ["history", "历史记录"],
+    ] as const) {
+      const { unmount } = render(<FeaturePage view={view} cwd="/ws" onClose={() => {}} />);
+      const heading = await screen.findByRole("heading", { name: title, level: 1 });
+      expect(heading.closest("section")?.querySelector(".max-w-3xl"), view).not.toBeNull();
+      unmount();
+    }
+  });
+
+  it("技能中心不加 max-w-3xl 宽度列", async () => {
+    render(<FeaturePage view="skills" cwd="/ws" onClose={() => {}} />);
+    await screen.findByRole("heading", { name: "技能中心" });
+    expect(document.querySelector("section .max-w-3xl")).toBeNull();
+  });
+});

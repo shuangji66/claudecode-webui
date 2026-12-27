@@ -31,7 +31,7 @@ import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
 import { IconAlert, IconClock, IconFile, IconPlus, IconRefresh, IconSearch, IconTerminal, IconTrash, IconWrench } from "../common/Icons";
 import { Collapsible } from "../common/Collapsible";
-import { PageShell } from "./FeaturePage";
+import { FEATURE_PAGE_MAX_W, PageShell } from "./FeaturePage";
 import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
 import { ConnectorSettings } from "./ConnectorSettings";
 import { SearchSettings } from "./SearchSettings";
@@ -309,157 +309,159 @@ export function McpSettings({
         </Button>
       }
     >
-      {/* 右内边距给在**滚动容器自己**身上（`pr-4 md:pr-6`，与 `SETTINGS_PANE_FLEX`
-          的左侧内边距对称：桌面 24 + 8px 占位滚动条 = 32）。
+      {/* 右内边距给在**滚动容器自己**身上（`pr-4 md:pr-8`，与 `SETTINGS_PANE_FLEX`
+          的左侧内边距对称：桌面左右各 32px，占位滚动条也落在右内边距里）。
           滚动条是贴着这个 div 的右沿画的，内边距在外层的话它会停在离面板右沿
           还有一段空白的位置，看着像多出一条。移动端是 overlay 滚动条（压在内容上
           8px），16px 的右内边距正好容下它。
           底部安全区同理：这一页是满高 flex，最后一个分组紧贴屏幕下沿。 */}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(var(--ccweb-safe-bottom)+20px)] md:pr-6">
-        {/* 页签：与插件页、BOT 页同一形态——一行文字、底部一条细线、选中项压一条
-            2px 的实线。默认停在「内置 MCP」，用户添加的服务在另一页。 */}
-        <div role="tablist" aria-label={t("MCP", "MCP")} className="flex items-end gap-5 border-b border-line">
-          {(
-            [
-              ["builtin", t("内置 MCP", "Built-in MCP")],
-              ["added", t("已添加 MCP", "Added MCP")],
-            ] as const
-          ).map(([key, label]) => {
-            const active = tab === key;
-            const count = key === "added" ? data.user.length + data.project.length : 0;
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTab(key)}
-                className={`relative -mb-px shrink-0 border-b-2 pb-2 pt-1.5 text-[13px] transition ${
-                  active ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"
-                }`}
-              >
-                {label}
-                {count > 0 && <span className="ml-1.5 text-[11px] font-normal text-faint">{count}</span>}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="pt-4">
-          {error && (
-            <div className="mb-3 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11.5px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
-              <IconAlert size={13} className="mt-0.5 shrink-0" />
-              <span className="min-w-0 break-words">{error}</span>
-            </div>
-          )}
-
-          {tab === "builtin" ? (
-            <>
-              <SearchSettings />
-              <BrowserSettings />
-              {/* 内置 Office：与浏览器同一排「内置能力」，形态一致（默认收起、一行标题 +
-                  摘要）。它排在这里而不是更下面：这一块的动作是「下载运行时」，
-                  与浏览器那一块是同一类事，用户找它们时会在一处找。 */}
-              <OfficeSettings />
-              {/* 内置生图：与上面三块同一排内置能力。默认停用（未选生图模型时不注册
-                  `ccweb-image`），卡片里只做一件事：从已添加的模型里选一个生图模型。 */}
-              <ImageSettings />
-              {/* 官方连接器：内置能力那一排的第四块，形态与前两块一致（默认收起、
-                  一行标题 + 摘要）。它放在「内置增强」之前 —— 用户来这一页最常做的事
-                  就是接一个现成的服务，而前两块是「配一次就不动」的本机能力。 */}
-              <ConnectorSettings />
-              {/* 内置增强（服务名 `ccweb`）：与上面几块同一排「内置能力」，也是一块默认
-                  收起、带摘要的折叠块——这一排的样子必须一致（一行标题 + 摘要，点开才看
-                  内容）。它只有说明：没有 actions、没有表单，也**没有启停**。
-
-                  **标题写得宽一点是有意的**（原来叫「自动化任务」）：这条服务现在装着
-                  自动化任务三个工具 + 交付文件声明（`present_files`）+ 历史会话搜索，以后还会继续往里
-                  加别的通用增强。标题若跟着当前那两件事起名，每加一个工具就得再改一次，
-                  而用户刚学会的位置又换了个名字。所以标题只说「这是 ccweb 自己给模型补的
-                  能力」，具体有哪几样在展开的正文里逐条讲。
-                  **摘要留空**：服务名 ccweb 在「已添加 MCP」页签的用户级列表里已经出现过一次，
-                  写在这里只是把内部名字重复给用户看，而他在这张卡上改不了任何东西。 */}
-              <div className="mb-5" data-mcp-card="ccweb">
-                <Collapsible
-                  title={t("内置增强（ccweb）", "Built-in tools (ccweb)")}
-                  icon={<IconWrench size={13} />}
-                  tone="muted"
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(var(--ccweb-safe-bottom)+20px)] md:pr-8">
+        <div className={`mx-auto w-full ${FEATURE_PAGE_MAX_W}`}>
+          {/* 页签：与插件页、BOT 页同一形态——一行文字、底部一条细线、选中项压一条
+              2px 的实线。默认停在「内置 MCP」，用户添加的服务在另一页。 */}
+          <div role="tablist" aria-label={t("MCP", "MCP")} className="flex items-end gap-5 border-b border-line">
+            {(
+              [
+                ["builtin", t("内置 MCP", "Built-in MCP")],
+                ["added", t("已添加 MCP", "Added MCP")],
+              ] as const
+            ).map(([key, label]) => {
+              const active = tab === key;
+              const count = key === "added" ? data.user.length + data.project.length : 0;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setTab(key)}
+                  className={`relative -mb-px shrink-0 border-b-2 pb-2 pt-1.5 text-[13px] transition ${
+                    active ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"
+                  }`}
                 >
-                  {/* 逐条列：每条一句「模型能做什么」+ 用户在哪儿看得见它的结果。
-                      以后加工具就在这个列表里加一条，不用动标题。 */}
-                  <ul className="space-y-1.5 text-[11px] leading-relaxed text-muted">
-                    <li className="flex gap-1.5">
-                      <IconClock size={12} className="mt-[3px] shrink-0" />
-                      <span className="min-w-0">
-                        {t(
-                          "自动化任务：说一句「每天早上 9 点提醒我」，它就落成一条任务，到点由本应用把消息发进指定的对话（新建一条，或接着某条聊）。",
-                          "Scheduled tasks: “remind me every day at 9” becomes a task, and the app delivers the message into a conversation when it is due (new or resumed).",
-                        )}
-                      </span>
-                    </li>
-                    <li className="flex gap-1.5">
-                      <IconFile size={12} className="mt-[3px] shrink-0" />
-                      <span className="min-w-0">
-                        {t(
-                          "交付文件：模型做出 Office 文档 / 表格 / PPT / 图片 / PDF 这类成品时会声明一次，轮末那张「交付 N 个文件」卡据此列出它们——这类文件没有增删行，不会出现在「已编辑 N 个文件」卡里。",
-                          "Delivered files: when the model produces a document, spreadsheet, deck, image or PDF it declares it once, and the “N files delivered” card at the end of the turn lists them — those files have no line counts, so they never appear in the “edited N files” card.",
-                        )}
-                      </span>
-                    </li>
-                    <li className="flex gap-1.5">
-                      <IconSearch size={12} className="mt-[3px] shrink-0" />
-                      <span className="min-w-0">
-                        {t(
-                          "会话搜索：模型可搜索当前工作区的历史对话并读取上下文，回答「之前 / 上周我们是怎么做的」。",
-                          "History search: the model can search earlier conversations in this workspace and read their context to answer “how did we do this before?”.",
-                        )}
-                      </span>
-                    </li>
-                    <li className="flex gap-1.5">
-                      <IconTerminal size={12} className="mt-[3px] shrink-0" />
-                      <span className="min-w-0">
-                        {t(
-                          "自定义运行时工具：需要 ffmpeg 等第三方命令行工具时，模型先查内置底座，下载并在临时目录验证后提交审批，批准后安装到「设置 → 运行时」的自定义区。",
-                          "Custom runtime tools: for third-party CLIs like ffmpeg, the model checks built-in runtimes first, downloads and verifies in a staging dir, then asks approval to install into “Settings → Runtimes”.",
-                        )}
-                      </span>
-                    </li>
-                  </ul>
-                </Collapsible>
-              </div>
-            </>
-          ) : (
-            <>
-              <section className="mb-4">
-                <div className="mb-1.5">
-                  <h3 className="text-[12px] font-medium text-ink">{t("用户级", "User scope")}</h3>
-                </div>
-                <div className="space-y-2">
-                  {data.user.length > 0 ? rows(data.user) : <p className="text-[11.5px] text-faint">{t("还没有用户级服务。", "No user-scope servers yet.")}</p>}
-                </div>
-              </section>
+                  {label}
+                  {count > 0 && <span className="ml-1.5 text-[11px] font-normal text-faint">{count}</span>}
+                </button>
+              );
+            })}
+          </div>
 
-              <section>
-                <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                  <h3 className="shrink-0 text-[12px] font-medium text-ink">{t("项目级", "Project scope")}</h3>
-                  {/* 工作区在这里选，不跟着「当前对话在哪」：多工作区时经常要把一条
-                      服务加到别的目录的 .mcp.json 里。 */}
-                  {options.length > 0 && (
-                    <div className="w-[12rem] max-w-full min-w-0">
-                      <Select ariaLabel={t("工作区", "Workspace")} value={target} onChange={chooseTarget} options={options} />
-                    </div>
-                  )}
+          <div className="pt-4">
+            {error && (
+              <div className="mb-3 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11.5px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+                <IconAlert size={13} className="mt-0.5 shrink-0" />
+                <span className="min-w-0 break-words">{error}</span>
+              </div>
+            )}
+
+            {tab === "builtin" ? (
+              <>
+                <SearchSettings />
+                <BrowserSettings />
+                {/* 内置 Office：与浏览器同一排「内置能力」，形态一致（默认收起、一行标题 +
+                    摘要）。它排在这里而不是更下面：这一块的动作是「下载运行时」，
+                    与浏览器那一块是同一类事，用户找它们时会在一处找。 */}
+                <OfficeSettings />
+                {/* 内置生图：与上面三块同一排内置能力。默认停用（未选生图模型时不注册
+                    `ccweb-image`），卡片里只做一件事：从已添加的模型里选一个生图模型。 */}
+                <ImageSettings />
+                {/* 官方连接器：内置能力那一排的第四块，形态与前两块一致（默认收起、
+                    一行标题 + 摘要）。它放在「内置增强」之前 —— 用户来这一页最常做的事
+                    就是接一个现成的服务，而前两块是「配一次就不动」的本机能力。 */}
+                <ConnectorSettings />
+                {/* 内置增强（服务名 `ccweb`）：与上面几块同一排「内置能力」，也是一块默认
+                    收起、带摘要的折叠块——这一排的样子必须一致（一行标题 + 摘要，点开才看
+                    内容）。它只有说明：没有 actions、没有表单，也**没有启停**。
+
+                    **标题写得宽一点是有意的**（原来叫「自动化任务」）：这条服务现在装着
+                    自动化任务三个工具 + 交付文件声明（`present_files`）+ 历史会话搜索，以后还会继续往里
+                    加别的通用增强。标题若跟着当前那两件事起名，每加一个工具就得再改一次，
+                    而用户刚学会的位置又换了个名字。所以标题只说「这是 ccweb 自己给模型补的
+                    能力」，具体有哪几样在展开的正文里逐条讲。
+                    **摘要留空**：服务名 ccweb 在「已添加 MCP」页签的用户级列表里已经出现过一次，
+                    写在这里只是把内部名字重复给用户看，而他在这张卡上改不了任何东西。 */}
+                <div className="mb-5" data-mcp-card="ccweb">
+                  <Collapsible
+                    title={t("内置增强（ccweb）", "Built-in tools (ccweb)")}
+                    icon={<IconWrench size={13} />}
+                    tone="muted"
+                  >
+                    {/* 逐条列：每条一句「模型能做什么」+ 用户在哪儿看得见它的结果。
+                        以后加工具就在这个列表里加一条，不用动标题。 */}
+                    <ul className="space-y-1.5 text-[11px] leading-relaxed text-muted">
+                      <li className="flex gap-1.5">
+                        <IconClock size={12} className="mt-[3px] shrink-0" />
+                        <span className="min-w-0">
+                          {t(
+                            "自动化任务：说一句「每天早上 9 点提醒我」，它就落成一条任务，到点由本应用把消息发进指定的对话（新建一条，或接着某条聊）。",
+                            "Scheduled tasks: “remind me every day at 9” becomes a task, and the app delivers the message into a conversation when it is due (new or resumed).",
+                          )}
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <IconFile size={12} className="mt-[3px] shrink-0" />
+                        <span className="min-w-0">
+                          {t(
+                            "交付文件：模型做出 Office 文档 / 表格 / PPT / 图片 / PDF 这类成品时会声明一次，轮末那张「交付 N 个文件」卡据此列出它们——这类文件没有增删行，不会出现在「已编辑 N 个文件」卡里。",
+                            "Delivered files: when the model produces a document, spreadsheet, deck, image or PDF it declares it once, and the “N files delivered” card at the end of the turn lists them — those files have no line counts, so they never appear in the “edited N files” card.",
+                          )}
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <IconSearch size={12} className="mt-[3px] shrink-0" />
+                        <span className="min-w-0">
+                          {t(
+                            "会话搜索：模型可搜索当前工作区的历史对话并读取上下文，回答「之前 / 上周我们是怎么做的」。",
+                            "History search: the model can search earlier conversations in this workspace and read their context to answer “how did we do this before?”.",
+                          )}
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <IconTerminal size={12} className="mt-[3px] shrink-0" />
+                        <span className="min-w-0">
+                          {t(
+                            "自定义运行时工具：需要 ffmpeg 等第三方命令行工具时，模型先查内置底座，下载并在临时目录验证后提交审批，批准后安装到「设置 → 运行时」的自定义区。",
+                            "Custom runtime tools: for third-party CLIs like ffmpeg, the model checks built-in runtimes first, downloads and verifies in a staging dir, then asks approval to install into “Settings → Runtimes”.",
+                          )}
+                        </span>
+                      </li>
+                    </ul>
+                  </Collapsible>
                 </div>
-                {target ? (
-                  <div className="space-y-2">
-                    {data.project.length > 0 ? rows(data.project) : <p className="text-[11.5px] text-faint">{t("这个工作区还没有项目级服务。", "No project-scope servers for this workspace.")}</p>}
+              </>
+            ) : (
+              <>
+                <section className="mb-4">
+                  <div className="mb-1.5">
+                    <h3 className="text-[12px] font-medium text-ink">{t("用户级", "User scope")}</h3>
                   </div>
-                ) : (
-                  <p className="text-[11.5px] text-faint">{t("先选一个工作区，才能读写项目级配置。", "Pick a workspace first to read and write project-scope config.")}</p>
-                )}
-              </section>
-            </>
-          )}
+                  <div className="space-y-2">
+                    {data.user.length > 0 ? rows(data.user) : <p className="text-[11.5px] text-faint">{t("还没有用户级服务。", "No user-scope servers yet.")}</p>}
+                  </div>
+                </section>
+
+                <section>
+                  <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                    <h3 className="shrink-0 text-[12px] font-medium text-ink">{t("项目级", "Project scope")}</h3>
+                    {/* 工作区在这里选，不跟着「当前对话在哪」：多工作区时经常要把一条
+                        服务加到别的目录的 .mcp.json 里。 */}
+                    {options.length > 0 && (
+                      <div className="w-[12rem] max-w-full min-w-0">
+                        <Select ariaLabel={t("工作区", "Workspace")} value={target} onChange={chooseTarget} options={options} />
+                      </div>
+                    )}
+                  </div>
+                  {target ? (
+                    <div className="space-y-2">
+                      {data.project.length > 0 ? rows(data.project) : <p className="text-[11.5px] text-faint">{t("这个工作区还没有项目级服务。", "No project-scope servers for this workspace.")}</p>}
+                    </div>
+                  ) : (
+                    <p className="text-[11.5px] text-faint">{t("先选一个工作区，才能读写项目级配置。", "Pick a workspace first to read and write project-scope config.")}</p>
+                  )}
+                </section>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
