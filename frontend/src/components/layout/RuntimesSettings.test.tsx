@@ -67,6 +67,13 @@ function setSnap(s: RuntimeRegistrySnapshot) {
   useRuntimeRegistryStore.setState({ snapshot: s });
 }
 
+/** 切换页签（标签后面带数量，用前缀匹配）。 */
+function openTab(label: string) {
+  const tab = screen.getAllByRole("tab").find((el) => (el.textContent ?? "").startsWith(label));
+  if (!tab) throw new Error(`找不到页签：${label}`);
+  fireEvent.click(tab);
+}
+
 beforeEach(() => {
   vi.mocked(askConfirm).mockReset();
   vi.mocked(askConfirm).mockResolvedValue(true);
@@ -89,15 +96,19 @@ describe("RuntimesSettings 内置托管分区", () => {
   it("全部内置项就绪时显示已安装，每行各有「重新安装」（Python 库也有），且不显示绝对路径", () => {
     setSnap(snapshot());
     const { container } = render(<RuntimesSettings />);
-    expect(screen.getAllByText("已安装")).toHaveLength(12);
-    expect(screen.getAllByText("重新安装")).toHaveLength(12);
-    expect(screen.getByText("内置托管")).toBeTruthy();
+    // 默认停在「内置托管」页签：7 项基础运行时
+    expect(screen.getAllByText("已安装")).toHaveLength(7);
+    expect(screen.getAllByText("重新安装")).toHaveLength(7);
+    openTab("内置可选");
+    expect(screen.getAllByText("已安装")).toHaveLength(5);
+    expect(screen.getAllByText("重新安装")).toHaveLength(5);
     expect(container.textContent).not.toContain("/data/");
   });
 
   it("已安装 / 重新安装 / 删除收在同一组，窄屏换行时整组下移不拆散", () => {
     setSnap(snapshot());
     render(<RuntimesSettings />);
+    openTab("内置可选");
     const row = document.querySelector('[data-runtime="gh"]') as HTMLElement;
     const del = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!;
     const group = del.closest("div.flex-wrap") as HTMLElement;
@@ -132,7 +143,7 @@ describe("RuntimesSettings 内置托管分区", () => {
       ]),
     );
     render(<RuntimesSettings />);
-    expect(screen.getAllByText("已安装")).toHaveLength(11);
+    expect(screen.getAllByText("已安装")).toHaveLength(6);
     expect(screen.getByText(/连不上镜像/)).toBeTruthy();
   });
 
@@ -154,7 +165,7 @@ describe("RuntimesSettings 内置托管分区", () => {
     render(<RuntimesSettings />);
     expect(screen.getByText("取消")).toBeTruthy();
     expect(screen.getByText(/正在下载 Node.js/)).toBeTruthy();
-    expect(screen.getAllByText("重新安装")).toHaveLength(11);
+    expect(screen.getAllByText("重新安装")).toHaveLength(6);
   });
 
   it("sandbox 不支持取消：即使 running 也没有可点的取消（不会误调接口）", () => {
@@ -196,9 +207,40 @@ describe("RuntimesSettings 内置托管分区", () => {
     render(<RuntimesSettings />);
     const sandbox = screen.getByText("命令沙箱依赖（bubblewrap）");
     const node = screen.getByText("Node.js");
+    const office = screen.getByText("内置 Office 引擎（LibreOffice）");
     const fonts = screen.getByText("中文字体（Noto Serif / Sans CJK SC）");
     expect(sandbox.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(node.compareDocumentPosition(fonts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(node.compareDocumentPosition(office) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(office.compareDocumentPosition(fonts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("中文字体在「内置托管」页签里，可选 CLI 不在这一页", () => {
+    setSnap(snapshot());
+    render(<RuntimesSettings />);
+    expect(document.querySelector('[data-runtime="fonts"]')).toBeTruthy();
+    expect(document.querySelector('[data-runtime="gh"]')).toBeNull();
+  });
+
+  it("gh / glab / lark-cli / dws / wecom-cli 归到「内置可选」页签，不混在基础运行时里", () => {
+    setSnap(snapshot());
+    render(<RuntimesSettings />);
+    openTab("内置可选");
+    for (const id of ["gh", "glab", "lark-cli", "dws", "wecom-cli"]) {
+      expect(document.querySelector(`[data-runtime="${id}"]`)).toBeTruthy();
+    }
+    expect(document.querySelector('[data-runtime="fonts"]')).toBeNull();
+    expect(document.querySelector('[data-runtime="office"]')).toBeNull();
+  });
+
+  it("三个页签都在，默认停在「内置托管」，切页签只渲染该类的行", () => {
+    setSnap(snapshot());
+    render(<RuntimesSettings />);
+    const labels = screen.getAllByRole("tab").map((el) => el.textContent);
+    expect(labels).toEqual(["内置托管7", "内置可选5", "自定义添加"]);
+    expect(screen.getAllByRole("tab")[0].getAttribute("aria-selected")).toBe("true");
+    openTab("自定义添加");
+    expect(document.querySelectorAll("[data-runtime]")).toHaveLength(0);
+    expect(screen.getByText(/还没有自定义运行时/)).toBeTruthy();
   });
 
   it("删除内置运行时先二次确认，确认后调 removeBuiltin", async () => {
@@ -223,6 +265,7 @@ describe("RuntimesSettings 内置托管分区", () => {
   it("gh / glab 标题带（可选）标记", () => {
     setSnap(snapshot());
     render(<RuntimesSettings />);
+    openTab("内置可选");
     expect(screen.getByText("GitHub CLI（gh）（可选）")).toBeTruthy();
     expect(screen.getByText("GitLab CLI（glab）（可选）")).toBeTruthy();
   });
@@ -250,17 +293,17 @@ describe("RuntimesSettings 自定义添加分区", () => {
     size_bytes: 80 << 20,
   };
 
-  it("两个分区标题都在，空自定义区给出引导文案", () => {
+  it("空自定义区给出引导文案", () => {
     setSnap(snapshot());
     render(<RuntimesSettings />);
-    expect(screen.getByText("内置托管")).toBeTruthy();
-    expect(screen.getByText("自定义添加")).toBeTruthy();
+    openTab("自定义添加");
     expect(screen.getByText(/还没有自定义运行时/)).toBeTruthy();
   });
 
   it("已注册自定义运行时按规矩展示名称/版本/说明/来源/命令/占用，且只有删除按钮（没有安装、重装或更新）", () => {
     setSnap(snapshot([], [ffmpeg]));
     render(<RuntimesSettings />);
+    openTab("自定义添加");
     const row = document.querySelector('[data-runtime="custom-ffmpeg"]') as HTMLElement;
     expect(row).toBeTruthy();
     expect(row.textContent).toContain("ffmpeg");
@@ -279,6 +322,7 @@ describe("RuntimesSettings 自定义添加分区", () => {
       { ...ffmpeg, name: "ruff", source_type: "pypi", source_ref: "ruff==0.14.0" },
     ]));
     render(<RuntimesSettings />);
+    openTab("自定义添加");
     expect(document.querySelector('[data-runtime="custom-prettier"]')?.textContent).toContain("npm 包");
     expect(document.querySelector('[data-runtime="custom-ruff"]')?.textContent).toContain("PyPI 包");
   });
@@ -286,6 +330,7 @@ describe("RuntimesSettings 自定义添加分区", () => {
   it("磁盘文件缺失时显示警告但仍允许删除清理", () => {
     setSnap(snapshot([], [{ ...ffmpeg, installed: false, missing: ["ffmpeg"] }]));
     render(<RuntimesSettings />);
+    openTab("自定义添加");
     const row = document.querySelector('[data-runtime="custom-ffmpeg"]') as HTMLElement;
     expect(row.textContent).toContain("不在磁盘上");
     expect(row.querySelectorAll("button")).toHaveLength(1);
@@ -296,6 +341,7 @@ describe("RuntimesSettings 自定义添加分区", () => {
     useRuntimeRegistryStore.setState({ removeCustom });
     setSnap(snapshot([], [ffmpeg]));
     render(<RuntimesSettings />);
+    openTab("自定义添加");
     const row = document.querySelector('[data-runtime="custom-ffmpeg"]') as HTMLElement;
     fireEvent.click(Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!);
     await waitFor(() => expect(removeCustom).toHaveBeenCalledWith("ffmpeg"));
@@ -307,6 +353,7 @@ describe("RuntimesSettings 自定义添加分区", () => {
     useRuntimeRegistryStore.setState({ removeCustom });
     setSnap(snapshot([], [ffmpeg]));
     render(<RuntimesSettings />);
+    openTab("自定义添加");
     const row = document.querySelector('[data-runtime="custom-ffmpeg"]') as HTMLElement;
     fireEvent.click(Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!);
     await waitFor(() => expect(askConfirm).toHaveBeenCalled());

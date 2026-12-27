@@ -1,11 +1,14 @@
-// 「设置 → 运行时」：内置托管运行时 + 自定义运行时，两分区注册制管理。
+// 「设置 → 运行时」：内置托管 / 内置可选 / 自定义添加三个页签，注册制管理。
 //
 // ## 注册制结构
 //
-// 这一页不再到处硬编码某一行的布局：内置七项通过 `BUILTIN_REGISTRY`（id → 文案、
+// 这一页不再到处硬编码某一行的布局：内置项通过 `BUILTIN_REGISTRY`（id → 文案、
 // 警告与确认文案的描述符）注册，页面遍历描述符渲染统一的 `RuntimeRow`；新增内置
-// 运行时在注册表加一项即可。自定义运行时不写死在数组里，直接由后端
-// `/api/runtimes/registry` 的 `custom` 清单驱动。
+// 运行时在注册表加一项即可，描述符上带 `optional: true` 的进「内置可选」页签。
+// 自定义运行时不写死在数组里，直接由后端 `/api/runtimes/registry` 的 `custom` 清单驱动。
+//
+// 三个页签的形态与插件页 / MCP 页一致（`role="tablist"` + 底部细线），「检查更新」
+// 挂在 `SettingsPage` 的页头 `status` 上——它查的是**全部**内置项，不归某个页签。
 //
 // ## 数据与权限边界
 //
@@ -16,7 +19,7 @@
 //   `runtime_register` 落位注册。**面板不下载、不安装、不给重装/更新按钮**，只负责
 //   按规矩展示（名称+版本、description、占用、来源、命令名、缺失警告）并提供「删除」。
 //   更新与重装由模型再次调 `runtime_register` 完成。
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useT } from "../../lib/i18n";
 import { useAppStore } from "../../store/useAppStore";
@@ -24,7 +27,7 @@ import { useRuntimeRegistryStore } from "../../store/useRuntimeRegistryStore";
 import { askConfirm } from "../common/SystemDialogs";
 import { Button } from "../common/Button";
 import { IconAlert, IconCheck, IconDownload, IconRefresh, IconTrash } from "../common/Icons";
-import { Section, SettingsPage } from "./settings/Section";
+import { SettingsPage } from "./settings/Section";
 import { useSettingsNotice } from "./settings/SettingsToast";
 import { openAppSettings } from "../../lib/openSettings";
 import type {
@@ -34,6 +37,9 @@ import type {
 } from "../../transport/types";
 
 type Translate = (zh: string, en: string) => string;
+
+/** 三个页签：基础内置 / 可选内置 / 自定义添加。 */
+type RuntimeTab = "builtin" | "optional" | "custom";
 
 /** 字节数 → 人读的量级。 */
 function humanSize(bytes: number): string {
@@ -210,6 +216,11 @@ interface BuiltinDescriptor {
   title: (t: Translate) => string;
   description: (t: Translate) => string;
   removeConfirm: (item: BuiltinRuntimeItem, t: Translate) => { title: string; message: string };
+  /**
+   * 可选运行时（gh / glab / lark-cli / dws / wecom-cli）：不在基本功能链上，
+   * 页面把它们归到「内置可选」页签，与基础运行时分开。
+   */
+  optional?: boolean;
 }
 
 /**
@@ -310,7 +321,21 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
     }),
   },
   {
+    id: "fonts",
+    title: (t) => t("中文字体（Noto Serif / Sans CJK SC）", "Chinese fonts (Noto Serif / Sans CJK SC)"),
+    description: (t) =>
+      t("中文文档渲染用的 Noto Serif / Sans CJK SC 字体。", "Noto Serif / Sans CJK SC fonts for rendering Chinese documents."),
+    removeConfirm: (item, t) => ({
+      title: t("删除中文字体？", "Remove Chinese fonts?"),
+      message: t(
+        `会删掉已下载的 Noto Serif / Sans CJK 中文字体（约 ${humanSize(item.size_bytes)}）。\n\n中文文档会整页显示成方块（□），直到重新安装。`,
+        `This deletes the Noto Serif / Sans CJK Chinese fonts (~${humanSize(item.size_bytes)}).\n\nChinese documents will render as tofu blocks (□) until you install them again.`,
+      ),
+    }),
+  },
+  {
     id: "gh",
+    optional: true,
     title: (t) => t("GitHub CLI（gh）（可选）", "GitHub CLI (gh) (optional)"),
     description: (t) =>
       t(
@@ -327,6 +352,7 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
   },
   {
     id: "glab",
+    optional: true,
     title: (t) => t("GitLab CLI（glab）（可选）", "GitLab CLI (glab) (optional)"),
     description: (t) =>
       t(
@@ -343,6 +369,7 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
   },
   {
     id: "lark-cli",
+    optional: true,
     title: (t) => t("飞书 CLI（lark-cli）（可选）", "Feishu/Lark CLI (lark-cli) (optional)"),
     description: (t) =>
       t(
@@ -359,6 +386,7 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
   },
   {
     id: "dws",
+    optional: true,
     title: (t) => t("钉钉 CLI（dws）（可选）", "DingTalk CLI (dws) (optional)"),
     description: (t) =>
       t(
@@ -375,6 +403,7 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
   },
   {
     id: "wecom-cli",
+    optional: true,
     title: (t) => t("企业微信 CLI（wecom-cli）（可选）", "WeCom CLI (wecom-cli) (optional)"),
     description: (t) =>
       t(
@@ -386,19 +415,6 @@ export const BUILTIN_REGISTRY: BuiltinDescriptor[] = [
       message: t(
         "会删掉本应用托管的 wecom-cli 二进制与企业微信技能；已保存的授权凭据保留，重新安装后无需重新扫码。",
         "This deletes the managed wecom-cli binary and WeCom skills. Saved credentials are kept for reinstallation.",
-      ),
-    }),
-  },
-  {
-    id: "fonts",
-    title: (t) => t("中文字体（Noto Serif / Sans CJK SC）", "Chinese fonts (Noto Serif / Sans CJK SC)"),
-    description: (t) =>
-      t("中文文档渲染用的 Noto Serif / Sans CJK SC 字体。", "Noto Serif / Sans CJK SC fonts for rendering Chinese documents."),
-    removeConfirm: (item, t) => ({
-      title: t("删除中文字体？", "Remove Chinese fonts?"),
-      message: t(
-        `会删掉已下载的 Noto Serif / Sans CJK 中文字体（约 ${humanSize(item.size_bytes)}）。\n\n中文文档会整页显示成方块（□），直到重新安装。`,
-        `This deletes the Noto Serif / Sans CJK Chinese fonts (~${humanSize(item.size_bytes)}).\n\nChinese documents will render as tofu blocks (□) until you install them again.`,
       ),
     }),
   },
@@ -457,6 +473,7 @@ function deleteButton(label: string, onClick: () => void, disabled: boolean) {
 
 export function RuntimesSettings() {
   const t = useT();
+  const [tab, setTab] = useState<RuntimeTab>("builtin");
   const snap = useRuntimeRegistryStore((s) => s.snapshot);
   const error = useRuntimeRegistryStore((s) => s.error);
   const checking = useRuntimeRegistryStore((s) => s.checking);
@@ -687,15 +704,40 @@ export function RuntimesSettings() {
     );
   };
 
+  // 可选运行时（gh / glab / lark-cli / dws / wecom-cli）单独归到「内置可选」页签，
+  // 基础运行时（沙箱 / Node / Python / 库 / 浏览器 / Office / 字体）留在「内置托管」。
+  const optionalIds = new Set<string>(BUILTIN_REGISTRY.filter((d) => d.optional).map((d) => d.id));
+  const basicRows = builtinRows.filter((r) => !optionalIds.has(r.id));
+  const optionalRows = builtinRows.filter((r) => optionalIds.has(r.id));
+
   const hasAnyRunning = (snap?.builtin ?? []).some((b) => b.job?.running);
+
+  const tabs = [
+    ["builtin", t("内置托管", "Built-in managed"), basicRows.length],
+    ["optional", t("内置可选", "Built-in optional"), optionalRows.length],
+    ["custom", t("自定义添加", "Custom additions"), customRows.length],
+  ] as const;
 
   return (
     <SettingsPage
       title={t("运行时", "Runtimes")}
       desc={t(
-        "内置托管运行时在本页统一安装与管理；自定义运行时可让模型在对话里下载注册后出现在下方清单中。",
-        "Managed runtimes are installed and updated here. Custom runtimes appear below after the model downloads and registers them.",
+        "内置托管运行时在本页统一安装与管理；自定义运行时可让模型在对话里下载注册后出现在清单中。",
+        "Managed runtimes are installed and updated here. Custom runtimes appear in their own tab after the model downloads and registers them.",
       )}
+      // 「检查更新」放页头右端（与插件页的「刷新」同一位置）：它管的是**全部内置项**
+      // （基础 + 可选），不再挂在某一个分区的标题上。
+      status={
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<IconRefresh size={13} />}
+          disabled={checking || !snap || hasAnyRunning}
+          onClick={() => void checkAllUpdates()}
+        >
+          {checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
+        </Button>
+      }
     >
       {error && (
         <div className="mb-3 flex flex-wrap items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11.5px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
@@ -706,7 +748,6 @@ export function RuntimesSettings() {
           </Button>
         </div>
       )}
-
 
       {snap && !snap.supported && (
         <div className="mb-3 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11.5px] text-warn dark:border-amber-900/60 dark:bg-amber-950/30">
@@ -720,50 +761,83 @@ export function RuntimesSettings() {
         </div>
       )}
 
-      <Section
-        title={t("内置托管", "Built-in managed")}
-        actions={
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<IconRefresh size={13} />}
-            disabled={checking || !snap || hasAnyRunning}
-            onClick={() => void checkAllUpdates()}
-          >
-            {checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
-          </Button>
-        }
-      >
-        <div className="space-y-1.5">
-          {builtinRows.map((row) => (
-            <RuntimeRow key={row.id} {...row} />
-          ))}
+      {/* 页签与正文包在同一块里：`SettingsPage` 的 children 之间有 `space-y-6`，
+          拆开会让页签线到第一行之间多出一截空白（插件页 / MCP 页是 `pt-4`）。 */}
+      <div>
+        {/* 页签：与插件页 / MCP 页同一形态——一行文字、底部一条细线、选中项压一条
+            2px 的实线。三类运行时分页显示，默认停在「内置托管」。 */}
+        <div role="tablist" aria-label={t("运行时", "Runtimes")} className="flex items-end gap-5 border-b border-line">
+          {tabs.map(([key, label, count]) => {
+            const active = tab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(key)}
+                className={`relative -mb-px shrink-0 border-b-2 pb-2 pt-1.5 text-[13px] transition ${
+                  active ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"
+                }`}
+              >
+                {label}
+                {count > 0 && <span className="ml-1.5 text-[11px] font-normal text-faint">{count}</span>}
+              </button>
+            );
+          })}
         </div>
-      </Section>
 
-      <div className="mt-5" />
-      <Section
-        title={t("自定义添加", "Custom additions")}
-        desc={t(
-          "由模型在对话中按规范安装并注册的运行时环境",
-          "Runtime environments installed and registered by the model in conversation",
-        )}
-      >
-        {customRows.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-line px-3 py-3 text-[11.5px] leading-relaxed text-muted">
-            {t(
-              "还没有自定义运行时。需要额外命令行工具时，直接告诉模型（例如「帮我装一下 ffmpeg 和 ruff」），模型下载验证后会请求你批准注册。",
-              "No custom runtimes yet. Ask the model in chat for extra CLI tools (e.g. \"install ffmpeg and ruff\") — after downloading and verifying them, it will ask your approval to register.",
-            )}
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            {customRows.map((row) => (
-              <RuntimeRow key={row.id} {...row} />
-            ))}
-          </div>
-        )}
-      </Section>
+        <div className="pt-4">
+          {tab === "builtin" && (
+            <div className="space-y-1.5">
+              {basicRows.map((row) => (
+                <RuntimeRow key={row.id} {...row} />
+              ))}
+            </div>
+          )}
+
+          {tab === "optional" && (
+            <div className="space-y-2">
+              <p className="text-[11px] leading-relaxed text-muted">
+                {t(
+                  "按需安装的托管命令行工具，不装不影响对话、文件与 Office 功能。",
+                  "Optional managed CLI tools — chat, files and Office keep working without them.",
+                )}
+              </p>
+              <div className="space-y-1.5">
+                {optionalRows.map((row) => (
+                  <RuntimeRow key={row.id} {...row} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === "custom" && (
+            <div className="space-y-2">
+              <p className="text-[11px] leading-relaxed text-muted">
+                {t(
+                  "由模型在对话中按规范安装并注册的运行时环境。",
+                  "Runtime environments installed and registered by the model in conversation.",
+                )}
+              </p>
+              {customRows.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-line px-3 py-3 text-[11.5px] leading-relaxed text-muted">
+                  {t(
+                    "还没有自定义运行时。需要额外命令行工具时，直接告诉模型（例如「帮我装一下 ffmpeg 和 ruff」），模型下载验证后会请求你批准注册。",
+                    "No custom runtimes yet. Ask the model in chat for extra CLI tools (e.g. \"install ffmpeg and ruff\") — after downloading and verifying them, it will ask your approval to register.",
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {customRows.map((row) => (
+                    <RuntimeRow key={row.id} {...row} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </SettingsPage>
   );
 }

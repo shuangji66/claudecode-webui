@@ -23,6 +23,14 @@
   node / python 在 `runtimebin` 里各查各的通道，不互相顺带触发）；前端行上也不展示未安装项残留的 `check_error`，
   汇总 toast 只统计 `installed && can_check` 的项，且走 `useSettingsNotice` 落在设置内容区顶部
   （全局 `showToast` 的 `z-[46]` 会被设置弹窗 `z-50` 压住）。gh / glab 标题带「（可选）」标记。
+- **页面分三个页签**（形态同插件页 / MCP 页：`role="tablist"` + 底部细线）：基础运行时
+  （`sandbox / node / python / libs / browser / office / fonts`）在「内置托管」，可选 CLI
+  （`gh / glab / lark-cli / dws / wecom-cli`，描述符带 `optional: true`）在「内置可选」，
+  自定义运行时在「自定义添加」。默认停在第一个页签；页签标签带数量。
+  中文字体紧跟 Office 引擎（两者共用 Office 任务锁，摆在一起）。新增内置项时在描述符上决定
+  `optional` 标记即可，不要在页面里按 id 硬编码分组。
+  **「检查更新」挂在 `SettingsPage` 的 `status`（页头右端）**，不再挂在某个分区的标题上——
+  它 `checkAll` 查的是全部内置项，包括可选页签里的那五项。
 - 跨设备刷新走系统通道 `runtimes.changed`（只发不带载荷的通知，收到重拉 `/api/runtimes/registry`），
   前端处理在 `useAppStore.applyEvent` → `useRuntimeRegistryStore.load()`。
 
