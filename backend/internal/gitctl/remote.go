@@ -251,29 +251,92 @@ func DeleteRemoteTrackingRef(ctx context.Context, cwd, remoteRef string) error {
 	return err
 }
 
-// SplitRemoteTrackingRef 把 `refs/remotes/origin/feature/x` 拆成 (`origin`, `feature/x`)。
-func SplitRemoteTrackingRef(ctx context.Context, cwd, remoteRef string) (string, string, error) {
+// ConfiguredRemotes 返回 `git remote` 配置的全部远程名集合。
+func ConfiguredRemotes(ctx context.Context, cwd string) (map[string]bool, error) {
 	root, err := repoRoot(ctx, cwd)
 	if err != nil {
-		return "", "", err
+		return nil, err
+	}
+	raw, err := run(ctx, root, "remote")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, line := range strings.Split(raw, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			out[s] = true
+		}
+	}
+	return out, nil
+}
+
+// PruneNonRemoteRefs 清理 `refs/remotes/` 下首段不属于任何已配置 remote 的非符号引用
+// （如 `git fetch origin pull/1/head:pr1/head` 留下的 `refs/remotes/pr1/head`）。
+// `git fetch --prune` 只按已配置 remote 的 refspec 清理，永远碰不到这类引用。返回删除的完整 ref 列表。
+func PruneNonRemoteRefs(ctx context.Context, cwd string) ([]string, error) {
+	root, err := repoRoot(ctx, cwd)
+	if err != nil {
+		return nil, err
+	}
+	remotes, err := ConfiguredRemotes(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := run(ctx, root, "for-each-ref", "--format=%(refname)%1f%(symref)", "refs/remotes")
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		parts := strings.SplitN(line, "\x1f", 2)
+		if len(parts) != 2 || parts[1] != "" {
+			continue
+		}
+		ref := parts[0]
+		rest := strings.TrimPrefix(ref, "refs/remotes/")
+		slash := strings.IndexByte(rest, '/')
+		if slash <= 0 || strings.HasSuffix(ref, "/HEAD") {
+			continue
+		}
+		if remotes[rest[:slash]] {
+			continue
+		}
+		if err := DeleteRemoteTrackingRef(ctx, root, ref); err == nil {
+			removed = append(removed, ref)
+		}
+	}
+	return removed, nil
+}
+
+// SplitRemoteTrackingRef 把 `refs/remotes/origin/feature/x` 拆成 (`origin`, `feature/x`, true)。
+// 若第一段不是已配置的 git remote（例如 `git fetch origin pull/1/head:pr1/head` 留下的
+// `refs/remotes/pr1/head`），返回 ("", "pr1/head", false)：它只是 `refs/remotes/` 命名空间下的
+// 本地引用，调用方只能按本地引用清理或检出，不能去远端删分支。
+func SplitRemoteTrackingRef(ctx context.Context, cwd, remoteRef string) (remote, branch string, isRemote bool, err error) {
+	root, err := repoRoot(ctx, cwd)
+	if err != nil {
+		return "", "", false, err
 	}
 	remoteRef = strings.TrimSpace(remoteRef)
 	if !strings.HasPrefix(remoteRef, "refs/remotes/") {
-		return "", "", errors.New("git: 不是远程跟踪引用")
+		return "", "", false, errors.New("git: 不是远程跟踪引用")
 	}
 	rest := strings.TrimPrefix(remoteRef, "refs/remotes/")
 	slash := strings.IndexByte(rest, '/')
 	if slash <= 0 || slash == len(rest)-1 {
-		return "", "", errors.New("git: 无法解析远程引用: " + remoteRef)
+		return "", "", false, errors.New("git: 无法解析远程引用: " + remoteRef)
 	}
-	remote, branch := rest[:slash], rest[slash+1:]
-	if _, err := remoteNameValid(ctx, root, remote); err != nil {
-		return "", "", err
+	candidate, tail := rest[:slash], rest[slash+1:]
+	if err := ValidateBranchName(ctx, root, tail); err != nil {
+		return "", "", false, err
 	}
-	if err := ValidateBranchName(ctx, root, branch); err != nil {
-		return "", "", err
+	if _, err := remoteNameValid(ctx, root, candidate); err != nil {
+		if err := ValidateBranchName(ctx, root, rest); err != nil {
+			return "", "", false, err
+		}
+		return "", rest, false, nil
 	}
-	return remote, branch, nil
+	return candidate, tail, true, nil
 }
 
 func mustGitConfigGet(ctx context.Context, root, key string) string {

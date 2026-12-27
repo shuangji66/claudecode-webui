@@ -593,7 +593,12 @@
   **远端分支已不存在（404）时后端回 200 且 `deleted_remote: false`，只删本地 `refs/remotes/...` 跟踪引用**——
   否则本地残留的 `origin/topic-a` 会在列表与历史里永远删不掉。非 gh/glab 或未开平台开关时回退
   `git push --delete`（先 `ls-remote --heads` 查远端还在不在，--delete 必须放 `--end-of-options` **前面**，
-  放后面会被 git 当成 refspec 报 `src refspec --delete does not match any`）。`prune_all` 走 `git fetch --prune`。
+  放后面会被 git 当成 refspec 报 `src refspec --delete does not match any`）。`prune_all` 走 `git fetch --prune`，
+  并额外调 `gitctl.PruneNonRemoteRefs` 清理**首段不是已配置 git remote** 的 `refs/remotes/` 引用——
+  例如手动 `git fetch origin pull/1/head:pr1/head` 留下的 `refs/remotes/pr1/head`：它不是任何远程仓库的分支，
+  `SplitRemoteTrackingRef` 返回 `isRemote=false`，删除时**只删本地引用**（`local_only: true`），
+  不能拿 `pr1` 当 remote 名去 `remoteNameValid` 校验（会报 `git: 远程不存在: pr1`）或去远端删分支；
+  检出时也不能 `--track`，而是按本地引用建分支 `pr1-head`（`CheckoutRemoteBranch`）。
   拉取那颗图标仍用 `IconGitPull`（向下箭头落进托盘）：
   **别换回 `IconSync` 那种循环箭头**——它右边就是刷新（圆弧箭头），
   两颗并排时 14px 下分不出谁是谁。

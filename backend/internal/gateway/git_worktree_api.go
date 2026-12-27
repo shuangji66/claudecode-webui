@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"ccweb/backend/internal/gitctl"
@@ -194,7 +195,14 @@ func (s *Server) handleGitBranchesManage(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	writeJSON(w, map[string]any{"local": local, "remote": remote, "current": current})
+	remotes := []string{}
+	if names, rerr := gitctl.ConfiguredRemotes(r.Context(), cwd); rerr == nil {
+		for name := range names {
+			remotes = append(remotes, name)
+		}
+		sort.Strings(remotes)
+	}
+	writeJSON(w, map[string]any{"local": local, "remote": remote, "current": current, "remotes": remotes})
 }
 
 func (s *Server) handleGitBranchCreate(w http.ResponseWriter, r *http.Request) {

@@ -125,3 +125,44 @@ func TestGitPushBlockedWhenForgeSwitchesDisabled(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteBranchDeleteNonRemoteNamespaceOnlyRemovesLocalRef(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	repo := t.TempDir()
+	git := func(args ...string) {
+		c := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main", ".")
+	git("config", "user.email", "t@t")
+	git("config", "user.name", "t")
+	git("config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+	git("remote", "add", "origin", "https://github.com/example/nonexistent-repo.git")
+	git("update-ref", "refs/remotes/pr1/head", "HEAD")
+
+	if _, err := srv.d.Workspaces.Add(repo); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"cwd": repo, "ref": "refs/remotes/pr1/head"})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/git/remote-branch/delete", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete pr1/head code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp["deleted_remote"] != false || resp["local_only"] != true {
+		t.Fatalf("非远程前缀引用不应尝试删远端: %v", resp)
+	}
+	out, _ := exec.Command("git", "-C", repo, "for-each-ref", "--format=%(refname)", "refs/remotes/pr1/head").Output()
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("本地引用 pr1/head 未被清理: %q", string(out))
+	}
+}

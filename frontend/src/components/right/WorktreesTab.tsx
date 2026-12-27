@@ -211,24 +211,31 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
   };
 
   const checkoutRemote = async (r: RemoteBranchEntry) => {
-    const shortName = shortRemoteBranch(r.name);
+    const info = splitRemoteRef(r.name, branchData?.remotes);
+    const shortName = info.branch;
     const ok = await askConfirm({
-      title: t("检出远程分支？", "Check out remote branch?"),
-      message: t(
-        `在主工作区检出「${r.name}」为本地分支「${shortName}」。`,
-        `Check out "${r.name}" as local branch "${shortName}" in main worktree.`,
-      ),
+      title: info.isRemote ? t("检出远程分支？", "Check out remote branch?") : t("检出本地引用？", "Check out local ref?"),
+      message: info.isRemote
+        ? t(
+            `在主工作区检出「${r.name}」为本地分支「${shortName}」。`,
+            `Check out "${r.name}" as local branch "${shortName}" in main worktree.`,
+          )
+        : t(
+            `「${r.name}」不对应已配置的远程仓库，将按本地引用检出为本地分支「${shortName}」。`,
+            `"${r.name}" is not a configured remote branch; check out as local branch "${shortName}".`,
+          ),
       confirmText: t("检出", "Check out"),
     });
     if (!ok) return;
     void runAction(async () => {
-      await checkoutRemoteGitBranch(mainCwd, r.ref);
+      const res = await checkoutRemoteGitBranch(mainCwd, r.ref);
       onViewWorktree(mainCwd);
-    }, t(`已检出 ${shortName}`, `Checked out ${shortName}`));
+      setNotice(t(`已检出 ${res.branch || shortName}`, `Checked out ${res.branch || shortName}`));
+    });
   };
 
   const worktreeForRemote = async (r: RemoteBranchEntry) => {
-    const shortName = shortRemoteBranch(r.name);
+    const { branch: shortName } = splitRemoteRef(r.name, branchData?.remotes);
     const local = (branchData?.local ?? []).find((b) => b.name === shortName);
     await runAction(async () => {
       const res = await createGitWorktree(cwd, local
@@ -266,15 +273,24 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
     }, t(`已重命名为 ${name.trim()}`, `Renamed to ${name.trim()}`));
   };
 
-  /** 删除远程分支：远端还在 → 走 gh/glab 删远端分支（本地分支保留）；远端已不在 → 只清本地跟踪引用。 */
+  /** 删除远程分支：远端还在 → 走 gh/glab 删远端分支（本地分支保留）；远端已不在 → 只清本地跟踪引用。
+   *  首段不是已配置 remote（如 `pr1/head`）时只是本地引用，直接清理本地引用。 */
   const removeRemote = async (r: RemoteBranchEntry) => {
-    const shortName = shortRemoteBranch(r.name);
+    const info = splitRemoteRef(r.name, branchData?.remotes);
+    const shortName = info.branch;
     const ok = await askConfirm({
-      title: t(`删除远程分支「${r.name}」？`, `Delete remote branch "${r.name}"?`),
-      message: t(
-        `远端存在时删除远端分支（保留本地分支）；远端已删除时仅清理本地跟踪引用。`,
-        `Deletes the remote branch if present (local branch kept), otherwise cleans up the local tracking ref.`,
-      ),
+      title: info.isRemote
+        ? t(`删除远程分支「${r.name}」？`, `Delete remote branch "${r.name}"?`)
+        : t(`删除本地引用「${r.name}」？`, `Delete local ref "${r.name}"?`),
+      message: info.isRemote
+        ? t(
+            `远端存在时删除远端分支（保留本地分支）；远端已删除时仅清理本地跟踪引用。`,
+            `Deletes the remote branch if present (local branch kept), otherwise cleans up the local tracking ref.`,
+          )
+        : t(
+            `它不是已配置远程仓库的分支（常见于手动 fetch PR 生成的本地引用），只删除本地引用，不影响远端与本地分支。`,
+            `Not a branch of a configured remote (often from manually fetching a PR). Only removes this local ref.`,
+          ),
       danger: true,
       confirmText: t("删除", "Delete"),
     });
@@ -284,7 +300,9 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
       setNotice(
         res.deleted_remote
           ? t(`已删除远端分支 ${shortName}（本地分支已保留）`, `Deleted remote branch ${shortName} (local branch kept)`)
-          : t(`远端已无 ${shortName}，已清理本地缓存引用`, `Remote ${shortName} already gone; cleaned local ref`),
+          : info.isRemote
+            ? t(`远端已无 ${shortName}，已清理本地缓存引用`, `Remote ${shortName} already gone; cleaned local ref`)
+            : t(`已清理本地引用 ${r.name}`, `Cleaned local ref ${r.name}`),
       );
     });
   };
@@ -292,7 +310,7 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
   const pruneRemoteRefs = async () => {
     const ok = await askConfirm({
       title: t("清理失效远程引用？", "Prune stale remote refs?"),
-      message: t("执行 git fetch --prune，删除远端已不存在的本地跟踪引用（如 origin/topic-a），不影响本地分支。", "Run git fetch --prune to remove local tracking refs whose remote branches are gone. Local branches are kept."),
+      message: t("执行 git fetch --prune，删除远端已不存在的本地跟踪引用（如 origin/topic-a），并清理 pr1/head 这类不属于已配置远程仓库的孤立本地引用，不影响本地分支。", "Run git fetch --prune to remove local tracking refs whose remote branches are gone, and remove orphaned refs under refs/remotes/ (e.g. pr1/head). Local branches are kept."),
       danger: true,
       confirmText: t("清理", "Prune"),
     });
@@ -734,7 +752,8 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
                 );
               })
             : filteredRemote.map((r) => {
-                const shortName = shortRemoteBranch(r.name);
+                const info = splitRemoteRef(r.name, branchData?.remotes);
+                const shortName = info.branch;
                 const local = localBranches.find((b) => b.name === shortName);
                 const canCreateWt = local ? !local.checked_out_at : true;
                 return (
@@ -768,7 +787,11 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
                           variant="ghost"
                           className="text-danger hover:bg-danger/10"
                           disabled={busy}
-                          title={t("删除远端分支（远端已删则只清理本地引用）", "Delete remote branch (or clean local ref if already gone)")}
+                          title={
+                            info.isRemote
+                              ? t("删除远端分支（远端已删则只清理本地引用）", "Delete remote branch (or clean local ref if already gone)")
+                              : t("只删除本地引用（非已配置远程仓库的分支）", "Delete local ref only (not a configured remote branch)")
+                          }
                           onClick={() => void removeRemote(r)}
                         >
                           {t("删除", "Delete")}
@@ -798,8 +821,14 @@ export function WorktreesTab({ cwd, viewCwd, active, onViewWorktree, onBranchCha
   );
 }
 
-/** `origin/feature/x` -> `feature/x`；非标准 remote 前缀时退到第一段 `/` 之后。 */
-function shortRemoteBranch(name: string): string {
+/** 把 `origin/feature/x` 拆成 remote 与分支名；首段不在已知 remote 列表里（如 `pr1/head`）时视为纯本地引用。 */
+function splitRemoteRef(name: string, knownRemotes?: string[]): { remote: string; branch: string; isRemote: boolean } {
   const slash = name.indexOf("/");
-  return slash >= 0 ? name.slice(slash + 1) : name;
+  if (slash < 0) return { remote: "", branch: name, isRemote: false };
+  const remote = name.slice(0, slash);
+  const rest = name.slice(slash + 1);
+  if (knownRemotes && !knownRemotes.includes(remote)) {
+    return { remote: "", branch: name.replace(/\//g, "-"), isRemote: false };
+  }
+  return { remote, branch: rest, isRemote: true };
 }

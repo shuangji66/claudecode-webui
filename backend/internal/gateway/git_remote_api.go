@@ -174,13 +174,24 @@ func (s *Server) handleGitRemoteBranchDelete(w http.ResponseWriter, r *http.Requ
 			writeGitError(w, err)
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "pruned": true})
+		// `fetch --prune` 管不到非 remote 前缀的 `refs/remotes/<ns>/...`（如手动 fetch PR 留下的 pr1/head）。
+		orphans, _ := gitctl.PruneNonRemoteRefs(r.Context(), cwd)
+		writeJSON(w, map[string]any{"ok": true, "pruned": true, "pruned_local_refs": len(orphans)})
 		return
 	}
 
-	remote, branch, err := gitctl.SplitRemoteTrackingRef(r.Context(), cwd, req.Ref)
+	remote, branch, isRemote, err := gitctl.SplitRemoteTrackingRef(r.Context(), cwd, req.Ref)
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !isRemote {
+		// refs/remotes/ 下但并非已配置远程仓库的引用（如 pr1/head）：只删本地引用，不碰远端。
+		if err := gitctl.DeleteRemoteTrackingRef(r.Context(), cwd, req.Ref); err != nil {
+			writeGitError(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "deleted_remote": false, "local_only": true, "branch": branch})
 		return
 	}
 	n, _ := s.netOptsForRemote(r, cwd, remote)

@@ -191,8 +191,30 @@ describe("WorktreesTab 远程分支删除与清理", () => {
     );
   });
 
+  it("非已配置远程前缀的引用（pr1/head）按本地引用删除，不提示远端分支", async () => {
+    vi.mocked(forge.fetchGitBranchesManage).mockResolvedValue({
+      ...branchList,
+      remotes: ["origin"],
+      remote: [
+        { ref: "refs/remotes/origin/master", name: "origin/master", remote: true },
+        { ref: "refs/remotes/pr1/head", name: "pr1/head", remote: true },
+      ],
+    });
+    vi.mocked(forge.deleteGitRemoteBranch).mockResolvedValue({ ok: true, deleted_remote: false });
+    render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
+    const row = (await screen.findByText("pr1/head")).closest("div.rounded-md")!;
+    const btn = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "删除")!;
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(forge.deleteGitRemoteBranch).toHaveBeenCalledWith("/repo", { ref: "refs/remotes/pr1/head" }),
+    );
+    expect(vi.mocked(askConfirm).mock.calls[0]?.[0]?.title).toBe("删除本地引用「pr1/head」？");
+  });
+
   it("取消确认时不删除远程分支、不清理失效引用", async () => {
     vi.mocked(askConfirm).mockResolvedValue(false);
+    vi.mocked(forge.fetchGitBranchesManage).mockResolvedValue(branchList);
     render(<WorktreesTab cwd="/repo" viewCwd="/repo" active onViewWorktree={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "远程分支（2）" }));
     const row = (await screen.findByText("origin/topic-a")).closest("div.rounded-md")!;

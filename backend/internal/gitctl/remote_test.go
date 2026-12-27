@@ -151,3 +151,40 @@ func mustRunT(t *testing.T, dir string, args ...string) string {
 	}
 	return string(out)
 }
+
+func TestNonRemoteRefSplitPruneAndCheckout(t *testing.T) {
+	root := setupWorktreeRepo(t)
+	setupBareRemote(t, root)
+	ctx := context.Background()
+
+	// 模拟手动 fetch PR：refs/remotes/pr1/head 首段不是 git remote。
+	gitRunT(t, root, "update-ref", "refs/remotes/pr1/head", "main")
+	gitRunT(t, root, "update-ref", "refs/remotes/origin/keep-me", "main")
+
+	rem, br, isRemote, err := SplitRemoteTrackingRef(ctx, root, "refs/remotes/pr1/head")
+	if err != nil || isRemote || rem != "" || br != "pr1/head" {
+		t.Fatalf("SplitRemoteTrackingRef(pr1/head) = (%q, %q, %v, %v)", rem, br, isRemote, err)
+	}
+	rem, br, isRemote, err = SplitRemoteTrackingRef(ctx, root, "refs/remotes/origin/keep-me")
+	if err != nil || !isRemote || rem != "origin" || br != "keep-me" {
+		t.Fatalf("SplitRemoteTrackingRef(origin/keep-me) = (%q, %q, %v, %v)", rem, br, isRemote, err)
+	}
+
+	removed, err := PruneNonRemoteRefs(ctx, root)
+	if err != nil || len(removed) != 1 || removed[0] != "refs/remotes/pr1/head" {
+		t.Fatalf("PruneNonRemoteRefs = %v, %v", removed, err)
+	}
+	if w, _ := run(ctx, root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/keep-me"); strings.TrimSpace(w) == "" {
+		t.Fatal("PruneNonRemoteRefs 不应删除真实远程 origin 的引用")
+	}
+
+	// 非远程前缀引用检出：不 --track，生成本地分支 pr1-head。
+	gitRunT(t, root, "update-ref", "refs/remotes/pr1/head", "main")
+	name, err := CheckoutRemoteBranch(ctx, root, "refs/remotes/pr1/head")
+	if err != nil || name != "pr1-head" {
+		t.Fatalf("CheckoutRemoteBranch(pr1/head) = %q, %v", name, err)
+	}
+	if err := DeleteRemoteTrackingRef(ctx, root, "refs/remotes/pr1/head"); err != nil {
+		t.Fatalf("DeleteRemoteTrackingRef: %v", err)
+	}
+}

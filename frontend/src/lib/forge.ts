@@ -88,6 +88,8 @@ export interface BranchManageResponse {
   local: LocalBranchEntry[];
   remote: RemoteBranchEntry[];
   current: string;
+  /** 已配置的 git remote 名称；`refs/remotes/` 下首段不在其中的只是本地引用。 */
+  remotes?: string[];
 }
 
 export function fetchGitBranchesManage(cwd: string): Promise<BranchManageResponse> {
@@ -390,7 +392,7 @@ export function fetchGitRemoteRefs(cwd: string): Promise<{ ok: boolean }> {
 export function deleteGitRemoteBranch(
   cwd: string,
   opts: { ref?: string; pruneAll?: boolean; remote?: string } = {},
-): Promise<{ ok: boolean; deleted_remote?: boolean; pruned?: boolean }> {
+): Promise<{ ok: boolean; deleted_remote?: boolean; pruned?: boolean; pruned_local_refs?: number }> {
   return apiFetch("/api/git/remote-branch/delete", {
     method: "POST",
     body: JSON.stringify({
