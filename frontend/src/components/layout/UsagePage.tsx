@@ -11,7 +11,7 @@
 // 预设区间是**自然日**（见 lib/usageRange 的 RANGE_DAYS），起止时刻在这里算成绝对
 // 毫秒再发给后端——后端不知道浏览器在哪个时区，也不该猜。自定义区间同样是本地
 // 墙上时间。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { formatCacheHit } from "../../lib/usage";
 import {
@@ -27,7 +27,7 @@ import {
   type UsageRange,
 } from "../../lib/usageRange";
 import { inputOf, totalOf, useUsageStore, type ToolUsageGroup, type UsageTotals } from "../../store/useUsageStore";
-import { PageShell } from "./FeaturePage";
+import { FEATURE_PAGE_MAX_W, PageShell } from "./FeaturePage";
 import { Button } from "../common/Button";
 import { DateTimeInput } from "../common/DateTimeInput";
 import { IconRefresh } from "../common/Icons";
@@ -212,6 +212,159 @@ function AxisColumn({ topIn, topOut }: { topIn: number; topOut: number }) {
   );
 }
 
+/** 柱与柱之间的间距（对应 `gap-1.5`）与柱的最小宽度（对应 `min-w-[10px]`）。 */
+const BAR_GAP_PX = 6;
+const BAR_MIN_PX = 10;
+/** 横轴相邻两个日期标签的最小像素间距（`12-27` 约 30px 宽，留出余量）。 */
+const MIN_LABEL_GAP_PX = 56;
+
+/**
+ * 挑横轴上要标日期的下标：**均匀铺满整段**（含首尾），数量按可视宽度控制。
+ *
+ * 用四舍五入均分，不用「固定步长 + 硬塞末尾」——后者在 `count=4` 只够 3 个标签
+ * 这类边界会挑出 `[0, 2, 3]`，末尾两个下标相邻、日期叠在一起。
+ * 由于 `maxLabels` 受 `viewportWidth / MIN_LABEL_GAP_PX` 约束，均匀取点后相邻
+ * 标签在轨道上的像素间距始终不小于 MIN_LABEL_GAP_PX。
+ */
+export function pickAxisTickIndices(count: number, viewportWidth: number): number[] {
+  if (count <= 0) return [];
+  if (count === 1) return [0];
+  const width = viewportWidth > 0 ? viewportWidth : 320;
+  const maxLabels = Math.max(2, Math.min(count, Math.min(12, Math.floor(width / MIN_LABEL_GAP_PX))));
+  if (maxLabels === 2) return [0, count - 1];
+  const ticks: number[] = [];
+  for (let k = 0; k < maxLabels; k++) {
+    const idx = Math.round((k * (count - 1)) / (maxLabels - 1));
+    if (ticks[ticks.length - 1] !== idx) ticks.push(idx);
+  }
+  return ticks;
+}
+
+/** 每日用量柱图 + 横轴日期（放在同一个滚动容器里，由浏览器原生一起滚动）。 */
+function DailyChart({
+  days,
+  maxIn,
+  maxOut,
+}: {
+  days: { day: string; input: number; output: number }[];
+  maxIn: number;
+  maxOut: number;
+}) {
+  const t = useT();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [hoverDay, setHoverDay] = useState<number | null>(null);
+  const [clientWidth, setClientWidth] = useState(0);
+
+  // 只需要知道可视宽度来决定标几个日期；滚动位置**不读 state**——
+  // 日期轨道与柱子同在滚动容器里，原生一起滚，不会有不同步/裁切问题。
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const sync = () => setClientWidth(el.clientWidth);
+    sync();
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(sync);
+      ro.observe(el);
+    }
+    return () => ro?.disconnect();
+  }, [days.length]);
+
+  // 轨道总宽：一屏放得下就撑满可视宽，放不下就至少每根柱 BAR_MIN_PX + 间距，
+  // 超出部分由滚动容器承载（柱列上的 flex-1 + min-w-[10px] 与此一致）。
+  const minTrackWidth = days.length * BAR_MIN_PX + Math.max(0, days.length - 1) * BAR_GAP_PX;
+  const trackWidth = Math.max(minTrackWidth, clientWidth);
+  const colPitch =
+    days.length > 0
+      ? (trackWidth - (days.length - 1) * BAR_GAP_PX) / days.length + BAR_GAP_PX
+      : BAR_MIN_PX + BAR_GAP_PX;
+  const ticks = pickAxisTickIndices(days.length, clientWidth);
+
+  return (
+    <div className="relative flex items-start gap-2">
+      {/* 左列：纵轴刻度 + 底部与日期行等高的占位，让中轴与上方 h-64 柱区对齐。
+          必须显式给 h-64：AxisColumn 内部全是按百分比绝对定位的标签，
+          外层不拉伸高度的话它会塌成 0 高、所有刻度叠在一起。 */}
+      <div className="shrink-0">
+        <div className="flex h-64">
+          <AxisColumn topIn={maxIn} topOut={maxOut} />
+        </div>
+        <div className="mt-1 h-4" />
+      </div>
+      {/* **不能带 `dsh-scroll`**：它带 `overscroll-behavior: contain`，在这个
+          「横向滚动、纵向无处可去」的容器上会把滚轮吃掉——鼠标落在柱子
+          上就滚不动整页（用户报的正是这个）。`overscroll-x-contain` 只拦
+          横向边界，纵向仍然交给页面。 */}
+      <div
+        ref={scrollerRef}
+        className="thin-scroll min-w-0 flex-1 overflow-x-auto overscroll-x-contain"
+      >
+        <div style={{ width: trackWidth, minWidth: "100%" }}>
+          {/* 上下对开各占一半：h-64 让每侧约 128px。 */}
+          <div className="flex h-64 items-stretch gap-1.5">
+            {days.map((d, i) => (
+              <div key={d.day} className="flex h-full min-w-[10px] flex-1 flex-col justify-end">
+                <MirrorBars
+                  input={d.input}
+                  output={d.output}
+                  maxIn={maxIn}
+                  maxOut={maxOut}
+                  onEnter={() => setHoverDay(i)}
+                  // 从输入柱滑到同一天的输出柱时 `leave` 会先到：只在离开的仍是
+                  // 当前这一天时才清，否则那一下会把说明闪掉。
+                  onLeave={() => setHoverDay((cur) => (cur === i ? null : cur))}
+                />
+              </div>
+            ))}
+          </div>
+          {/* 横轴日期与柱区在同一个滚动容器、同一条宽度轨道里，由浏览器原生一起滚，
+              滚到最右时最后一个日期也一定完整落在内容盒内（不做 translateX 追赶）。 */}
+          <div className="relative mt-1 h-4 text-[10.5px] text-faint" data-testid="usage-x-axis-track">
+            {ticks.map((i) => (
+              <span
+                key={days[i]!.day}
+                className="absolute top-0 whitespace-nowrap tabular-nums"
+                style={
+                  // 首标签左对齐轨道左缘、末标签右对齐轨道右缘（避免 shrink-to-fit
+                  // 可用宽只剩末尾半列而把日期折行），中间标签以柱子中心居中。
+                  i === 0
+                    ? { left: 0 }
+                    : i === days.length - 1
+                      ? { right: 0 }
+                      : { left: i * colPitch + (colPitch - BAR_GAP_PX) / 2, transform: "translateX(-50%)" }
+                }
+              >
+                {days[i]!.day.slice(5)}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+      {/* 悬浮说明：**挂在滚动容器外面**（挂在里面会被 overflow-x-auto 裁掉，
+          而且 appear 的瞬间撑出滚动条会让鼠标下的柱子移位）。
+          位置用 left 百分比跟柱子走，垂直居中于柱区。 */}
+      {hoverDay !== null && days[hoverDay] && (
+        <div
+          className="pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 whitespace-nowrap rounded-md bg-ink px-2 py-1.5 text-[10.5px] leading-snug text-canvas shadow-soft"
+          style={{
+            // 纵轴占 52px（w-11 + gap-2），剩下的是柱区；n 根柱平分。
+            left: `calc(52px + (100% - 52px) * ${(hoverDay + 0.5) / Math.max(1, days.length)})`,
+            transform: "translate(-50%, -50%)",
+          }}
+        >
+          <div className="font-medium">{days[hoverDay]!.day}</div>
+          <div className="tabular-nums">
+            {t("输入", "In")} {formatTokens(days[hoverDay]!.input)}
+          </div>
+          <div className="tabular-nums">
+            {t("输出", "Out")} {formatTokens(days[hoverDay]!.output)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 按模型的明细行：模型名 · 输入 · 输出 · 缓存命中 · 请求数。 */
 function ModelRow({ model, usage, share }: { model: string; usage: UsageTotals; share: number }) {
   const t = useT();
@@ -306,8 +459,6 @@ export function UsagePage({ onClose, onOpenSidebar }: Props) {
   const waitForScan = useUsageStore((s) => s.waitForScan);
 
   const [range, setRange] = useState<UsageRange>("7d");
-  /** 鼠标落在第几根柱子上（null = 没有）。悬浮说明读它。 */
-  const [hoverDay, setHoverDay] = useState<number | null>(null);
   // 自定义区间的两个输入（`datetime-local` 的本地墙上时间字符串）。
   const [customFrom, setCustomFrom] = useState(() => toLocalInput(rangeWindow("3d", Date.now()).from));
   const [customTo, setCustomTo] = useState(() => toLocalInput(Date.now()));
@@ -416,7 +567,7 @@ export function UsagePage({ onClose, onOpenSidebar }: Props) {
         </>
       }
     >
-      <div className="mx-auto w-full max-w-4xl px-4 py-4">
+      <div className={`mx-auto w-full ${FEATURE_PAGE_MAX_W} px-4 py-4 md:px-8`}>
         {/* 区间选择：预设五个 + 自定义。窄屏换行，不挤成一颗颗小药丸。 */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap gap-1">
@@ -516,64 +667,10 @@ export function UsagePage({ onClose, onOpenSidebar }: Props) {
                 {loading ? t("正在加载…", "Loading…") : t("这个区间没有用量", "No usage in this range")}
               </div>
             ) : (
-              <>
-                {/* 上下对开各占一半：h-64 让每侧约 128px。
-                    h-44（每侧 88px）时柱子看起来是一排扁条——上下对开把可用高度
-                    劈成两半，同样的总高比单列柱图更显矮，所以这里给得比普通柱图高。 */}
-                <div className="relative flex h-64 items-stretch gap-2">
-                  {/* 纵轴：两端的刻度值就是「这一侧画到多少」。没有它，柱子只有
-                      相对高低，读者说不出「那天到底多少」。 */}
-                  <AxisColumn topIn={maxIn} topOut={maxOut} />
-                  {/* **不能带 `dsh-scroll`**：它带 `overscroll-behavior: contain`，在这个
-                      「横向滚动、纵向无处可去」的容器上会把滚轮吃掉——鼠标落在柱子
-                      上就滚不动整页（用户报的正是这个）。`overscroll-x-contain` 只拦
-                      横向边界，纵向仍然交给页面。这条是项目里已经踩过的坑
-                      （见 styles.css 里 `.dsh-scroll` 那段注释）。 */}
-                  <div className="thin-scroll flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto overscroll-x-contain">
-                  {days.map((d, i) => (
-                    <div key={d.day} className="flex h-full min-w-[10px] flex-1 flex-col justify-end">
-                      <MirrorBars
-                        input={d.input}
-                        output={d.output}
-                        maxIn={maxIn}
-                        maxOut={maxOut}
-                        onEnter={() => setHoverDay(i)}
-                        // 从输入柱滑到同一天的输出柱时 `leave` 会先到：只在离开的仍是
-                        // 当前这一天时才清，否则那一下会把说明闪掉。
-                        onLeave={() => setHoverDay((cur) => (cur === i ? null : cur))}
-                      />
-                    </div>
-                  ))}
-                  </div>
-                  {/* 悬浮说明：**挂在滚动容器外面**（挂在里面会被 overflow-x-auto 裁掉，
-                      而且 appear 的瞬间撑出滚动条会让鼠标下的柱子移位）。
-                      位置用 left 百分比跟柱子走，垂直居中于柱区。 */}
-                  {hoverDay !== null && days[hoverDay] && (
-                    <div
-                      className="pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 whitespace-nowrap rounded-md bg-ink px-2 py-1.5 text-[10.5px] leading-snug text-canvas shadow-soft"
-                      style={{
-                        // 纵轴占 52px（w-11 + gap-2），剩下的是柱区；n 根柱平分。
-                        left: `calc(52px + (100% - 52px) * ${(hoverDay + 0.5) / Math.max(1, days.length)})`,
-                        transform: "translate(-50%, -50%)",
-                      }}
-                    >
-                      <div className="font-medium">{days[hoverDay]!.day}</div>
-                      <div className="tabular-nums">
-                        {t("输入", "In")} {formatTokens(days[hoverDay]!.input)}
-                      </div>
-                      <div className="tabular-nums">
-                        {t("输出", "Out")} {formatTokens(days[hoverDay]!.output)}
-                      </div>
-                    </div>
-                  )}
-                </div>
-                {/* 轴下的日期：只在首尾各标一个，中间留空——柱子多时全标会糊成一片。
-                    左侧空出 w-11 + gap-2，与上面那列纵轴对齐，否则日期会往右错位。 */}
-                <div className="ml-[52px] mt-1 flex justify-between text-[10.5px] text-faint">
-                  <span>{days[0]?.day.slice(5)}</span>
-                  {days.length > 1 && <span>{days[days.length - 1]?.day.slice(5)}</span>}
-                </div>
-              </>
+              /* 上下对开各占一半：h-64 让每侧约 128px。
+                  h-44（每侧 88px）时柱子看起来是一排扁条——上下对开把可用高度
+                  劈成两半，同样的总高比单列柱图更显矮，所以这里给得比普通柱图高。 */
+              <DailyChart days={days} maxIn={maxIn} maxOut={maxOut} />
             )}
           </div>
         </section>

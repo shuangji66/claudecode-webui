@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { UsagePage, niceCeil } from "./UsagePage";
+import { UsagePage, niceCeil, pickAxisTickIndices } from "./UsagePage";
 import { useUsageStore, type UsagePayload, type UsageSettings } from "../../store/useUsageStore";
 
 // 这一页的全部数据来自 `/api/usage*`。测试按「后端会回什么」造响应，
@@ -310,6 +310,42 @@ describe("UsagePage", () => {
     expect(scroller.className).toContain("overscroll-x-contain");
   });
 
+  it("横轴标多个中间日期，且与柱区在同一个滚动容器里（原生同步滚动、不会裁掉末尾）", async () => {
+    const hours = Array.from({ length: 120 }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 0, 1 + i, 10));
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const day = String(d.getUTCDate()).padStart(2, "0");
+      return { hour: `${y}${m}${day}T10`, usage: { in: 500, cr: 45000, cw: 0, out: 250, req: 6 } };
+    });
+    mockFetch({ ...basePayload, hours }, enabledSettings);
+    render(<UsagePage onClose={() => {}} />);
+    const chart = await screen.findByText("每日用量");
+    await waitFor(() => expect(chart.closest("section")!.querySelectorAll('[class*="min-w-[10px]"]').length).toBe(120));
+    const section = chart.closest("section")!;
+    const track = section.querySelector('[data-testid="usage-x-axis-track"]') as HTMLElement;
+    expect(track).toBeTruthy();
+    // 标签数多于首尾两个，且包含中间日期。
+    const labels = Array.from(track.querySelectorAll("span")).map((el) => el.textContent);
+    expect(labels.length).toBeGreaterThan(2);
+    expect(labels[0]).toBe("01-01");
+    expect(labels[labels.length - 1]).toBe("04-30");
+
+    const scroller = section.querySelector('[class*="overflow-x-auto"]') as HTMLElement;
+    // 日期轨道是滚动容器的直接后代的内部元素：柱子在哪儿、日期就在哪儿，不靠 JS 平移。
+    expect(scroller.contains(track)).toBe(true);
+    expect(track.style.transform).toBe("");
+    // 末标签右对齐轨道右缘、不换行（否则日期折成两行被滚动条盖住）。
+    const lastLabel = track.querySelectorAll("span")[track.querySelectorAll("span").length - 1] as HTMLElement;
+    expect(lastLabel.className).toContain("whitespace-nowrap");
+    expect(lastLabel.style.right).toBe("0px");
+    // 纵轴外层必须有显式高度（AxisColumn 内部全是绝对定位，没高度会塌成 0）。
+    const yAxis = Array.from(section.querySelectorAll("div")).find(
+      (el) => el.className === "relative w-11 shrink-0 text-[10px] tabular-nums text-faint",
+    ) as HTMLElement;
+    expect(yAxis.parentElement?.className).toContain("h-64");
+  });
+
   it("刷新会先 rescan、等扫描结束、再重查用量", async () => {
     const spy = mockFetch(basePayload, enabledSettings);
     render(<UsagePage onClose={() => {}} />);
@@ -362,5 +398,44 @@ describe("niceCeil", () => {
     expect(niceCeil(0)).toBe(0);
     expect(niceCeil(-1)).toBe(0);
     expect(niceCeil(Number.NaN)).toBe(0);
+  });
+});
+
+describe("pickAxisTickIndices", () => {
+  it("空数组与单点", () => {
+    expect(pickAxisTickIndices(0, 300)).toEqual([]);
+    expect(pickAxisTickIndices(1, 300)).toEqual([0]);
+  });
+
+  it("多天时刻度均匀分布且包含首尾，相邻间距不小于最小间距", () => {
+    const ticks = pickAxisTickIndices(120, 240);
+    expect(ticks.length).toBeGreaterThan(2);
+    expect(ticks[0]).toBe(0);
+    expect(ticks[ticks.length - 1]).toBe(119);
+    const colPitch = (120 * 16 - 6) / 120;
+    for (let i = 1; i < ticks.length; i++) {
+      expect((ticks[i]! - ticks[i - 1]!) * colPitch).toBeGreaterThanOrEqual(40);
+    }
+  });
+
+  it("天数少于一屏能放下的标签数时每天都标", () => {
+    expect(pickAxisTickIndices(5, 400)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("边界：任意天数与视口宽下，首尾必在且相邻刻度间距 >= MIN_LABEL_GAP_PX", () => {
+    expect(pickAxisTickIndices(4, 180)).toEqual([0, 2, 3]);
+    for (let count = 3; count <= 200; count++) {
+      for (const vw of [112, 180, 240, 360, 600, 1200]) {
+        const ticks = pickAxisTickIndices(count, vw);
+        expect(ticks[0]).toBe(0);
+        expect(ticks[ticks.length - 1]).toBe(count - 1);
+        const trackWidth = Math.max(count * 10 + (count - 1) * 6, vw); // 与 DailyChart 的轨道宽度公式一致
+        const colPitch = (trackWidth - (count - 1) * 6) / count + 6;
+        for (let i = 1; i < ticks.length; i++) {
+          expect(ticks[i]!).toBeGreaterThan(ticks[i - 1]!);
+          expect((ticks[i]! - ticks[i - 1]!) * colPitch).toBeGreaterThanOrEqual(30);
+        }
+      }
+    }
   });
 });
