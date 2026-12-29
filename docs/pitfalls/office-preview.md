@@ -285,6 +285,22 @@ $ dsoffice capabilities --json --font-directory /path
 `Warmup()`；② `probe` 在缺 node / 未安装时返回空串且不缓存 `unavailable`（缺依赖
 由「缺少 node」那条警告表达，不能冒充引擎损坏）。`officebin/probe_test.go` 钉住这条。
 
+### 踩过的回归四：`sync.Once` 把「当时还没有 node」负缓存成永久结论
+
+与上一条同一家族，但落在**路径解析**上：`officebin.NpmPath()` 用 `sync.Once` 缓存
+第一次查询的结果。托管 Node.js 是**进程启动之后**才装的（运行时页就是那个顺序），
+第一次调用发生在安装之前时 `NodeInstalled()` 为 false、空 `npmPath` 被 Once 永久
+钉住；之后 Node 装好了，`Status()` 里 `NpmPath` 仍是空，`runtimereg` 于是给 Office
+一直挂 `need_npm`（界面：「缺少 npm：托管 Node.js 自带 npm，请先安装 Node.js」），
+**只能重启应用**。同文件的 `NodeVersion()` 与 `browserbin.NodeVersion()` 是同型写法
+（空版本号也一起被钉死）。
+
+规矩：**`sync.Once` 只适合「结果永不随外部状态变化」的计算**。像「某个可执行文件在
+不在、版本号多少」这种随安装/升级变化的东西，必须按当前路径做缓存键、且**只缓存
+成功结果**（失败或路径变化就重新解析），并用 `os.Stat` 确认文件真的是个普通文件
+（npm 是符号链接，`os.Stat` 跟随；目录不算）。
+`officebin/npmcache_test.go` 与 `browserbin/nodeversion_test.go` 钉住这条。
+
 ### 遗留（已知未做）
 
 - 生僻字：Noto CJK 覆盖 GB18030 主体，极少数人名用字仍可能缺。判断「还剩不缺」

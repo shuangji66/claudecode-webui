@@ -12,10 +12,11 @@ import (
 type stubRuntime struct {
 	nodeInstalled bool
 	nodeBin       string
+	npmBin        string
 }
 
 func (s *stubRuntime) NodeBin() string     { return s.nodeBin }
-func (s *stubRuntime) NpmBin() string      { return "" }
+func (s *stubRuntime) NpmBin() string      { return s.npmBin }
 func (s *stubRuntime) NodeInstalled() bool { return s.nodeInstalled }
 func (s *stubRuntime) VenvPython() string  { return "" }
 func (s *stubRuntime) VenvInstalled() bool { return false }

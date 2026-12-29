@@ -219,10 +219,15 @@ type Manager struct {
 	// selfTested 记「本进程已经试过一次自检」：结论写不进盘（目录不可写、selftest.json
 	// 被删）时 Status 不能再每轮询都去真启动一次浏览器。
 	selfTested atomic.Bool
-	// nodeOnce/nodeVersion 缓存 `node -v`：状态接口被前端 1.5s 轮询一次，
+	// nodeVerMu 保护按路径缓存的 `node -v`：状态接口被前端 1.5s 轮询一次，
 	// 每次 spawn 一个 node 只为读版本号不值得。
-	nodeOnce    sync.Once
-	nodeVersion string
+	//
+	// **不能再用 sync.Once**：托管 node 可能在进程启动之后才装好，而 Once 会把
+	// 「当时还没有 node」这个空结果永久钉住（与 officebin.NpmPath 同一条坑）。
+	// 缓存以「当前 node 路径」为键、只存成功结果。
+	nodeVerMu  sync.Mutex
+	nodeVerKey string
+	nodeVer    string
 	// runtimes 是托管的 node（internal/runtimebin）；nil 时退回系统 PATH。
 	runtimes NodeProvider
 	// sizeMu/sizeOnce/sizeBytes 缓存运行时目录占用：Status 会被前端 1.5s 轮询，
@@ -414,20 +419,26 @@ func (m *Manager) SetRuntimes(p NodeProvider) {
 
 // NodeVersion 返回 `node -v` 的输出（解析失败时为空）。
 //
-// 结果缓存一次：Status 是前端 1.5s 轮询一次的接口，而 node 二进制在一次运行里不会换。
+// 缓存成功结果，键是当前 node 路径：路径变了（托管 node 升级 / 换了版本目录）
+// 或上一次没取到（当时还没装）都会重新执行。用 sync.Once 会把「启动时还没有
+// node」永久钉成空版本号。
 func (m *Manager) NodeVersion() string {
-	m.nodeOnce.Do(func() {
-		node, err := m.NodePath()
-		if err != nil {
-			return
-		}
-		out, err := exec.Command(node, "-v").Output()
-		if err != nil {
-			return
-		}
-		m.nodeVersion = strings.TrimSpace(string(out))
-	})
-	return m.nodeVersion
+	node, err := m.NodePath()
+	if err != nil || node == "" {
+		return ""
+	}
+	m.nodeVerMu.Lock()
+	defer m.nodeVerMu.Unlock()
+	if m.nodeVerKey == node && m.nodeVer != "" {
+		return m.nodeVer
+	}
+	out, err := exec.Command(node, "-v").Output()
+	if err != nil {
+		return ""
+	}
+	m.nodeVerKey = node
+	m.nodeVer = strings.TrimSpace(string(out))
+	return m.nodeVer
 }
 
 func (m *Manager) kernelInstalledIn(browsersDir string, k Kernel) bool {
