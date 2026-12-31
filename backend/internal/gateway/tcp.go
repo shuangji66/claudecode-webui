@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -69,7 +70,15 @@ func (s *Server) ListenTCP(port int) error {
 		return fmt.Errorf("gateway: TCP 端口 %d 越界（%d–%d）", port, settings.MinTCPPort, settings.MaxTCPPort)
 	}
 	addr := net.JoinHostPort(s.d.Cfg.TCPHost, strconv.Itoa(port))
-	ln, err := net.Listen("tcp", addr)
+	// 只监听 IPv4：Go 的 "tcp" 在双栈宿主上会绑 [::] 并接受 IPv6 连接
+	// （连 CCWEB_TCP_HOST=0.0.0.0 都会以 IPV6_V6ONLY=0 双栈监听），
+	// 端口访问是明文 HTTP，不应意外暴露到公网 IPv6。
+	// 显式给了 IPv6 主机时才用 "tcp"，否则一律强制 "tcp4"。
+	network := "tcp4"
+	if strings.Contains(s.d.Cfg.TCPHost, ":") {
+		network = "tcp"
+	}
+	ln, err := net.Listen(network, addr)
 	if err != nil {
 		s.tcp.mu.Lock()
 		s.tcp.lastErr = err.Error()

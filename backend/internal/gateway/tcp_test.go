@@ -559,6 +559,48 @@ func TestLogoutDoesNotRevokeEnvToken(t *testing.T) {
 	}
 }
 
+// 端口访问默认只监听 IPv4，不该意外暴露到公网 IPv6（明文 HTTP）。
+// 显式配置 IPv6 主机时仍允许 IPv6。
+func TestListenTCPIPv4OnlyUnlessIPv6Host(t *testing.T) {
+	for _, host := range []string{"", "0.0.0.0", "127.0.0.1"} {
+		srv, _ := newTestServer(t, "")
+		t.Cleanup(srv.CloseTCP)
+		srv.d.Cfg.TCPHost = host
+		port := freePort(t)
+		if err := srv.ListenTCP(port); err != nil {
+			t.Fatalf("TCPHost=%q 监听失败: %v", host, err)
+		}
+		addr := srv.tcp.ln.Addr().(*net.TCPAddr)
+		if !addr.IP.Equal(net.IPv4zero) && !addr.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+			t.Fatalf("TCPHost=%q 监听地址 = %v，期望 IPv4", host, addr)
+		}
+		v4, err4 := net.DialTimeout("tcp4", "127.0.0.1:"+strconv.Itoa(port), time.Second)
+		if err4 != nil {
+			t.Fatalf("TCPHost=%q IPv4 应可连: %v", host, err4)
+		}
+		_ = v4.Close()
+		if v6, err6 := net.DialTimeout("tcp6", "[::1]:"+strconv.Itoa(port), time.Second); err6 == nil {
+			_ = v6.Close()
+			t.Fatalf("TCPHost=%q IPv6 不该可连", host)
+		}
+		srv.CloseTCP()
+	}
+
+	srv, _ := newTestServer(t, "")
+	t.Cleanup(srv.CloseTCP)
+	srv.d.Cfg.TCPHost = "::1"
+	port := freePort(t)
+	if err := srv.ListenTCP(port); err != nil {
+		t.Fatalf("TCPHost=::1 监听失败: %v", err)
+	}
+	v6, err := net.DialTimeout("tcp6", "[::1]:"+strconv.Itoa(port), time.Second)
+	if err != nil {
+		t.Fatalf("TCPHost=::1 IPv6 应可连: %v", err)
+	}
+	_ = v6.Close()
+	srv.CloseTCP()
+}
+
 // 登录失败 5 次后按来源锁定：返回 429 并且**不再校验密码**。
 //
 // 为什么必须锁在这一层而不是只靠「密码错就 401」：每次尝试都要跑 21 万轮

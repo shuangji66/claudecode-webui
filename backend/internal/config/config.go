@@ -28,8 +28,9 @@ type Config struct {
 	BaseURL string
 	// AuthToken 非空时要求 Bearer token 鉴权（CCWEB_AUTH_TOKEN）。
 	AuthToken string
-	// TCPHost 是直连 TCP 端口绑定的地址（CCWEB_TCP_HOST），空表示所有网卡。
+	// TCPHost 是直连 TCP 端口绑定的地址（CCWEB_TCP_HOST），空表示所有 IPv4 网卡。
 	// 端口本身来自设置页（默认 3141），因为要在界面上可改、改完立即换监听。
+	// gateway.ListenTCP 默认用 "tcp4" 强制只监听 IPv4，仅显式给 IPv6 地址时才用 "tcp"。
 	TCPHost string
 	// DebugAddr 是调试通道的监听地址（CCWEB_DEBUG_ADDR / --debug）。
 	//

@@ -62,7 +62,7 @@ location /app/ccweb/ {
 - 登录会话落盘（`access_sessions.json`，只存令牌的 SHA-256），**重启/升级不掉登录**；
   有效期在「设置 → 访问」里配（12–72 小时，默认 24），改完对已登录设备也立刻生效。
   改密码会让旧会话立刻失效；关闭端口访问不会清会话（关一下再开不用重输）；
-- 想只绑定某个网卡时用 `CCWEB_TCP_HOST=127.0.0.1`（默认绑定所有网卡）。
+- 端口访问只监听 IPv4；想只绑定某个网卡时用 `CCWEB_TCP_HOST=127.0.0.1`（默认绑定所有 IPv4 网卡）。
 
 ## 环境变量
 
@@ -71,7 +71,7 @@ location /app/ccweb/ {
 | `CCWEB_ADMIN_SOCK` | `$TMPDIR/ccweb/ccweb.sock` | 唯一监听入口（unix socket） |
 | `CCWEB_BASEURL` | 空（根路径） | 网关路径前缀，自动归一成 `/x/y` |
 | `CCWEB_AUTH_TOKEN` | 空 | 非空即启用 Bearer 鉴权（两条入口都校验；WS 走 `?token=`） |
-| `CCWEB_TCP_HOST` | 空（所有网卡） | TCP 直连入口绑定的地址；端口在设置页配置（默认 3141） |
+| `CCWEB_TCP_HOST` | 空（所有 IPv4 网卡） | TCP 直连入口绑定的地址；端口在设置页配置（默认 3141）；只有显式给 IPv6 地址时才监听 IPv6 |
 | `CCWEB_DATA_DIR` | `$TMPDIR/ccweb` | **数据目录**：socket、设置、授权目录、claude 家目录都在这下面 |
 | `CCWEB_SETTINGS_FILE` | `$DATA_DIR/settings.json` | 持久化配置（含第三方端点、密钥与界面偏好），权限 0600 |
 | `CCWEB_WORKSPACES_FILE` | `$DATA_DIR/workspaces.json` | 授权目录与当前工作区，权限 0600 |
