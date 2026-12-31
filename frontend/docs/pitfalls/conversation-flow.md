@@ -509,7 +509,7 @@
      `Enter` 引用、`↑↓` 选候选、`Esc` 关闭；菜单开着时这几个键都要 `preventDefault`，
      否则 Tab 把焦点移走、Enter 会把半截 `@查询` 发出去。选中后插入的是正文 `@相对路径`，
      文件内容仍由模型自己用 Read 读，不要改成附件。
-   - **光标是唯一输入**：`mentionAt(text, caret)` 从光标往前扫。富文本编辑器里 caret
+   - **光标是唯一输入**：`mentionAt(text, caret)` 从光标往前扫。Lexical 编辑器里 caret
      由 `ComposerEditor` 的 `onCaret` 统一上报（选区一变就报；旧 textarea 实现里是
      `onChange`/`onSelect`/`onClick`/`onKeyUp` 四路）；换对话（`draftKey` 变了）时 caret
      要归零，否则会在新草稿里命中一个假 token。
@@ -542,7 +542,8 @@
    「把刚才那段话拉回来当上下文」。
 
    **引用是编辑器里的行内 atom，与正文混排**（这条设计决定改过一次，别改回去）：
-   现在是富文本编辑器（Lexical，对齐 dsh 的 `dsh-message-quotes`），引用是 `QuoteNode`
+   现在是 Lexical 编辑器（**纯文本模式** `PlainTextPlugin` + 行内 decorator，对齐 dsh 的
+   `registerPlainText` 与 `dsh-message-quotes`），引用是 `QuoteNode`
    这个行内 DecoratorNode——可以插在正文任意位置、和前后文字同一段、一键删除、悬停看
    全文、主题色。**旧的实现**（输入卡顶部一排 chip + 正文留在 textarea）已经被删掉：
    那套把引用位置固定在顶部，做不到「引用一段 → 接着写 → 再引一段」这种自然写法。
@@ -558,13 +559,22 @@
      就用 `\n\n` 连接，多敲的空行不该变成连续空行）。
    - **`Enter` 发送要在 Lexical 之前接管**：`KEY_DOWN_COMMAND` 用 `COMMAND_PRIORITY_HIGH`
      注册，`@`/`/` 菜单先仲裁，`Enter`（无 Shift）才发送；Shift+Enter 交给默认换行。
+   - **挂 `PlainTextPlugin`（`@lexical/react/LexicalPlainTextPlugin`），不要改回 `RichTextPlugin`**：
+     `RichTextPlugin` 注册的 `FORMAT_TEXT_COMMAND` 会让 Ctrl/Cmd+B、I、U 在输入框里生成
+     `<strong>`/`<em>`/`<u>`，但 `$readBlocks` / `blocksToPrompt` 只投影纯文本——发出去的
+     prompt 没有加粗，造成「界面看着加粗、模型收到纯文本」的脱节（已实测复现）。
+     PlainTextPlugin 下 `Shift+Enter` 插 `<br>`（`LineBreakNode`）：段内 `<br>` 在纯文本
+     投影里占 **1** 个 `\n`，只有引用（`QuoteNode`）两侧和段落之间的文本块才按 `\n\n`
+     分隔；光标读写统一走 `$plainSegments()`（`$insertTextAtSelection` 在 update 内用
+     `plainCaretOfState()` 读回插入后光标，不用「插入前下标 + 长度」估算，否则引用后
+     插入会漏算新增的 `\n\n` 而把光标拉回插入文本之前）。
    - **粘贴只认纯文本，不能走 Lexical 的富文本粘贴**（用户报的「复制粘贴
      `xmanrui/dsh-im` 后，后续文本变成宋体」）：从回答正文复制行内代码时，剪贴板
      HTML 带着 `<code>` 或 `font-family: ui-monospace…` 的内联样式；Lexical 会把
      `<code>` 还原成 TextNode 的 IS_CODE 格式、把字体写进 style，输入框按全局
      `code { font-family: ui-monospace… }` 渲染，随后敲的中文继承其 CJK 回退（Windows
      上是宋体）。输入框只有「纯文本 + 引用 atom」，没有富文本语义，所以 `Bridge` 用
-     `PASTE_COMMAND` + `COMMAND_PRIORITY_HIGH` 抢在 RichTextPlugin 之前取
+     `PASTE_COMMAND` + `COMMAND_PRIORITY_HIGH` 抢在 PlainTextPlugin 之前取
      `text/plain`（只有 HTML 时剥成 textContent）直接 `insertRawText`；带文件的粘贴
      仍返回 false 交给 root 的 `onPasteFiles`。
    - **键盘回调走 ref，effect 只依赖 `editor`**：`onKey`/`onChange` 在调用方是内联箭头，

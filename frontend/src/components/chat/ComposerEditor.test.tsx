@@ -1,10 +1,13 @@
-// 富文本编辑器（`ComposerEditor`）的行为测试：正文与引用**混排**是本次改造的核心，
-// 这里把它钉住。
+// 输入框编辑器（`ComposerEditor`）的行为测试：正文与引用**混排**、输入框本身**纯文本**，
+// 这里把它们钉住。
 //
 // 为什么这些用例重要：坑库 conversation-flow 规则 35 原本写着「不要退回到把 `> `
 // 插进 textarea」，本轮反过来——引用改为 Lexical 的行内 atom。那条规则的前提（引用
 // 固定在输入框顶部、与正文分属两个存储）已经不存在，所以下面的断言就是新的约定：
 // 引用落在光标处、与前后文字同一段、按阅读顺序展开成 Markdown。
+// 同时编辑器挂的是 **PlainTextPlugin**（对齐 DSH 的 `registerPlainText`），不挂
+// RichTextPlugin：Ctrl/Cmd+B、I、U 不能产出 `<strong>` 等富文本节点，否则「输入框里
+// 看着加粗、发出去却丢格式」。
 import { describe, expect, it } from "vitest";
 import { act, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
@@ -216,5 +219,95 @@ describe("ComposerEditor 粘贴", () => {
     expect(ed.getText()).toBe("前面 后面");
     expect(document.querySelector("code")).toBeNull();
     expect(document.querySelector('[style*="font-family"]')).toBeNull();
+  });
+});
+
+/**
+ * 像真实用户把光标点到末尾那样设置 **DOM Selection** 并聚焦编辑器。
+ *
+ * 不能用命令式句柄 `ed.setCaret()`：它刻意带 `skip-dom-selection`（不改 DOM 选区），
+ * 而原生 keydown 进 Lexical 时会按 DOM Selection 重新同步选区——不同步 DOM Selection
+ * 的话，keydown 会把刚设好的光标读回 0。
+ */
+function placeDomCaretAtEnd(el: HTMLElement): void {
+  el.focus();
+  const textNode = el.querySelector("[data-lexical-text]")?.firstChild ?? el.firstChild ?? el;
+  const sel = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(textNode, textNode.nodeType === Node.TEXT_NODE ? (textNode.textContent?.length ?? 0) : 0);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  // 同步触发一次 selectionchange，让 Lexical 把选区收进 EditorState。
+  document.dispatchEvent(new Event("selectionchange"));
+}
+
+describe("ComposerEditor 纯文本约束（不加粗等富文本格式）", () => {
+  it("Ctrl/Cmd + B / I / U 都不产生加粗、斜体、下划线节点", async () => {
+    for (const key of ["b", "i", "u"]) {
+      for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+        const { container, ed } = setupFromBlocks([{ kind: "text", text: "hello" }]);
+        const el = container.querySelector('[role="textbox"]') as HTMLElement;
+        placeDomCaretAtEnd(el);
+        await act(async () => {
+          el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...mod }));
+          await Promise.resolve();
+        });
+        act(() => {
+          ed.insertText(" world");
+        });
+        expect(container.querySelector("strong")).toBeNull();
+        expect(container.querySelector("em")).toBeNull();
+        expect(container.querySelector("u")).toBeNull();
+        expect(container.querySelector("code")).toBeNull();
+        expect(ed.getText()).toBe("hello world");
+      }
+    }
+  });
+
+  it("Shift+Enter 的段内换行是 1 个字符：插字、读光标、写光标三者口径一致", async () => {
+    // PlainTextPlugin 的 Shift+Enter 插 `<br>`（LineBreakNode）。若把它当成一个新正文块
+    // 去加 `\n\n` 分隔符，光标下标就会多出几个字符、`@` token 检测随之错位。
+    const { container, ed } = setupFromBlocks([{ kind: "text", text: "ab" }]);
+    const el = container.querySelector('[role="textbox"]') as HTMLElement;
+    placeDomCaretAtEnd(el);
+    await act(async () => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", shiftKey: true }));
+      await Promise.resolve();
+    });
+    expect(container.querySelector("br")).not.toBeNull();
+    expect(ed.getText()).toBe("ab\n");
+    expect(ed.getCaret()).toBe(3);
+
+    act(() => {
+      ed.insertText("cd");
+    });
+    expect(ed.getText()).toBe("ab\ncd");
+    expect(ed.getCaret()).toBe(5);
+
+    act(() => {
+      ed.setCaret(3);
+    });
+    expect(ed.getCaret()).toBe(3);
+  });
+
+  it("片段以 <br> 开头时，setCaret 落在换行符前后都能原样读回", async () => {
+    // 段落开头就是 Shift+Enter：子节点是 [<br>, TextNode("ab")]。<br> 不是 TextNode，
+    // 若把它前后的位置都塞给后面的 TextNode，偏移会多算 1。
+    const { container, ed } = setupFromBlocks([{ kind: "text", text: "a" }]);
+    const el = container.querySelector('[role="textbox"]') as HTMLElement;
+    placeDomCaretAtEnd(el);
+    await act(async () => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", shiftKey: true }));
+      await Promise.resolve();
+    });
+    expect(ed.getText()).toBe("a\n");
+    expect(ed.getText().length).toBe(2);
+    for (const pos of [0, 1, 2]) {
+      act(() => {
+        ed.setCaret(pos);
+      });
+      expect(ed.getCaret()).toBe(pos);
+    }
   });
 });

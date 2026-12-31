@@ -1,10 +1,16 @@
-// 输入框的富文本编辑器：正文与引用芯片**混排**在同一段里。
+// 输入框编辑器：**纯文本**正文与引用芯片（行内 decorator）**混排**在同一段里。
 //
 // 为什么不再是 textarea（旧的实现见 git 历史，坑库 conversation-flow 规则 35 记着
 // 当初为什么选 textarea + 顶部 chip）：那套把引用画在输入卡顶部、与正文分开存，
 // 位置固定在顶部，无法「引用一段 → 接着写 → 再引一段」这种自然写法。对齐 dsh 的
 // 做法是**引用当行内 atom**，所以编辑区必须是真正的编辑器而不是 textarea——textarea
 // 只有一种颜色、没有节点，做不到「和一个彩色芯片混排」。
+//
+// 注意「用 Lexical + decorator」不等于「富文本输入」：这里挂的是 **PlainTextPlugin**
+// （内部 `registerPlainText`，与 DSH 的 `registerPlainText` 一致），不是 `RichTextPlugin`。
+// `RichTextPlugin` 会注册 `FORMAT_TEXT_COMMAND` 并接管富文本拖放/剪贴板导入，导致
+// Ctrl/Cmd+B、I、U 在输入框里打出 `<strong>`/`<em>`/`<u>`，而发出去的 prompt
+// （`$readBlocks` 只读纯文本）并没有加粗——界面所见与发给模型的内容不一致。
 //
 // ## 为什么用 Lexical 而不是手写 contentEditable
 //
@@ -22,9 +28,9 @@
 //
 // ## 几处必须说清的边界
 //
-// - **Enter 的默认行为要自己接管**：Lexical 的 RichTextPlugin 默认在 Enter 时插
-//   新段落。这里 `Enter`（无 Shift）是「发送」，所以要先 `preventDefault` 再调
-//   `onSubmit`；Shift+Enter 才让它走默认的换行。
+// - **Enter 的默认行为要自己接管**：Lexical 的纯文本插件在 Enter 时插换行（`<br>`）。
+//   这里 `Enter`（无 Shift）是「发送」，所以要先 `preventDefault` 再调 `onSubmit`；
+//   Shift+Enter 才让它走默认的换行。
 // - **`keydown` 要在 Lexical 之前仲裁**：`@` 菜单开着时 ↑↓/Tab/Enter/Esc 归它，
 //   不能让 Lexical 先动光标（顺序反了会出现「菜单选了上一条、光标也移了一行」）。
 // - **提案的新文本不要走 `value` 比对**：程序化插入（`@` 选中、斜杠命令、右侧栏
@@ -59,7 +65,7 @@ import {
 import { LexicalComposer } from "@lexical/react/LexicalComposer";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable";
 import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
-import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
+import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
 import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { QuoteNode, $createQuoteNode, $isQuoteNode, QuoteRemoveSink } from "./QuoteNode";
@@ -260,28 +266,19 @@ export function $insertQuoteAtSelection(text: string): void {
 }
 
 /**
- * 在光标处插入纯文本（`@` 路径、斜杠命令），**插入后把光标停在片段之后**。
+ * 在光标处插入纯文本（`@` 路径、斜杠命令）。
  *
- * 光标必须显式挪。踩过两次：
- * 1. `Selection.insertText` 之后 Lexical 不保证把选区留在新文本末尾——实测插入完
- *    DOM 选区是 `anchorOffset = 0`（在插入内容**之前**），连点两次「引用到对话」
- *    的第二段就插到第一段前面去（用户报的「顺序反了」）；
- * 2. 调用方（`insertAtCaret`）紧接着读 `getCaret()` 决定下一次插哪儿，读到 0 就
- *    把下一段插到开头。
- *
- * 所以这里自己控制：先算出「插入点的纯文本下标」，插入，再把选区设到「插入点 +
- * 片段长度」。
+ * **返回插入后的纯文本光标下标**：`insertText` 内部已经调了 `textNode.selectEnd()`，
+ * 在同一个 update 里用 `plainCaretOfState()` 读回选区即可——**不要**用「插入前的
+ * plainStart + text.length」去算：引用右侧插入时，新正文会与前一个正文块之间多出
+ * `\n\n`（2 个字符），插入前选区读到的又是引用左侧片段末尾，用算术算出来的下标会
+ * 少 2、把光标拽回刚插入文本的开头（实测 `insertQuote` 后 `insertText` 停在 4 而不是 6）。
  */
 export function $insertTextAtSelection(text: string): number | null {
   const selection = $getRangeSelectionOrTrailing();
   if (!$isRangeSelection(selection)) return null;
-  const start = $textOffsetOfSelection();
   selection.insertText(text);
-  // 返回「插入点 + 片段长度」而不是自己设光标：同一次 update 内设会被 `insertText`
-  // 之后的规范化覆盖（DOM 上 `anchorOffset` 归到 0），必须由调用方在**下一次**
-  // update 里设。返回值的写法同时避免了模块级可变状态——那在多实例/多测试并发时
-  // 会互相污染（实测：同一文件里前一个用例的残留让后一个用例断言失败）。
-  return start + text.length;
+  return plainCaretOfState();
 }
 
 /**
@@ -293,11 +290,6 @@ export function $insertTextAtSelection(text: string): number | null {
 function $getRangeSelectionOrTrailing() {
   const selection = $getSelection();
   return $isRangeSelection(selection) ? selection : $ensureTrailingSelection();
-}
-
-/** 当前光标在整篇纯文本里的下标（按 `blocksToPrompt` 那套展开口径）。 */
-function $textOffsetOfSelection(): number {
-  return plainCaretOfState();
 }
 
 /**
@@ -731,8 +723,8 @@ function Bridge({
   // 还原成 TextNode 的 IS_CODE 格式、把字体写进 inline style——输入框里按全局
   // `code { font-family: ui-monospace, … }` 渲染，紧接着敲的中文继承了这段等宽字体
   // 的 CJK 回退（Windows 上是宋体）。而输入框只存「纯文本 + 引用 atom」，没有任何
-  // 富文本语义，所以这里抢在 RichTextPlugin（COMMAND_PRIORITY_EDITOR）之前直接
-  // `insertRawText`，格式一点都进不来。
+  // 富文本语义，所以这里抢在 PlainTextPlugin（COMMAND_PRIORITY_EDITOR）之前直接
+  // `insertRawText`（同时保留「只有 HTML、没有 text/plain」时剥成 textContent 的兜底）。
   //
   // 带文件的粘贴不拦：返回 false 让 root 上的 paste 监听交给 `onPasteFiles`（截图等）。
   useEffect(() => {
@@ -775,76 +767,109 @@ function Bridge({
 }
 
 /**
+ * 把整篇内容拆成**非空文本片段序列**：与 `$readBlocks` 产出的 text 块一一对应——
+ * 段落边界与 `QuoteNode` 都会切开一个文本片段，而连续的相邻非引用子节点
+ * （多个 `TextNode`、`LineBreakNode` 换行符 `<br>`）属于**同一个**文本片段。
+ *
+ * 因为 `$readBlocks` 只推非空 text 块、`blocksText` 用 `\n\n` 把它们接起来，
+ * 第 i 个非空片段在 `blocksText` 里的起点 = 前面所有非空片段长度 + 2 × i。
+ * 片段之间那段 `\n\n` 落在 DOM 的引用节点（或跨段落空隙）上，不对应任何子节点字符。
+ */
+interface PlainSegment {
+  top: ElementNode;
+  /** 在该段落 `getChildren()` 里的起止子节点下标（含头不含尾）。 */
+  startIndex: number;
+  endIndex: number;
+  length: number;
+  plainStart: number;
+}
+
+function $plainSegments(): PlainSegment[] {
+  const segs: PlainSegment[] = [];
+  let nextStart = 0;
+  const pushText = (top: ElementNode, children: readonly LexicalNode[], start: number, end: number) => {
+    if (end <= start) return;
+    const length = children.slice(start, end).reduce((n, c) => n + c.getTextContent().length, 0);
+    if (length === 0) return;
+    segs.push({ top, startIndex: start, endIndex: end, length, plainStart: nextStart });
+    nextStart += length + 2;
+  };
+  for (const top of $getRoot().getChildren()) {
+    if (!$isElementNode(top)) continue;
+    const children = top.getChildren();
+    let start = 0;
+    for (let i = 0; i < children.length; i += 1) {
+      if ($isQuoteNode(children[i])) {
+        pushText(top, children, start, i);
+        start = i + 1;
+      }
+    }
+    pushText(top, children, start, children.length);
+  }
+  return segs;
+}
+
+/**
  * 光标在**纯文本**里的下标（供 `@` token 检测）。
  *
  * 必须在 `editor.getEditorState().read(...)` **内部**调用（它直接读 `$getSelection()`）。
  * 外面包了一层 `plainCaret(editor)` 给命令式句柄用。
  *
- * **口径必须与 `blocksText` 一致：引用节点不计入长度。** `mentionAt(text, caret)`
- * 里的 `text` 是 `blocksText(value)`（只有正文，引用展开的 `> ` 块不在里面）。
- * 这里若按 `getTextContent()` 累加，引用会把后面的正文全部往后推——实测
- * 「正文 + 引用 + 正文」时 caret 停在 2 而正文长度是 5，`@` 补全据此判 token
- * 会落到错误位置（在引用前后打字尤其明显）。
+ * **口径必须与 `blocksText` 一致：引用节点不计入长度，相邻非空文本片段之间补 `\n\n`（2 字符）。**
+ * 段内相邻文本节点与 `<br>`（`LineBreakNode`）同属一个文本块，`<br>` 计 1 个 `\n`，
+ * **不能**在相邻子节点之间补 `\n\n`（那样 `Shift+Enter` 后下标会多出几个字符）。
  */
 function plainCaretOfState(): number {
   const selection = $getSelection();
   if (!$isRangeSelection(selection)) return 0;
   const anchor = selection.anchor;
   const node = anchor.getNode();
+  const top = $isElementNode(node) ? node : node.getParent();
+  if (top === null) return 0;
+  const segs = $plainSegments();
+  const children = top.getChildren();
+  const anchorIndex = anchor.type === "element"
+    ? Math.min(anchor.offset, children.length)
+    : children.findIndex((c) => c.getKey() === node.getKey());
 
-  /**
-   * 一段里的正文字数（跳过引用）。与 `blocksText` 的口径一致。
-   */
-  const textLen = (top: LexicalNode): number => {
-    if (!$isElementNode(top)) return 0;
-    return top.getChildren().reduce((n, c) => n + ($isQuoteNode(c) ? 0 : c.getTextContent().length), 0);
-  };
-
-  // 先算出「光标之前有多少正文字符」，再补上正文块之间的空行（`blocksText` 用
-  // `\n\n` 连接正文块）。**只有非空的正文块才参与连接**：纯引用段落不出现在
-  // `blocksText` 里，不能给它占一个分隔符（实测差了正好 2 —— 就是给引用块多记的
-  // 那一个 `\n\n`）。
-  let acc = 0;
-  let textBlocksSeen = 0;
-  for (const top of $getRoot().getChildren()) {
-    const len = textLen(top);
-    if (top.getKey() === node.getKey() || top === node.getParent()) {
-      // 本段：按子节点顺序走，正文记长度、引用记「块边界」（`$readBlocks` 会把
-      // 「文本 + 引用 + 文本」拆成三个块，`blocksText` 于是用 `\n\n` 连接两个
-      // 正文块）。走到光标所在子节点就停。
-      let inside = 0;
-      let localBlocks = 0; // 本段内光标之前出现过的正文块数
-      if ($isElementNode(top)) {
-        const children = top.getChildren();
-        // 元素级偏移时只走前 offset 个子节点；文本节点时走到它自己。
-        const limit = top.getKey() === node.getKey() ? Math.min(anchor.offset, children.length) : children.length;
-        for (let i = 0; i < limit; i += 1) {
-          const c = children[i]!;
-          if (c.getKey() === node.getKey() && top !== node) {
-            // 光标就在这个文本节点里：加上它内部的偏移
-            if (!$isQuoteNode(c)) {
-              if (localBlocks > 0) inside += 2; // 与上一段正文之间的空行
-              inside += anchor.offset;
-              localBlocks += 1;
-            }
-            break;
-          }
-          if ($isQuoteNode(c)) continue;
-          if (localBlocks > 0) inside += 2;
-          inside += c.getTextContent().length;
-          localBlocks += 1;
-        }
+  for (const seg of segs) {
+    if (seg.top.getKey() !== top.getKey()) continue;
+    if (anchor.type === "text") {
+      if (anchorIndex >= seg.startIndex && anchorIndex < seg.endIndex) {
+        return seg.plainStart + plainLengthRange(children, seg.startIndex, anchorIndex) + anchor.offset;
       }
-      acc += inside;
-      break;
+      if (anchorIndex < seg.startIndex) break;
+      continue;
     }
-    if (len > 0) {
-      if (textBlocksSeen > 0) acc += 2;
-      acc += len;
-      textBlocksSeen += 1;
+    // 元素级选区：offset = k 表示「光标在第 k 个子节点**之前**」。
+    // 片段之间隔着引用节点，所以 `endIndex`（引用左边界）与下一片段的 `startIndex`
+    // （引用右边界）**永不相等**，两侧光标各归各位、天然可逆：
+    // - seg.startIndex < k < seg.endIndex：片段内部；
+    // - k == seg.startIndex：片段起点 `seg.plainStart`（紧跟引用时含前面的 `\n\n`）；
+    // - k == seg.endIndex：片段末尾（紧跟引用或段落末尾时）。
+    if (anchor.offset > seg.startIndex && anchor.offset < seg.endIndex) {
+      return seg.plainStart + plainLengthRange(children, seg.startIndex, anchor.offset);
+    }
+    if (anchor.offset === seg.startIndex) {
+      return seg.plainStart;
+    }
+    if (anchor.offset === seg.endIndex) {
+      return seg.plainStart + seg.length;
     }
   }
-  return acc;
+  // 段落内没有命中任何片段（纯引用 / 空段落）：落到它前面最近一个片段末尾。
+  let fallback = 0;
+  for (const seg of segs) {
+    if (seg.top === top || seg.top.isBefore(top)) fallback = seg.plainStart + seg.length;
+    else break;
+  }
+  return fallback;
+}
+
+function plainLengthRange(children: readonly LexicalNode[], from: number, to: number): number {
+  let n = 0;
+  for (let i = from; i < to; i += 1) n += children[i]!.getTextContent().length;
+  return n;
 }
 
 /** 句柄用的版本：自己开一次 read。 */
@@ -883,66 +908,66 @@ function setPlainCaret(editor: LexicalEditor, target: number): void {
 }
 
 /**
- * `setPlainCaret` 的**状态内**版本：在 `editor.update` / `editorState.read` 回调里直接调。
- *
- * 定位口径与 `plainCaretOfState()` 严格对齐（段落之间按 2 个字符的换行计），所以
- * 设进去的下标读回来是同一个数。
- */
-/**
  * 把光标放到「整篇纯文本的第 target 个字符」。
  *
  * 口径与 `plainCaretOfState()` / `blocksText` 严格对齐：**引用节点不计入长度**，
- * 段落之间按 2 个字符（空行）计。所以设进去的下标读回来是同一个数。
+ * 非空正文块之间按 2 个字符（空行 `\n\n`）计、块内 `<br>` 按 1 个字符（`\n`）计，
+ * 所以设进去的下标读回来是同一个数。
  *
- * **必须按子节点逐个走，不能「取段里第一个文本节点」**：一段可以是
- * 「文本 + 引用 + 文本」（引用是行内 atom，用户完全可能在引用前后都打字）。取第一个
- * 文本节点的话，`target` 落在引用之后时就只能在**第一个**文本节点里截断，
- * 甚至把光标锚到引用节点上（元素级偏移）——`plainCaretOfState` 读到的是「引用之前」
- * 的位置，`@` 补全据此判 token 直接落空（实测：引用后敲 `@` 菜单弹不出来）。
+ * **必须按片段内的子节点逐个走，不能「取段里第一个文本节点」**：一段可以是
+ * 「文本 + 引用 + 文本」（引用是行内 atom，用户完全可能在引用前后打字）。只认第一个
+ * 文本节点会把引用之后的光标锚回引用前面（`@` 补全据此判 token 直接落空）。
  */
 function $setPlainCaretInState(target: number): void {
+  const segs = $plainSegments();
   const tops = $getRoot().getChildren().filter($isElementNode);
   if (tops.length === 0) return;
   const selection = $createRangeSelection();
-  /** 一段里的正文字数（跳过引用），与 `blocksText` 一致。 */
-  const lenOf = (top: ElementNode) =>
-    top.getChildren().reduce((n, c) => n + ($isQuoteNode(c) ? 0 : c.getTextContent().length), 0);
+  const commit = () => $setSelection(selection);
 
-  let acc = 0;
-  let textBlocksSeen = 0;
-  let placed = false;
-  for (const top of tops) {
-    const len = lenOf(top);
-    const isLast = top === tops[tops.length - 1];
-    // 正文块之间补空行（与 `plainCaretOfState` / `blocksText` 同一口径）。
-    if (len > 0 && textBlocksSeen > 0) acc += 2;
-    if (target <= acc + len || isLast) {
-      const local = Math.max(0, Math.min(target - acc, len));
+  if (segs.length === 0) {
+    const last = tops[tops.length - 1]!;
+    const size = last.getChildrenSize();
+    selection.anchor.set(last.getKey(), size, "element");
+    selection.focus.set(last.getKey(), size, "element");
+    commit();
+    return;
+  }
+
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i]!;
+    const segEnd = seg.plainStart + seg.length;
+    if (target <= segEnd || i === segs.length - 1) {
+      // 落在两个非空片段之间的 `\n\n` 分隔区时：停在上一片段末尾（稳定的真实光标位置）。
+      const local = Math.max(0, Math.min(target - seg.plainStart, seg.length));
+      const children = seg.top.getChildren();
       let seen = 0;
-      for (const child of top.getChildren()) {
-        if ($isQuoteNode(child)) continue; // 引用不占正文位置
+      for (let j = seg.startIndex; j < seg.endIndex; j += 1) {
+        const child = children[j]!;
         const size = child.getTextContent().length;
-        if (local <= seen + size) {
+        if ($isTextNode(child) && local <= seen + size) {
           selection.anchor.set(child.getKey(), local - seen, "text");
           selection.focus.set(child.getKey(), local - seen, "text");
-          placed = true;
-          break;
+          commit();
+          return;
+        }
+        // `<br>`（LineBreakNode）不是 TextNode：落在它前后的位置时用段落上的元素级
+        // 偏移表达（`offset` = 第 offset 个子节点之前），`plainCaretOfState` 读回同一值。
+        if (!$isTextNode(child) && local === seen) {
+          selection.anchor.set(seg.top.getKey(), j, "element");
+          selection.focus.set(seg.top.getKey(), j, "element");
+          commit();
+          return;
         }
         seen += size;
       }
-      if (!placed) {
-        // 段里没有文本节点（只有引用 / 空段）：落到段末的元素级位置。
-        const size = top.getChildrenSize();
-        selection.anchor.set(top.getKey(), size, "element");
-        selection.focus.set(top.getKey(), size, "element");
-      }
-      placed = true;
-      break;
+      // 片段末尾紧跟着 `<br>` 或全是 `<br>` 时：落到片段末尾的元素级位置。
+      selection.anchor.set(seg.top.getKey(), seg.endIndex, "element");
+      selection.focus.set(seg.top.getKey(), seg.endIndex, "element");
+      commit();
+      return;
     }
-    acc += len;
-    if (len > 0) textBlocksSeen += 1;
   }
-  $setSelection(selection);
 }
 
 /**
@@ -1013,7 +1038,7 @@ export function ComposerEditor({
   return (
     <LexicalComposer initialConfig={initialConfig}>
       <div className="composer-editor relative w-full">
-        <RichTextPlugin
+        <PlainTextPlugin
           contentEditable={
             <ContentEditable
               className="composer-editable chat-text w-full bg-transparent px-1 leading-6 text-ink outline-none"

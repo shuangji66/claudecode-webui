@@ -156,7 +156,7 @@ src/
   lib/selectionQuote.ts 选中正文 → 引用 chip（`> ` 摘要/全文/序列化）+ 用户消息里的引用识别（纯函数）
   lib/composerValue.ts 输入框的混排内容模型：草稿 ↔ block 序列 ↔ 发出去的 prompt（纯函数）。
                        引用**与正文混排**（行内 atom），不再是挂在输入卡顶部的独立列表
-  test/composerInput.ts 输入框的测试辅助：在富文本编辑器里打字/插引用/放光标/按键。
+  test/composerInput.ts 输入框的测试辅助：在 Lexical 输入框里打字/插引用/放光标/按键。
                        走编辑器自己的命令式接口（与产品中程序化插入同一条路径），
                        因为 jsdom 走不通真实的 contentEditable 输入链路
   lib/commands.ts      输入框 `/` 指令补全：查询串判定 + 前缀优先排序 + 指令/技能分段（纯函数）
@@ -214,7 +214,7 @@ src/
                          只认 `data-quote-source` 里的选区；引用落到 store 的 quoteRequest）
                        / QuoteChip（那一枚引用芯片：品牌色摘要 + 悬停/点击看全文 + 删除键。
                          `inline` 变体是它作为**编辑器行内 atom** 的形态，与前后文字同排）
-                       / ComposerEditor（输入框的富文本编辑器：Lexical 一个 decorator 节点
+                       / ComposerEditor（输入框编辑器：Lexical `PlainTextPlugin`（纯文本，无加粗等格式）+ 一个 decorator 节点
                          = 一枚引用。正文与引用**混排**，引用插在光标处。Enter 发送、
                          Shift+Enter 换行；`@`/`/` 菜单的键盘仲裁先于编辑器）
                        / QuoteNode（行内引用节点：`isInline()`、`exportJSON` 带原文、
