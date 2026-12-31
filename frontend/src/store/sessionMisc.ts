@@ -41,12 +41,7 @@ export function pruneConversationPatches(now: number) {
 }
 
 /**
- * 归档时丢掉这条对话的待发送队列。
- *
- * 后端归档会结束进程，队列里那几条**再也不会被发出去**：自动发送只由「本轮正常
- * 结束的 result」触发，而这个进程已经没有下一轮了。留着它们的话，用户取消归档
- * 重开对话时会看见一屏从没发出去的旧消息，点箭头也只会发到一条刚起的会话里——
- * 那是另一条时间线。清掉并在有内容时提一句，别让它静默消失。
+ * 归档时清掉本地镜像并提示（服务端在归档路由里同时清空并持久化 `queued_prompts.json`）。
  */
 export function dropArchiveQueue(id: string) {
   const state = appStore.getState();

@@ -7,7 +7,7 @@ import { refreshSubagentUsage } from "../historyAttach";
 import { reconcileLive, sessionLiveOnServer , withTimeout } from "../liveReconcileStore";
 import { resolveNewChatMode } from "../newChatModeSync";
 import { dropAskDrafts, upsertConversation } from "../sessionMisc";
-import { autoFlushArmed, historyPromises, hydrated, restartPromises, resumePromises, runtimeBoxes, runtimeCounters, scheduleFlushRetry, spawnPromises } from "../sessionRuntime";
+import { historyPromises, hydrated, restartPromises, resumePromises, runtimeBoxes, runtimeCounters, spawnPromises } from "../sessionRuntime";
 import { newerUsage, runningNow } from "../sessionSync";
 import { clients } from "../wsRegistry";
 
@@ -338,6 +338,7 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
       }
       if (seq !== runtimeCounters.openSeq) return false;
       get().setActive(id);
+      void get().loadQueued(id);
       // 打开 = 一次最近打开（后端 `touch` 只刷新 `last_active`，即「默认恢复哪一条」）。
       // **它不推进侧栏那一行的时间**：那条时间由 `last_message_at` 决定，只有用户真的
       // 发了消息才动。所以打开一条三个月前的对话，它仍然显示「3 个月前」、也仍然留在
@@ -879,11 +880,6 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
       // 两个标记互斥：站在一条真实对话上就不能再是「新对话页」。
       writeDraftNewChat(false);
       if (id) set({ newChatDraft: false });
-      // 之前因为「切走了」而没发出去的轮末投递（autoFlushArmed 还挂着），切回来补上。
-      if (id && autoFlushArmed.has(id)) {
-        scheduleFlushRetry(id, get, 300);
-        void get().flushQueued(id);
-      }
     },
 
     /**

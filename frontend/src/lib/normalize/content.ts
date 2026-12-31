@@ -115,7 +115,7 @@ export function isTurnResult(msg: unknown): boolean {
  * `[ede_diagnostic]` 诊断），只有这一个数不为 0。
  *
  * 所以凡是「这一轮是不是真结束了」的判定都要让一步：`lib/turnBounds.handoffResult`
- * （收起行）、`lib/queue.shouldFlushAfter`（待发送队列）、store 的完成标记。
+ * （收起行）、`queue_prompt_api.go`（待发送队列）、store 的完成标记。
  * 各自只看自己需要的那一面，但判据必须是这一个。
  */
 export function moreTurnsQueued(msg: unknown): boolean {

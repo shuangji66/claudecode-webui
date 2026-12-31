@@ -41,6 +41,7 @@ export function openSystemChannel(): void {
         ev.kind === "schedules.changed" ||
         // 上次被中断会话的候选变化（别的设备忽略/继续了其中几条，或本条会话开始新回合自动出列）。
         ev.kind === "turnresume.changed" ||
+        ev.kind === "queue.changed" ||
         // 模型 terminal_open 打开的 agent 终端：载荷自带对话 id，切到那条对话时补开标签。
         ev.kind === "terminal.open" ||
         // 模型通过 runtime_register 注册、或别的设备删了运行时：重拉运行时注册表。
@@ -68,6 +69,11 @@ export function openSystemChannel(): void {
       // 自动化任务同理：断线期间的增删改与投递记账都不会补推。
       void useScheduleStore.getState().load();
       void useTurnResumeStore.getState().load();
+      // 待发送队列在断线期间可能被别的设备改 / 被后端自动投递：重拉本地已知有队列或正打开的那条。
+      const active = appStore.getState().activeId;
+      const known = new Set(Object.keys(appStore.getState().queued));
+      if (active) known.add(active);
+      for (const sid of known) void appStore.getState().loadQueued(sid);
       // 断线期间的仓库变化不会有推送补上，重新连上时主动把每个订阅的仓库刷一次。
       for (const cwd of watchedGitCwds()) notifyGitChanged(cwd);
     },

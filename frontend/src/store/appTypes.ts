@@ -714,7 +714,8 @@ export interface AppState {
    * 把队首发出去。**只由「这一轮结束」的 result 事件触发**（见 applyEvent）：
    * 切对话、重连、状态变 ready 都不自动发——那会把「被中断后暂停的队列」偷偷放出去。
    */
-  flushQueued: (sid: string) => Promise<boolean>;
+  loadQueued: (sid: string) => Promise<void>;
+  clearQueued: (sid: string) => Promise<boolean>;
   interrupt: () => void;
   setPermissionMode: (mode: string) => void;
   /**

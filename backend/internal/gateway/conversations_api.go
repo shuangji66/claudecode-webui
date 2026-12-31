@@ -533,6 +533,7 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 		// 归档等价于「从当前视图收起」：顺手结束进程，避免它在后台继续占内存。
 		// 对话拥有的终端同样一起结束，与进程生命周期保持一致。
 		if *req.Archived {
+			s.dropQueueForSession(req.ID)
 			_ = s.d.Manager.Close(req.ID)
 			s.terminals.CloseConversation(req.ID)
 			s.cleanupWorktreeOnArchive(req.ID, rec)

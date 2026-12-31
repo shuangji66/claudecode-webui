@@ -116,6 +116,8 @@ export type WireEventKind =
   | "schedules.changed"
   /** 系统通道：上次中断会话的待决定列表变了，重拉一次 `/api/session/interrupted`。 */
   | "turnresume.changed"
+  /** 系统通道：某对话的待发送队列（后端持久化）变了，载荷为 `{id, items}`。 */
+  | "queue.changed"
   /** 系统通道：内置或自定义运行时清单变了，重拉一次 `/api/runtimes/registry`。 */
   | "runtimes.changed"
   /** 会话通道：模型打开了一个侧栏可见的 agent 终端（`data` 是终端 Info）。 */

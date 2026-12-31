@@ -557,6 +557,7 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		writeErr(w, "删除转录文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.dropQueueForSession(id)
 	if err := s.d.Conversations.Delete(id); err != nil {
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return

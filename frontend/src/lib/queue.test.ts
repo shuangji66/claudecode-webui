@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_QUEUED, enqueuePrompt, headPrompt, removePrompt, shouldFlushAfter, updatePrompt, type QueuedPrompt } from "./queue";
+import { MAX_QUEUED, enqueuePrompt, headPrompt, removePrompt, updatePrompt, type QueuedPrompt } from "./queue";
 
 function fill(n: number): QueuedPrompt[] {
   let q: QueuedPrompt[] = [];
@@ -54,71 +54,3 @@ describe("待发送队列", () => {
   });
 });
 
-describe("回合结束后要不要自动发下一条", () => {
-  it("正常结束才发", () => {
-    expect(shouldFlushAfter({ type: "result", subtype: "success", is_error: false })).toBe(true);
-    expect(shouldFlushAfter({ type: "result", subtype: "error_max_turns" })).toBe(true);
-  });
-
-  it("被中断不发：用户按 Esc 是停手，替他接着发等于替他决定继续", () => {
-    expect(shouldFlushAfter({ type: "result", subtype: "interrupted" })).toBe(false);
-    expect(shouldFlushAfter({ type: "result", subtype: "user_interrupt" })).toBe(false);
-  });
-
-  // 有的 CLI 版本中断时 result 仍是 is_error=false，只带一段内部诊断；
-  // 而且诊断在 errors 数组里（result.result 根本不存在）。
-  it("带中断诊断的 result 同样不发", () => {
-    expect(
-      shouldFlushAfter({
-        type: "result",
-        subtype: "success",
-        result: "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null",
-      }),
-    ).toBe(false);
-    expect(
-      shouldFlushAfter({
-        type: "result",
-        subtype: "error_during_execution",
-        errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"],
-      }),
-    ).toBe(false);
-  });
-
-  it("出错不发：再灌消息只会把错误叠起来", () => {
-    expect(shouldFlushAfter({ type: "result", subtype: "success", is_error: true })).toBe(false);
-  });
-
-  // 实测（2.1.337）：插话打断本轮时 CLI 发的 result 是
-  // `subtype:error_during_execution` + `is_error:true` + `queued_turn_count:1`；
-  // 插话落在工具调用之间（被吸收）时是 `subtype:success` + `is_error:false` + `queued_turn_count:1`
-  // ——后者只按上面几条判**会被当成正常结束**，把我们的队首插到 CLI 那条消息前面。
-  it("CLI 那边还排着消息时不发：这两轮还没跑完", () => {
-    expect(
-      shouldFlushAfter({
-        type: "result",
-        subtype: "error_during_execution",
-        is_error: true,
-        terminal_reason: "aborted_streaming",
-        queued_turn_count: 1,
-      }),
-    ).toBe(false);
-    // 被吸收的那种形状：只看 is_error / subtype 会误判成「正常结束」。
-    expect(
-      shouldFlushAfter({
-        type: "result",
-        subtype: "success",
-        is_error: false,
-        terminal_reason: "aborted_tools",
-        queued_turn_count: 1,
-      }),
-    ).toBe(false);
-    // 队列数是 0 / 缺席：照旧按其余判据走。
-    expect(shouldFlushAfter({ type: "result", subtype: "success", is_error: false, queued_turn_count: 0 })).toBe(true);
-  });
-
-  it("非 result（流式增量、assistant、tool_progress）不触发", () => {
-    expect(shouldFlushAfter({ type: "assistant" })).toBe(false);
-    expect(shouldFlushAfter({ type: "stream_event" })).toBe(false);
-    expect(shouldFlushAfter(null)).toBe(false);
-  });
-});

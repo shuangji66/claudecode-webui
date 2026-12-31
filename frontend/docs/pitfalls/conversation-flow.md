@@ -260,8 +260,8 @@
     只由「本轮正常结束的 result」触发，那几条再也不会发出去——留着的话取消归档重开时
     会看见一屏从没发出去的旧消息。丢掉时 `showToast` 说一声，不能静默消失。
 
-24. **回合进行中的消息走「待发送」队列，不许直接写 stdin 之外的地方**（`lib/queue.ts` +
-    `store.queued`）：插话要带 **`priority: "now"`**（`sendPrompt` 的第 4 个参数）——只写裸
+24. **回合进行中的消息走「待发送」队列**（后端 `queueprompt` 持久化队列，前端 `lib/queue.ts` +
+    `store.queued` 镜像）：插话要带 **`priority: "now"`**（`sendPrompt` 的第 4 个参数）——只写裸
     user 帧的话 CLI 按默认的 next 处理，要等本轮工具收尾，看起来跟排队一样（「插话没生效」
     就是这么来的）。**忙时 Enter / 发送按钮投递哪一档由「繁忙时的发送行为」决定**
     （`lib/busyEnter.resolveBusySubmit`，设置 → 通用里那一行，对齐 DSH 的 composer-enter）：
@@ -334,10 +334,10 @@
     里删除键那一条。**别按「焦点在不在编辑器里」分支**：用户实测过「点输入框聚焦但不
     打字，照样要两次」，那条判据没有区分度。
 
-    投递时机由 store 决定：**只有「本轮正常结束的 `result`」发队首**（判定在
-    `lib/queue.shouldFlushAfter`），被中断/出错时留在队列里；`session.state ready`、切对话、
-    重连都**不**触发——那会在用户按 Esc 之后偷偷把消息发出去。队列跟着对话走（`queued[sid]`），
-    上限 `MAX_QUEUED`（8 条；队列项在内存里、刷新即丢；附件字节在服务端，见坑库 queue-interject）。
+    投递时机由**后端**决定：**只有「本轮正常结束的 `result`」发队首**（`queue_prompt_api.go` 的
+    `shouldDeliverQueuedAfter`），被中断/出错时留在队列里；切对话、重连都不触发。
+    队列持久化在后端 `<dataDir>/queued_prompts.json`（上限 `MAX_QUEUED` 8 条，刷新 / 关浏览器不丢），
+    前端镜像靠 `/api/queue` + 系统通道 `queue.changed` 同步。详见坑库 queue-interject。
     **输入框草稿相反**：正文按对话存 localStorage（见规则 30），重进前端还在。
 
 28. **会话起不来 ≠ 历史读不到**：`openConversation` 只读 `/api/history/transcript` 回放
@@ -452,7 +452,7 @@
     工作区分桶），**每次改动立刻落盘、不做防抖**：localStorage 同步写，几 KB 的 JSON 可以
     忽略，而防抖会在 webview 被直接杀掉时丢掉最后几个字。三条边界：
     - **只存正文与引用块**。附件清单按同一个键另存 localStorage、字节在服务端（见
-      `docs/pitfalls/queue-interject.md` 草稿附件一节）；待发送队列仍然只在内存里。
+      `docs/pitfalls/queue-interject.md` 草稿附件一节）；待发送队列已改为后端持久化（`queueprompt`）。
     - **切对话与发送清空要切断撤销栈**（对齐 DSH `commitDraft` 的 `clearHistory`）：编辑器在
       各对话间复用，撤销栈不随 `draftKey` 清掉的话，在 B 里按 Ctrl+Z 会把 A 的草稿整段撤回来，
       而 `onEditorChange` 还会把它写进 B 的草稿；发送后不切的话，Ctrl+Z 能把刚发出去的内容

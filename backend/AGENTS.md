@@ -30,6 +30,7 @@ internal/history     转录摘要 + 按 id 回放原始事件行 + 子代理旁�
 internal/project     工作目录枚举/校验、目录浏览器
 internal/workspace   授权目录 + 当前工作区（workspaces.json）
 internal/conversation 对话元数据（conversations.json：归档/置顶/删除/重命名/最近活跃）
+internal/queueprompt  待发送队列持久化（queued_prompts.json，上限 8 条；投递由 gateway/queue_prompt_api.go 在轮末正常 result 触发）
 internal/attachstore  附件字节：内容寻址（sha256）+ 按草稿键记引用，让「刷新页面之后
                      输入框里的附件还在」（清单在浏览器 localStorage）。**任何类型的附件都会**
                      在 `files/<sha>/<原名>` 建一个硬链接（`EnsureReadable` / `FileLeafName`）：

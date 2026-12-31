@@ -2,7 +2,7 @@
 
 > 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
 
-## 插话 / 待发送队列（`lib/queue.ts` + `store.queued`）
+## 插话 / 待发送队列（后端 `queueprompt` 持久化 + 后端轮末投递，前端 `lib/queue.ts` + `store.queued` 只是镜像）
 
 - **协议事实**：回合进行中往 stdin 再写一条 user 帧是被接受的，不会报错、不会丢，pipe 也不关。
   落点由帧上的两个字段决定（Agent SDK 的 `SDKUserMessage`）：
@@ -92,36 +92,34 @@
 - **正在编辑的那条要按住自动发送**（`store.setEditingQueued` + `editingQueuedId`）：这一轮结束时
   如果队首正在被编辑，跳过这次自动发送并记进 `flushPending`，编辑结束（保存或取消）再补发。
   少了这一步，用户改到一半就会被发出去——发的是**旧文本**，改动一起丢。
-- **投递规则**：一次只发队首（并发会打乱上下文顺序）。**只有「本轮正常结束的 `result`」触发
-  自动发送**（`lib/queue.shouldFlushAfter`：`is_error` 或 subtype 带 interrupt/abort/cancel 时不发）。
-  被中断 / 出错时队列留着，面板上的箭头按钮可以手动逐条发。**不要用 `session.state ready` 或
-  切对话去触发**：状态事件在 `result` 之前到达，分不清是正常结束还是中断，会把用户按 Esc 时
-  暂停的队列偷偷放出去。**`queued_turn_count > 0` 同样不发**（`moreTurnsQueued`）：CLI 手上还
-  压着用户的消息，这一轮是让位给下一条，把队首插进去就排在它前面了（见下一条）。
-- **「正常 `result` 到了就调一次 `flushQueued`」不够，必须记投递许可（`autoFlushArmed`）再重试**：
-  `flushQueued` 自己会检查 `states[sid]` 非 busy/starting，于是「`result` 到达时 ready 状态帧还在断线对齐
-  缓冲（`pendingLive`）里晚到」「`session.resync` / 迟到的 `session.replay` 把缓冲帧连同 `result` 一起丢掉，
-  只整份重放转录」都会把唯一一次投递机会吃掉、消息永远压在队列里。
-  修法（都在前端，后端 `setState(ready)` 在 `emitCLI(result)` 之前的顺序不变）：
-  - `shouldFlushAfter` 通过时先 `armFlushRetry(sid)` 记 `autoFlushArmed` 再调 `flushQueued`；
-    发不出去（busy / 编辑中 / 发送失败）就 `scheduleFlushRetry` 延迟重试，`session.state=ready`、
-    `conversation.state=ready`、`session.ready` 也都会顺手推一把。一次许可只消费队首一条（消费后
-    下一条仍等下一轮正常 `result`）；发送失败放回队首后重新 arm。
-  - **Esc / 出错绝不能被补发**：手动 `interrupt` 立刻 `clearFlushRetry`（撤销未落地的许可）；
-    resync / 迟到 replay 丢帧后的兜底 `recoverQueueAfterReplayDrop`（在 `eventActions.ts`）**先 `await`
-    `replayTranscript` 把磁盘转录合并落地**，再判「会话已非 busy、且本地消息流最后一项是
-    `transcriptTailAllowsFlush` 认可的正常 `result`」才 arm——不能用固定延时去读旧 `items`。转录尾部
-    是中断/出错的照常不发。
-  - 定时器清理挂在三处：`clearFlushRetry`（`purgeSession` / `interrupt` / 队列掏空）、`/clear`
-    换 id 走 `moveFlushRetry` 把标记搬到新 id、测试 `__resetSyncState` 统一清表清计时器。
-  - **切到别的对话后，原对话的队列照常自动发（对齐 DSH，别加回 `activeId !== sid` 拦截）**：
-    DSH 的队列在宿主 `inbox`（`agent.followup`），轮末不看用户开着哪条会话就自动开下一轮。我们的队列
-    存在前端内存（草稿存 localStorage、与 DSH 一致，不必为此把队列搬到后端），对齐的关键是投递时
-    **必须显式带目标会话**：`sendPrompt(..., { sessionId: sid })`。`sendPrompt` 默认发往 `activeId`——
-    只去掉 `activeId` 拦截而不带 `sessionId`，会把 A 排队的消息发进用户正看着的 B！同理，非当前对话的
-    投递不读也不清 `newChatMode` / `newChatPermission` 草稿档位。
-  回归：`src/store/queueSend.test.ts` 的「切到别的对话后 s1 的队首照样自动发给 s1」「result 先到时状态仍是
-  busy」「投递途中发送失败自动重试」「手动中断撤销许可」「resync 丢 result 恢复投递」用例。
+- **投递规则（后端负责，前端不再自动发）**：队列真源持久化在后端 `<dataDir>/queued_prompts.json`
+  （`internal/queueprompt` 原子写盘，上限 `MaxItems = 8`），投递由后端 `queue_prompt_api.go` 执行：
+  - **只有「本轮正常结束的 `result`」触发自动发队首**：`ObserveQueuePrompts` 在 manager 事件回调里判
+    `shouldDeliverQueuedAfter`（`!is_error`、subtype 不含 interrupt/abort/cancel、`queued_turn_count == 0`、
+    无 `[ede_diagnostic]` / `[Request interrupted by user`）。中断 / 出错 / `queued_turn_count > 0` 一律不发，
+    队列留在原地等用户点「立即发」或删掉。**Esc / 失败恢复后用户自己手动发一条新消息不算排队消息，那条新轮
+    正常结束时会照常触发队列投递**（与 DSH `resumeQueue` 后自动消费一致）。
+  - **投递不在前端做**：前端 `flushQueued` / `autoFlushArmed` 那套已全部删掉——浏览器关着、切到别的对话、
+    刷新页面，队列都不丢也不停发。后端投递通过 `sess.PromptWithAttachmentsID` 写 stdin（会话进程不在时
+    按 `conversations.json` 的 cwd/模式/权限/模型 `ResumeWithModel` / `StartFreshWithModel` 拉起，并过
+    `ensureCwdAuthorizedReal`），气泡通过 **`prompt.echo` 广播**（`RecordPromptEcho` + hub 广播）落到所有端。
+  - **先落盘 PopHead 再写 stdin**：投递失败（写 stdin 失败 / 附件字节失效）把该条 `PushHead` 放回队首，
+    并**不盲目重试**（等用户手动处理或下一次正常轮末）。
+  - **队列变化同步**：每次增删改 / 弹出 / 归档清空都通过系统通道广播 `queue.changed`（载荷 `{id, items}` 全量），
+    前端 `store.queued` 只作乐观镜像 + `queue.changed` 覆盖；打开对话（`openConversation` → `loadQueued`）与
+    系统通道重连成功时重拉。**新增系统事件三处同步**：`transport/types.ts` 的 `WireEventKind`、
+    `systemChannel.ts` 白名单、`eventActions.ts` 分支。
+  - **编辑队首时按住自动发送在后端做**（`POST /api/queue/editing`，内存 `queueEditing`）：本轮正常 result
+    撞上队首正在编辑时记 `holdTurn`，结束编辑且会话空闲时补发；**10 分钟无更新自动失效**，防止浏览器直接
+    关闭把队列永久锁死。前端 `setEditingQueued` 切到别的对话时传的是当前 `activeId` 放开，组件卸载 effect
+    同样会发空 `qid`。
+  - **「立即发」箭头走后端 `POST /api/queue/steer`**：把指定项挪到队首并弹出投递；会话当前 busy/starting 时
+    用 `PromptInterjectID`（`priority=now`），空闲时普通 prompt（与坑库「空闲点箭头不开插话合并轮」一致）。
+  - **队列里附件的引用保护**：入队时给内容地址登记 `queue:<sid>` 的 `Adopt` 引用（删队列项 / 清空 / 归档 /
+    删除对话时 `Unref`），防排队期间附件被「设置 → 附件」或草稿释放清掉导致投递时 404。归档与删除对话
+    **后端路由里直接 `dropQueueForSession`**（不依赖前端调 `clearQueued`）。`/clear` 换 id 在 `main.go`
+    连同 `NoteQueueReplaced(from, to)` 一起迁移队列和附件引用。
+
 - **「插话打断本轮」那条 `result` 与「用户按 Esc」逐字相同，只有 `queued_turn_count` 能区分**
   （实测 2.1.337；这是「插话时先闪一下『已完成』再跳回正常」那个老 bug 的真正根因）：
   - 插话落在模型正在写正文/思考时，CLI 直接中断本轮、几十毫秒后开新一轮，发的是
@@ -166,8 +164,7 @@
   `TestInterjectEscResultSettles`、`protocol_test.go` 的 `TestQueuedTurnCount`、
   `process.test.ts` 的「插话打断本轮的那条 result 带队列数」、
   `queue.test.ts` 的「CLI 那边还排着消息时不发」。
-- **队列跟着对话走**：`queued[sid]`，投递永远发给 `sid` 本身（与当前 `activeId` 无关，切到别的对话也照常轮末自动发）。上限 8 条、只在内存里
-  （刷新页面会丢）。删对话时 `purgeSession` 一并清掉。**输入框正文相反**：按对话存 localStorage
+- **队列跟着对话走且跨刷新存活**：真源在后端 `queueprompt`（`queued_prompts.json`），前端镜像 `queued[sid]` 上限 8 条、刷新后自动重拉。归档或删除对话时后端直接清空。**输入框正文相反**：按对话存 localStorage
   （`lib/drafts.ts`），重进前端还在——会话建好时把「新对话页」按工作区存的那份迁到新 id 下，
   删对话时一并清掉。
 - **草稿附件分两半存，两边都必须跟对话走**（`lib/draftAttachments.ts` + `lib/draftAttachmentStore.ts`

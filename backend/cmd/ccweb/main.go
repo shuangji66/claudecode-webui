@@ -387,6 +387,9 @@ func main() {
 		if srv == nil {
 			return
 		}
+		// 待发送队列的轮末自动投递与 closed 释放锁（必须挂在这里：在 manager 事件
+		// 回调的主链上，漏挂会导致队列只落盘、永远不会被投递）。
+		srv.ObserveQueuePrompts(sid, ev)
 		switch ev.Kind {
 		case session.KindSessionState:
 			srv.NoteSessionState(sid, ev.Data)
@@ -484,6 +487,7 @@ func main() {
 			if srv != nil {
 				srv.NoteSessionReplaced(from, to)
 				srv.NoteTurnResumeReplaced(from, to)
+				srv.NoteQueueReplaced(from, to)
 			}
 			var notify func()
 			if srv != nil {

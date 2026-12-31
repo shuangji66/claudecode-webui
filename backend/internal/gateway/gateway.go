@@ -41,6 +41,7 @@ import (
 	"ccweb/backend/internal/mcp"
 	"ccweb/backend/internal/officebin"
 	"ccweb/backend/internal/plugin"
+	"ccweb/backend/internal/queueprompt"
 	"ccweb/backend/internal/sandboxbin"
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/settings"
@@ -305,6 +306,12 @@ type Server struct {
 	// turnResume 记录回合进行中的标记，重启后用于「上次有 N 个会话被中断」提醒（只提醒，不自动跑）。
 	turnResume *turnresume.Store
 
+	// queues 是后端持久化的待发送队列（对齐 DSH inbox）：轮末正常 result 由后端投递队首。
+	queues        *queueprompt.Store
+	queueMu       sync.Mutex
+	queueInflight map[string]bool
+	queueEditing  map[string]queueEditingEntry
+
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
@@ -369,6 +376,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		s.connectorCLI.SyncSkills()
 	}
 	s.initTurnResume()
+	s.initQueuePrompts()
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
 	// 而不是启动时快照一份。unix socket 通道本来就不校验它。
 	if d.Guard != nil && d.Settings != nil {
@@ -520,6 +528,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/timeline/reports", s.authed(s.handleGetTimelineReports))
 	s.mux.HandleFunc("GET /api/conversations", s.authed(s.handleListConversations))
 	s.mux.HandleFunc("PATCH /api/conversations", s.authed(s.handlePatchConversation))
+	s.mux.HandleFunc("GET /api/queue", s.authed(s.handleListQueue))
+	s.mux.HandleFunc("POST /api/queue", s.authed(s.handleEnqueueQueue))
+	s.mux.HandleFunc("PATCH /api/queue", s.authed(s.handleUpdateQueue))
+	s.mux.HandleFunc("DELETE /api/queue", s.authed(s.handleDeleteQueue))
+	s.mux.HandleFunc("POST /api/queue/steer", s.authed(s.handleSteerQueue))
+	s.mux.HandleFunc("POST /api/queue/editing", s.authed(s.handleQueueEditing))
 	s.mux.HandleFunc("DELETE /api/conversations", s.authed(s.handleDeleteConversation))
 	// 老版本软删除留下的残骸（墓碑在、转录也还在）：历史记录页底部列出并清理。
 	s.mux.HandleFunc("GET /api/conversations/orphans", s.authed(s.handleListOrphanConversations))

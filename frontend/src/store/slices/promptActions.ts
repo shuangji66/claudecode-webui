@@ -4,7 +4,7 @@ import type { AppState, StoreSet } from "../appTypes";
 import { reconcileLive } from "../liveReconcileStore";
 import { applyBlankChatMode, resolveNewChatMode } from "../newChatModeSync";
 import { dropAskDrafts } from "../sessionMisc";
-import { autoFlushArmed, armFlushRetry, clearFlushRetry, flushPending, flushing, queueEditBox, restartPromises, runtimeBoxes, scheduleFlushRetry } from "../sessionRuntime";
+import { queueEditBox, restartPromises, runtimeBoxes } from "../sessionRuntime";
 import { clients, waitForOpen } from "../wsRegistry";
 
 import { clearAskProgress } from "../../lib/askDrafts";
@@ -12,13 +12,13 @@ import { userBubblePayload } from "../../lib/attachments";
 import { errText } from "../../lib/errors";
 import { isNewChat } from "../../lib/newChat";
 import { appendUser } from "../../lib/normalize";
-import { MAX_QUEUED, headPrompt, enqueuePrompt as pushQueued, removePrompt, updatePrompt } from "../../lib/queue";
+import { MAX_QUEUED, enqueuePrompt as pushQueued, removePrompt, updatePrompt, type QueuedPrompt } from "../../lib/queue";
 import { apiFetch } from "../../lib/runtime";
 import { type SessionMode, normalizeSessionMode } from "../../lib/sessionMode";
 import { contentItemCount } from "../../lib/titles";
 import { notePrompt } from "../liveState";
 
-export function createPromptActions(set: StoreSet, get: () => AppState): Pick<AppState, "sendPrompt" | "enqueuePrompt" | "dropQueued" | "editQueued" | "setEditingQueued" | "steerQueued" | "flushQueued" | "interrupt" | "setPermissionMode" | "switchPermissionModeAndRestart" | "stopTask" | "replyPermission"> {
+export function createPromptActions(set: StoreSet, get: () => AppState): Pick<AppState, "sendPrompt" | "enqueuePrompt" | "dropQueued" | "editQueued" | "setEditingQueued" | "steerQueued" | "loadQueued" | "clearQueued" | "interrupt" | "setPermissionMode" | "switchPermissionModeAndRestart" | "stopTask" | "replyPermission"> {
   return {
     // 返回「这条消息是否真的发出去了」：输入框据此决定要不要清空草稿。
     // 之前是 void，发送失败（WS 重连中）也照样清空，用户的提示词与附件就没了。
@@ -176,6 +176,8 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
       return true;
     },
 
+    // 队列真源在服务端（queueprompt 持久化），这里只做乐观镜像 + REST 写入；
+    // 投递（正常轮末自动发队首、失败放回）全部由后端负责，前端不再自己触发。
     enqueuePrompt: (text, attachments = [], attachmentLabel = "附件：") => {
       const id = get().activeId;
       if (!id) return false;
@@ -184,122 +186,124 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
         set({ error: `待发送最多 ${MAX_QUEUED} 条，先发掉或删掉一条` });
         return false;
       }
+      const optimistic = next[next.length - 1];
       set((s) => ({ queued: { ...s.queued, [id]: next } }));
-      // 空闲时 Enter 本来就是「发送」：入队后立刻发队首，语义与原来一致。
-      // 回合进行中 flushQueued 会自己按掉，留给回合结束事件触发。
-      if ((get().states[id] ?? "") !== "busy") void get().flushQueued(id);
+      void apiFetch<{ items?: QueuedPrompt[] }>(`/api/queue?id=${encodeURIComponent(id)}`, {
+        method: "POST",
+        body: JSON.stringify({
+          id: optimistic.id,
+          text: optimistic.text,
+          attachments: optimistic.attachments,
+          label: optimistic.label,
+        }),
+      })
+        .then((r) => {
+          if (Array.isArray(r?.items)) set((s) => ({ queued: { ...s.queued, [id]: r.items! } }));
+        })
+        .catch((e) => {
+          set((s) => ({
+            queued: { ...s.queued, [id]: (s.queued[id] ?? []).filter((q) => q.id !== optimistic.id) },
+            error: errText(e),
+          }));
+        });
       return true;
     },
 
     dropQueued: (qid) => {
       const id = get().activeId;
       if (!id) return;
-      set((s) => ({ queued: { ...s.queued, [id]: removePrompt(s.queued[id] ?? [], qid) } }));
-      if ((get().queued[id] ?? []).length === 0) clearFlushRetry(id);
+      const prev = get().queued[id] ?? [];
+      set((s) => ({ queued: { ...s.queued, [id]: removePrompt(prev, qid) } }));
+      void apiFetch<{ items?: QueuedPrompt[] }>(
+        `/api/queue?id=${encodeURIComponent(id)}&qid=${encodeURIComponent(qid)}`,
+        { method: "DELETE" },
+      ).catch((e) => {
+        set((s) => ({ queued: { ...s.queued, [id]: prev }, error: errText(e) }));
+      });
     },
 
     editQueued: (qid, text, attachments) => {
       const id = get().activeId;
       if (!id) return;
-      set((s) => ({ queued: { ...s.queued, [id]: updatePrompt(s.queued[id] ?? [], qid, text, attachments) } }));
-      if ((get().queued[id] ?? []).length === 0) clearFlushRetry(id);
+      const prev = get().queued[id] ?? [];
+      set((s) => ({ queued: { ...s.queued, [id]: updatePrompt(prev, qid, text, attachments) } }));
+      void apiFetch<{ items?: QueuedPrompt[] }>(
+        `/api/queue?id=${encodeURIComponent(id)}&qid=${encodeURIComponent(qid)}`,
+        { method: "PATCH", body: JSON.stringify({ text, ...(attachments ? { attachments } : {}) }) },
+      )
+        .then((r) => {
+          if (Array.isArray(r?.items)) set((s) => ({ queued: { ...s.queued, [id]: r.items! } }));
+        })
+        .catch((e) => {
+          set((s) => ({ queued: { ...s.queued, [id]: prev }, error: errText(e) }));
+        });
     },
 
     setEditingQueued: (qid) => {
       queueEditBox.queuedId = qid;
-      if (qid) {
-        // 记下「这次编辑是在哪条会话上开始的」：结束编辑时用户可能已经切到别的对话了。
-        queueEditBox.sessionId = get().activeId;
-        return;
+      // 结束编辑时可能已切到别的对话：必须把「放开」发给开始编辑的那条会话，别发成新对话。
+      const sid = qid ? get().activeId : (queueEditBox.sessionId ?? get().activeId);
+      if (qid) queueEditBox.sessionId = sid;
+      else queueEditBox.sessionId = null;
+      // 通知后端按住/放开队首自动投递（10 分钟无心跳自动失效，防浏览器直接关闭永久锁住队列）。
+      if (sid) {
+        void apiFetch("/api/queue/editing", {
+          method: "POST",
+          body: JSON.stringify({ id: sid, qid: qid ?? "" }),
+        }).catch(() => undefined);
       }
-      // 编辑结束：把刚才因为编辑而跳过的那一次自动发送补上。
-      //
-      // **必须补在开始编辑的那条会话上，不是此刻的 activeId**：切对话时 Composer 的
-      // 清理 effect 会在**新**对话上调用一次 `onEditingQueued(null)`，用 activeId 的话
-      // `flushPending.delete(新会话)` 删了个空，老会话那条永远留着——那一轮结束之后
-      // 队首再也不会自动发出去，用户只能手动点箭头。
-      const sid = queueEditBox.sessionId ?? get().activeId;
-      queueEditBox.sessionId = null;
-      if (!sid) return;
-      // 本轮已经拿到正常 result 的投递许可（记过 flushPending 或 autoFlushArmed）时，
-      // 结束编辑就把队首发出去；若用户已经切到别的对话，flushQueued 会留给切回时补发。
-      const pending = flushPending.delete(sid);
-      if (pending || autoFlushArmed.has(sid)) void get().flushQueued(sid);
     },
 
     steerQueued: async (qid) => {
       const id = get().activeId;
       if (!id) return false;
-      const item = (get().queued[id] ?? []).find((q) => q.id === qid);
+      const prev = get().queued[id] ?? [];
+      const item = prev.find((q) => q.id === qid);
       if (!item) return false;
-      // 先摘出队列再发：发送期间又点一次「立即插话」不该把同一条发两遍。
-      set((s) => ({ queued: { ...s.queued, [id]: removePrompt(s.queued[id] ?? [], qid) } }));
-      /**
-       * priority=now 只在这一轮确实在跑时才是「插话」。
-       *
-       * 空闲时同一个箭头按钮的文案是「发送这条 / Send this now」（Composer 按 busy 切换），
-       * 那是「中断之后逐条把队列发出去」的正常路径——它开的是**新的一轮**。
-       * 无条件标 now 的话，sendPrompt 会给这条消息打上 `interjected: true`，
-       * 结果两轮被压成一整轮（`turnsOf` / `turnSpans` 各少一格、ChatPane 的「N 轮」少一格、
-       * 计时行取到上一轮的提问时间），而「仅最终回答」那一档会按合并后的轮切，
-       * 把上一轮真正的结论藏掉。这不是启发式误判，是必然发生的逻辑错误。
-       */
-      const busy = (get().states[id] ?? "") === "busy" || (get().states[id] ?? "") === "starting";
-      const ok = await get().sendPrompt(item.text, item.attachments, item.label, busy ? { priority: "now", sessionId: id } : { sessionId: id });
-      if (!ok) set((s) => ({ queued: { ...s.queued, [id]: [item, ...(s.queued[id] ?? [])] } }));
-      return ok;
+      set((s) => ({ queued: { ...s.queued, [id]: removePrompt(prev, qid) } }));
+      try {
+        const r = await apiFetch<{ ok?: boolean; items?: QueuedPrompt[] }>(
+          `/api/queue/steer?id=${encodeURIComponent(id)}&qid=${encodeURIComponent(qid)}`,
+          { method: "POST" },
+        );
+        if (Array.isArray(r?.items)) set((s) => ({ queued: { ...s.queued, [id]: r.items! } }));
+        if (!r?.ok) {
+          set((s) => ({ queued: { ...s.queued, [id]: s.queued[id]?.some((q) => q.id === qid) ? s.queued[id] : [item, ...(s.queued[id] ?? [])] } }));
+          return false;
+        }
+        return true;
+      } catch (e) {
+        set((s) => ({ queued: { ...s.queued, [id]: s.queued[id]?.some((q) => q.id === qid) ? s.queued[id] : [item, ...(s.queued[id] ?? [])] }, error: errText(e) }));
+        return false;
+      }
     },
 
-    flushQueued: async (sid) => {
-      if (!sid || flushing.has(sid)) return false;
-      if ((get().queued[sid] ?? []).length === 0) {
-        clearFlushRetry(sid);
-        return false;
-      }
-      // 对齐 DSH：队列跟着对话走、在当前轮正常结束后自动发下一条，**不要求用户正开着这条对话**。
-      // 投递必须带目标会话 `sessionId: sid`——sendPrompt 默认发给 activeId，不带的话切到 B 后
-      // 会把 A 排队的消息错发到 B 里。
-      const state = get().states[sid] ?? "";
-      if (state === "busy" || state === "starting") {
-        if (autoFlushArmed.has(sid)) scheduleFlushRetry(sid, get);
-        return false;
-      }
-      const head = headPrompt(get().queued[sid] ?? []);
-      if (!head) {
-        clearFlushRetry(sid);
-        return false;
-      }
-      // 队首正在被编辑：先按住，等编辑结束再发，别把改到一半的旧文本发出去。
-      if (head.id === queueEditBox.queuedId) {
-        flushPending.add(sid);
-        if (autoFlushArmed.has(sid)) scheduleFlushRetry(sid, get, 2000);
-        return false;
-      }
-      // 一次正常 `result` 只授权发队首这一条：发出去就消费许可，下一条等下一轮 result
-      // （或用户手动点箭头）。失败时保留许可重试，但不让后续轮次空转。
-      const armed = autoFlushArmed.has(sid);
-      if (armed) clearFlushRetry(sid);
-      flushing.add(sid);
-      set((s) => ({ queued: { ...s.queued, [sid]: removePrompt(s.queued[sid] ?? [], head.id) } }));
+    loadQueued: async (sid) => {
+      if (!sid) return;
       try {
-        const ok = await get().sendPrompt(head.text, head.attachments, head.label, { sessionId: sid });
-        // 发失败（连接断开等）：放回队首，消息不能凭空消失；已获准投递的稍后重试。
-        if (!ok) {
-          set((s) => ({ queued: { ...s.queued, [sid]: [head, ...(s.queued[sid] ?? [])] } }));
-          if (armed) armFlushRetry(sid, get);
+        const r = await apiFetch<{ items?: QueuedPrompt[] }>(`/api/queue?id=${encodeURIComponent(sid)}`);
+        if (Array.isArray(r?.items)) {
+          set((s) => ({ queued: { ...s.queued, [sid]: r.items! } }));
         }
-        return ok;
-      } finally {
-        flushing.delete(sid);
+      } catch {
+        // 旧后端没有 /api/queue 或网络暂断：保留本地镜像。
+      }
+    },
+
+    clearQueued: async (sid) => {
+      if (!sid) return false;
+      try {
+        await apiFetch(`/api/queue?id=${encodeURIComponent(sid)}`, { method: "DELETE" });
+        set((s) => ({ queued: { ...s.queued, [sid]: [] } }));
+        return true;
+      } catch {
+        return false;
       }
     },
 
     interrupt: () => {
       const id = get().activeId;
       if (!id) return;
-      // 手动中断是「停手」：撤销尚未落地的自动投递许可（已写进 stdin 的那条收不回，
-      // 但队列里剩下的绝不能在这轮被打断后自己跑出去）。
-      clearFlushRetry(id);
       clients.get(id)?.send({ kind: "interrupt" });
       // 中断之后这轮的审批请求就作废了：不清掉的话卡片会一直挂在输入框上方，
       // 点「允许」只会把一条 request_id 早已失效的 control_response 写进 CLI。
