@@ -236,17 +236,22 @@ type ConversationCursor struct {
 // 只存路由与游标，不存机器人密钥（按 BotID 回查）；ID 唯一标识这一条待回复，
 // 覆盖时生成新 ID，恢复方只能按自己读到的那条 ID 删除，避免误删新消息的记录。
 type PendingDelivery struct {
-	ID             string    `json:"id"`
-	BotID          string    `json:"bot_id"`
-	ChatID         string    `json:"chat_id"`
-	Kind           string    `json:"kind"`
-	UserID         string    `json:"user_id,omitempty"`
-	MsgID          string    `json:"msg_id,omitempty"`
-	ReplyToken     string    `json:"reply_token,omitempty"`
-	ConversationID string    `json:"conversation_id"`
-	SessionID      string    `json:"session_id"`
-	Since          int       `json:"since"`
-	At             time.Time `json:"at"`
+	ID             string `json:"id"`
+	BotID          string `json:"bot_id"`
+	ChatID         string `json:"chat_id"`
+	Kind           string `json:"kind"`
+	UserID         string `json:"user_id,omitempty"`
+	MsgID          string `json:"msg_id,omitempty"`
+	ReplyToken     string `json:"reply_token,omitempty"`
+	ConversationID string `json:"conversation_id"`
+	SessionID      string `json:"session_id"`
+	Since          int    `json:"since"`
+	// SinceKnown 表示 Since 是**确认过**的游标，而不是「没取到 / 老记录」的默认零。
+	//
+	// 新对话首轮的游标本来就是 0，所以零值本身分不出这两种情况。升级前写下的记录
+	// 没有这个字段（false），恢复时不能拿它去从第 0 行回扫——那会把历史附件重发一遍。
+	SinceKnown bool      `json:"since_known,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 // MaxPendingDeliveries 是持久化待回复记录的上限（超过时丢掉最旧的）。

@@ -906,9 +906,23 @@
 ## 待回复持久化与重启补发
 
 - **待回复落 `bots.json` 的 `pending_deliveries`**（`Store.PutPendingDelivery`）：只存
-  路由与游标（bot/chat/msgID/replyToken/conversationID/sessionID/since），不存密钥。
+  路由与游标（bot/chat/msgID/replyToken/conversationID/sessionID/since/since_known），不存密钥。
   每次成功投递或 Web `PushTurnEnd` 写一条；同一聊天 / 会话的新记录替换旧记录并**生成新
   `ID`**——恢复方只按自己读到的那条 ID 删除，避免误删新消息的记录。
+- **游标三种情况，只有两种能推**（issue #21，`answerTailFor` 返回 `(lines, known)`）：
+  - 读到转录（**`ErrNoAnswer` 也算读到了**——它只表示「这一轮没有正文」，比如模型只调了
+    `present_files`，行数照样算得出来）→ 可信；
+  - 转录还不存在（`ErrTranscriptNotFound`）→ 新对话首轮，确实是 0，可信；
+  - 其它错误（IO 失败）→ **未知**，`DeliverResult.SinceUnknown` / `PushTurnEndKnown(...,
+    false)`，这一轮不记待回复、轮末不回。
+  **绝不能把未知游标回落成 0**：从第 0 行读答案会把上一轮的正文再发一遍、把历史
+  `present_files` 附件重发一遍（用户报的正是「上一轮只有交付没正文，下一轮附件再来一次」）。
+  回归：`bots_cursor_test.go`、`cursor_unknown_test.go`。
+- **`since_known` 是「异常才为 false」的标记**（`PendingDelivery.SinceKnown`，
+  `pendingDeliveryOf` 写 true）：零值分不出「新对话首轮的 0」与「升级前没记这个字段的
+  0」，所以恢复时只丢 `Since == 0 && !SinceKnown` 的老记录（`recoverOnePending`），
+  非零游标照用。**别把这个字段做成「true 才可信」的默认 false**——那会让每个构造
+  `DeliverResult` 的地方都得记得写，漏一个就永远不推。
 - **正常路径**：`sendReply` / `finishReply` 结束时 `defer deletePendingRecord`；读不到答案
   且无交付文件、`/stop`（`clearPendingForChat` 按聊天清记录，即使重启后内存里没有
   `replyFns`）也会清掉。`Stop()` 是退出路径，**保留记录**给下次启动补发。

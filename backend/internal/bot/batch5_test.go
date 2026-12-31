@@ -111,7 +111,8 @@ func TestSupervisorRecoveryRetriesUntilAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.PutPendingDelivery(PendingDelivery{
-		BotID: "b1", ChatID: "c1", Kind: "group", ConversationID: "conv-1", SessionID: "conv-1", Since: 0, At: time.Now(),
+		BotID: "b1", ChatID: "c1", Kind: "group", ConversationID: "conv-1", SessionID: "conv-1",
+		Since: 0, SinceKnown: true, At: time.Now(),
 	})
 	fa := &fakeAdapter{runC: make(chan struct{}, 1)}
 	registerAdapter(PlatformDingtalk, fa)

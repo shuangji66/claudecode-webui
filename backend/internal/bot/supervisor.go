@@ -78,6 +78,12 @@ type DeliverResult struct {
 	// 已归档 / 已删除，于是当场新建了一条），按绑定时记的 id 去数行数会数到另一份
 	// 转录上，答案要么漏发、要么把上一轮的回答再发一遍。
 	Since int
+	// SinceUnknown 表示网关没取到游标（读转录失败）。这一轮**不推回聊天**——
+	// 从第 0 行回扫会把历史附件与上一轮的回答再发一遍。
+	//
+	// 零值 false = 游标可信（新对话首轮的 0 行也是可信的 0）：这个字段必须是
+	// 「异常才置位」，否则每个构造 DeliverResult 的地方都要记得写 true。
+	SinceUnknown bool
 }
 
 // Deliverer 由网关实现：起会话 / 投递 prompt，并在回合结束后回调。
@@ -328,7 +334,10 @@ func pendingDeliveryOf(pr pendingReply) PendingDelivery {
 		ConversationID: pr.conversationID,
 		SessionID:      pr.sessionID,
 		Since:          pr.since,
-		At:             pr.at,
+		// 走到这里说明游标是可信的：未知游标的路径在落盘之前就返回了
+		// （见 `handleInbound` 的 SinceUnknown 分支与 `PushTurnEndKnown`）。
+		SinceKnown: true,
+		At:         pr.at,
 	}
 }
 
@@ -412,9 +421,16 @@ func (s *Supervisor) BoundToChat(conversationID string) bool {
 // ——把内容推到用户没预期的聊天里比不推更糟。
 //
 // since 是发话前的转录行数：轮末从这一行之后读答案（与 IM 那条同一条路）。
-// 返回是否记上了（false = 这条对话没绑定任何聊天）。
+// 返回是否记上了（false = 这条对话没绑定任何聊天，或游标未知跳过）。
 func (s *Supervisor) PushTurnEnd(conversationID string, since int) bool {
-	if s.store == nil {
+	return s.PushTurnEndKnown(conversationID, since, true)
+}
+
+// PushTurnEndKnown 是 PushTurnEnd 的显式版：sinceKnown 为 false 表示网关没取到
+// 游标（读转录失败），这一轮**不记**待回复——记了就等于轮末从第 0 行回扫，
+// 把历史附件与上一轮的回答再发一遍。
+func (s *Supervisor) PushTurnEndKnown(conversationID string, since int, sinceKnown bool) bool {
+	if s.store == nil || !sinceKnown {
 		return false
 	}
 	owner, bind, ok := s.store.FindByConversation(conversationID)
@@ -1131,6 +1147,14 @@ func (s *Supervisor) recoverOnePending(p PendingDelivery) bool {
 	if !b.Enabled {
 		return false
 	}
+	// 游标来源不明：升级前写下的零游标（老记录没有 SinceKnown 字段）。新对话首轮
+	// 的游标本来就是 0，所以零值本身分不出「确实是首轮」与「当时没取到游标」——
+	// 非零游标则一定是当时真读到的行数，可以照用。
+	if p.Since == 0 && !p.SinceKnown {
+		s.log.Printf("机器人丢弃待回复（%s）：游标来源不明（升级前的零游标）", p.SessionID)
+		s.store.DeletePendingDelivery(p.ID)
+		return true
+	}
 	pr := pendingReply{
 		bot:            b,
 		chatID:         p.ChatID,
@@ -1511,6 +1535,13 @@ func (s *Supervisor) handleInboundAt(b Bot, in Inbound, enqueueAtMs int64) {
 		// 寻址（钉钉单聊只能按 userId 发，QQ 的被动回复要 msg_id），而通知是主动发的，
 		// 那时没有回调带来的这两个值。
 		s.store.SetBindingChatReply(b.ID, in.ChatID, in.Kind, in.Title, "", res.ConversationID, in.SenderID, in.MsgID, in.ReplyToken)
+	}
+	if res.SinceUnknown {
+		// 游标取不到（网关读转录失败）：这一轮**不记待回复**，轮末也就不会推。
+		// 记了就等于轮末从第 0 行回扫，把上一轮正文与历史附件再发一遍。
+		s.log.Printf("机器人跳过本轮回复（%s）：转录游标未知", res.SessionID)
+		reaction.fail()
+		return
 	}
 	pr := pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), sessionID: res.SessionID, since: res.Since, at: time.Now(), reaction: reaction}
 	if s.store != nil {

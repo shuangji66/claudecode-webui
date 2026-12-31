@@ -696,8 +696,9 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	// 时才取，否则白扫一遍转录。**定时任务也要推**——用户在 QQ 里让机器人建了个
 	// 定时巡检，结果当然该回 QQ，而不是只在 Web 端躺着。
 	botSince := 0
+	botSinceKnown := true
 	if s.boundToBotChat(id) {
-		botSince = s.answerTailFor(id)
+		botSince, botSinceKnown = s.answerTailFor(id)
 	}
 	s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
 	promptID, err := sess.PromptID(t.Prompt)
@@ -712,7 +713,7 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	// **必须在 Prompt 之后**：投递失败时不该留下一条待推送（否则下一轮结束会把
 	// 这一轮的答案当成本轮的推出去）。
 	if s.d.BotsSupervisor != nil {
-		s.d.BotsSupervisor.PushTurnEnd(id, botSince)
+		s.d.BotsSupervisor.PushTurnEndKnown(id, botSince, botSinceKnown)
 	}
 	// 这条会话的回合结束后要再通知一次面板：它多半没人打开，而标题（转录首条消息）、
 	// live/state 都只在 GET /api/conversations 里现算。见 NoteSessionState。

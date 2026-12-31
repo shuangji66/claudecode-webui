@@ -592,7 +592,10 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	}
 	// **投递之前**记下游标：投完之后转录里已经有这一轮的用户消息与部分回答，
 	// 从那时再数行数会把本轮的答案漏在窗口之外。
-	since := s.answerTailFor(id)
+	//
+	// 游标取不到（读转录失败）时不回落到 0：那会从第一行重扫，把历史附件再发一遍。
+	// 如实标成「未知」，由 supervisor 跳过这一轮的推送（见 bot.DeliverResult.SinceUnknown）。
+	since, sinceKnown := s.answerTailFor(id)
 	// 媒体（IM 里发来的图片 / 文件）走与 Web 端发送同一条路：图片进原生 image block
 	// （模型直接看到），文件落成只读副本、消息里给路径让模型自己 Read。
 	//
@@ -639,7 +642,7 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 		s.noteConversationMessage(id, time.Now())
 	}
 	s.touchWorkspace(abs)
-	return bot.DeliverResult{SessionID: id, ConversationID: id, Since: since}, nil
+	return bot.DeliverResult{SessionID: id, ConversationID: id, Since: since, SinceUnknown: !sinceKnown}, nil
 }
 
 // botAttachments 把 IM 投递带来的媒体钉成可读副本，折成对话附件。
@@ -715,19 +718,28 @@ func (s *Server) notifyBotTurnEnd(sid string) {
 	}
 }
 
-// answerTailFor 返回转录当前行数（投递前记游标）。
+// answerTailFor 返回转录当前行数（投递前记游标），以及这个游标是否可信。
 //
-// 读不出来时回 0：那等于「从第一行读答案」，最坏是把上一轮的回答再发一遍，
-// 比一个数字都不发要好（用户至少知道机器人在回话）。
-func (s *Server) answerTailFor(id string) int {
+// 三种情况分开对待：
+//   - 读到了转录：**ErrNoAnswer 也是读到了**。它只表示「这一轮没有可发送的正文」
+//     （例如模型只调了 present_files），行数照样算得出来，必须保留——丢掉它等于
+//     下一轮从第 0 行重读，把上一轮的附件再发一遍；
+//   - 转录还不存在（ErrTranscriptNotFound）：新对话的首轮，游标确实是 0；
+//   - 其它错误（IO 失败等）：游标**未知**，调用方跳过本轮推送，绝不回落到 0
+//     回扫整份历史。
+func (s *Server) answerTailFor(id string) (int, bool) {
 	if s.d.HistoryDir == "" || id == "" {
-		return 0
+		return 0, true
 	}
 	t, err := history.LoadAnswerAfter(s.d.HistoryDir, id, 0)
-	if err != nil {
-		return 0
+	switch {
+	case err == nil, errors.Is(err, history.ErrNoAnswer):
+		return t.Lines, true
+	case errors.Is(err, history.ErrTranscriptNotFound):
+		return 0, true
+	default:
+		return 0, false
 	}
-	return t.Lines
 }
 
 // AnswerProvider 返回 supervisor 读答案要用的函数（装配层接上）。

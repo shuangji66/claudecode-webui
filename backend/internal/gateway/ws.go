@@ -594,9 +594,13 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		//
 		// 只有这条对话绑定过聊天时才取：取游标要扫一遍转录，而绝大多数对话
 		// 根本没绑定（`answerTailFor` 里没有绑定检查，这里挡一次免得白扫）。
+		//
+		// 取不到（读转录失败）时 pushSinceKnown=false：那一轮不推回聊天，
+		// 而不是拿 0 从第一行回扫（会把历史附件再发一遍）。
 		pushSince := 0
+		pushSinceKnown := true
 		if s.boundToBotChat(id) {
-			pushSince = s.answerTailFor(id)
+			pushSince, pushSinceKnown = s.answerTailFor(id)
 		}
 		// priority=now 是「插话」：立刻写进 stdin 并要求 CLI 在当前回合读到它。
 		// 只认这一个值——别的取值语义（later）前端用不到，静默降级会骗人。
@@ -665,7 +669,7 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			// 被动回复的窗口从「用户发消息」算起，所以这里只记 since，由轮末的
 			// `OnSessionTurnEnd` 统一读答案——与 IM 投递走同一条路，不重复实现一遍。
 			if cmd.Priority == "" && s.d.BotsSupervisor != nil {
-				s.d.BotsSupervisor.PushTurnEnd(id, pushSince)
+				s.d.BotsSupervisor.PushTurnEndKnown(id, pushSince, pushSinceKnown)
 			}
 		}
 	case "interrupt":
