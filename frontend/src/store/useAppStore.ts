@@ -13,7 +13,7 @@ import { dropStreamQueue } from "./streamBatch";
 import type { ConnInfo } from "./appTypes";
 import { injectPolls } from "./historyAttach";
 import { __resetLiveReconcile } from "./liveReconcileStore";
-import { appliedSeq, attentionAt, awaitingReplay, conversationPatches, eventEpoch, eventSeq, flushPending, flushing, historyRefresh, hydrated, listSeqBox, modeSyncBox, pendingLive, queueEditBox, restartPromises, resumePromises, runtimeBoxes, runtimeCounters, serverConversations, spawnPromises, syncTimers, toastBox, uiSeqBox, windowTimedOut } from "./sessionRuntime";
+import { appliedSeq, attentionAt, autoFlushArmed, awaitingReplay, conversationPatches, eventEpoch, eventSeq, flushPending, flushRetryTimers, flushing, historyRefresh, hydrated, listSeqBox, modeSyncBox, pendingLive, queueEditBox, restartPromises, resumePromises, runtimeBoxes, runtimeCounters, serverConversations, spawnPromises, syncTimers, toastBox, uiSeqBox, windowTimedOut } from "./sessionRuntime";
 import { appStore, endSyncWindow, runtimeSync } from "./sessionSync";
 import { createConversationActions } from "./slices/conversationActions";
 import { createEventActions } from "./slices/eventActions";
@@ -151,6 +151,9 @@ export function __resetSyncState(): void {
   restartPromises.clear();
   // 正在发待发送队首：留下的标记会让下一次 flushQueued 直接 return false。
   flushing.clear();
+  for (const timer of flushRetryTimers.values()) window.clearTimeout(timer);
+  flushRetryTimers.clear();
+  autoFlushArmed.clear();
   flushPending.clear();
   queueEditBox.queuedId = null;
   queueEditBox.sessionId = null;

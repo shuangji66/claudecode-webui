@@ -7,7 +7,7 @@ import { refreshSubagentUsage } from "../historyAttach";
 import { reconcileLive, sessionLiveOnServer , withTimeout } from "../liveReconcileStore";
 import { resolveNewChatMode } from "../newChatModeSync";
 import { dropAskDrafts, upsertConversation } from "../sessionMisc";
-import { historyPromises, hydrated, restartPromises, resumePromises, runtimeBoxes, runtimeCounters, spawnPromises } from "../sessionRuntime";
+import { autoFlushArmed, historyPromises, hydrated, restartPromises, resumePromises, runtimeBoxes, runtimeCounters, scheduleFlushRetry, spawnPromises } from "../sessionRuntime";
 import { newerUsage, runningNow } from "../sessionSync";
 import { clients } from "../wsRegistry";
 
@@ -879,6 +879,11 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
       // 两个标记互斥：站在一条真实对话上就不能再是「新对话页」。
       writeDraftNewChat(false);
       if (id) set({ newChatDraft: false });
+      // 之前因为「切走了」而没发出去的轮末投递（autoFlushArmed 还挂着），切回来补上。
+      if (id && autoFlushArmed.has(id)) {
+        scheduleFlushRetry(id, get, 300);
+        void get().flushQueued(id);
+      }
     },
 
     /**

@@ -4,7 +4,7 @@ import type { AppState, StoreSet } from "../appTypes";
 import { reconcileLive } from "../liveReconcileStore";
 import { applyBlankChatMode, resolveNewChatMode } from "../newChatModeSync";
 import { dropAskDrafts } from "../sessionMisc";
-import { flushPending, flushing, queueEditBox, restartPromises, runtimeBoxes } from "../sessionRuntime";
+import { autoFlushArmed, armFlushRetry, clearFlushRetry, flushPending, flushing, queueEditBox, restartPromises, runtimeBoxes, scheduleFlushRetry } from "../sessionRuntime";
 import { clients, waitForOpen } from "../wsRegistry";
 
 import { clearAskProgress } from "../../lib/askDrafts";
@@ -24,15 +24,18 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
     // 之前是 void，发送失败（WS 重连中）也照样清空，用户的提示词与附件就没了。
     sendPrompt: async (text, attachments = [], attachmentLabel = "附件：", opts) => {
       if (!text.trim() && attachments.length === 0) return false;
+      // 后台队列投递（opts.sessionId !== activeId）不能碰当前对话页的临时模式与权限草稿。
+      const targetActive = !opts?.sessionId || opts.sessionId === get().activeId;
       // 这一档必须在**任何**落地之前读出来：落地结束时会把 `newChatMode` 清回 null
       // （临时选择只属于一次新建），之后再读就只剩本机偏好了。
-      const want = resolveNewChatMode();
+      const want = targetActive ? resolveNewChatMode() : normalizeSessionMode(get().conversations.find((c) => c.id === opts?.sessionId)?.mode);
       // 刚点「新对话」时 active 还没切过去：等创建完成，避免把消息发给上一个对话。
-      if (runtimeBoxes.createTask) {
+      // 指定了目标会话的后台投递不等这张草稿页的创建任务。
+      if (targetActive && runtimeBoxes.createTask) {
         const created = await runtimeBoxes.createTask.catch(() => null);
         if (!created) return false;
       }
-      let id = get().activeId;
+      let id = opts?.sessionId ?? get().activeId;
       if (!id) {
         /**
          * 站在「新对话页」上发首条消息 = **现在才落地**（spawn + 生成 id）。
@@ -72,7 +75,7 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
       // 权限档位必须在下面清空 `newChatPermission` 之前拿出来：遗留空壳（有 id、
       // 没进程）走的是 `startSession`，清完再读就只剩空串、进程按默认档起。
       let startPermission: string | undefined;
-      if (blank) {
+      if (blank && targetActive) {
         startPermission = get().newChatPermission || undefined;
         const running = get().sessions.some((s) => s.id === id);
         const reported = normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode);
@@ -192,12 +195,14 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
       const id = get().activeId;
       if (!id) return;
       set((s) => ({ queued: { ...s.queued, [id]: removePrompt(s.queued[id] ?? [], qid) } }));
+      if ((get().queued[id] ?? []).length === 0) clearFlushRetry(id);
     },
 
     editQueued: (qid, text, attachments) => {
       const id = get().activeId;
       if (!id) return;
       set((s) => ({ queued: { ...s.queued, [id]: updatePrompt(s.queued[id] ?? [], qid, text, attachments) } }));
+      if ((get().queued[id] ?? []).length === 0) clearFlushRetry(id);
     },
 
     setEditingQueued: (qid) => {
@@ -215,7 +220,11 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
       // 队首再也不会自动发出去，用户只能手动点箭头。
       const sid = queueEditBox.sessionId ?? get().activeId;
       queueEditBox.sessionId = null;
-      if (sid && flushPending.delete(sid)) void get().flushQueued(sid);
+      if (!sid) return;
+      // 本轮已经拿到正常 result 的投递许可（记过 flushPending 或 autoFlushArmed）时，
+      // 结束编辑就把队首发出去；若用户已经切到别的对话，flushQueued 会留给切回时补发。
+      const pending = flushPending.delete(sid);
+      if (pending || autoFlushArmed.has(sid)) void get().flushQueued(sid);
     },
 
     steerQueued: async (qid) => {
@@ -236,30 +245,49 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
        * 把上一轮真正的结论藏掉。这不是启发式误判，是必然发生的逻辑错误。
        */
       const busy = (get().states[id] ?? "") === "busy" || (get().states[id] ?? "") === "starting";
-      const ok = await get().sendPrompt(item.text, item.attachments, item.label, busy ? { priority: "now" } : undefined);
+      const ok = await get().sendPrompt(item.text, item.attachments, item.label, busy ? { priority: "now", sessionId: id } : { sessionId: id });
       if (!ok) set((s) => ({ queued: { ...s.queued, [id]: [item, ...(s.queued[id] ?? [])] } }));
       return ok;
     },
 
     flushQueued: async (sid) => {
       if (!sid || flushing.has(sid)) return false;
-      // 队列跟着对话走：用户切到别的对话时不替他发，切回来再说（面板上仍然可以手动发）。
-      if (get().activeId !== sid) return false;
+      if ((get().queued[sid] ?? []).length === 0) {
+        clearFlushRetry(sid);
+        return false;
+      }
+      // 对齐 DSH：队列跟着对话走、在当前轮正常结束后自动发下一条，**不要求用户正开着这条对话**。
+      // 投递必须带目标会话 `sessionId: sid`——sendPrompt 默认发给 activeId，不带的话切到 B 后
+      // 会把 A 排队的消息错发到 B 里。
       const state = get().states[sid] ?? "";
-      if (state === "busy" || state === "starting") return false;
+      if (state === "busy" || state === "starting") {
+        if (autoFlushArmed.has(sid)) scheduleFlushRetry(sid, get);
+        return false;
+      }
       const head = headPrompt(get().queued[sid] ?? []);
-      if (!head) return false;
+      if (!head) {
+        clearFlushRetry(sid);
+        return false;
+      }
       // 队首正在被编辑：先按住，等编辑结束再发，别把改到一半的旧文本发出去。
       if (head.id === queueEditBox.queuedId) {
         flushPending.add(sid);
+        if (autoFlushArmed.has(sid)) scheduleFlushRetry(sid, get, 2000);
         return false;
       }
+      // 一次正常 `result` 只授权发队首这一条：发出去就消费许可，下一条等下一轮 result
+      // （或用户手动点箭头）。失败时保留许可重试，但不让后续轮次空转。
+      const armed = autoFlushArmed.has(sid);
+      if (armed) clearFlushRetry(sid);
       flushing.add(sid);
       set((s) => ({ queued: { ...s.queued, [sid]: removePrompt(s.queued[sid] ?? [], head.id) } }));
       try {
-        const ok = await get().sendPrompt(head.text, head.attachments, head.label);
-        // 发失败（连接断开等）：放回队首，消息不能凭空消失。
-        if (!ok) set((s) => ({ queued: { ...s.queued, [sid]: [head, ...(s.queued[sid] ?? [])] } }));
+        const ok = await get().sendPrompt(head.text, head.attachments, head.label, { sessionId: sid });
+        // 发失败（连接断开等）：放回队首，消息不能凭空消失；已获准投递的稍后重试。
+        if (!ok) {
+          set((s) => ({ queued: { ...s.queued, [sid]: [head, ...(s.queued[sid] ?? [])] } }));
+          if (armed) armFlushRetry(sid, get);
+        }
         return ok;
       } finally {
         flushing.delete(sid);
@@ -269,6 +297,9 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
     interrupt: () => {
       const id = get().activeId;
       if (!id) return;
+      // 手动中断是「停手」：撤销尚未落地的自动投递许可（已写进 stdin 的那条收不回，
+      // 但队列里剩下的绝不能在这轮被打断后自己跑出去）。
+      clearFlushRetry(id);
       clients.get(id)?.send({ kind: "interrupt" });
       // 中断之后这轮的审批请求就作废了：不清掉的话卡片会一直挂在输入框上方，
       // 点「允许」只会把一条 request_id 早已失效的 control_response 写进 CLI。

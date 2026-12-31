@@ -10,7 +10,7 @@ import { sessionRunning } from "../lib/conversations";
 import { forgetSilence } from "./liveState";
 import { purgeSessionBuckets, type SessionBuckets } from "../lib/sessionBuckets";
 import { clients } from "./wsRegistry";
-import { eventSeq, eventEpoch, appliedSeq, windowTimedOut, hydrated, historyRefresh, awaitingReplay, pendingLive, syncTimers } from "./sessionRuntime";
+import { eventSeq, eventEpoch, appliedSeq, windowTimedOut, hydrated, historyRefresh, awaitingReplay, pendingLive, syncTimers, clearFlushRetry } from "./sessionRuntime";
 
 import type { HistoryPage, StoreSet } from "./appTypes";
 
@@ -290,6 +290,7 @@ export function purgeSession(state: SessionBuckets, id: string) {
   pendingLive.delete(id);
   historyRefresh.delete(id);
   hydrated.delete(id);
+  clearFlushRetry(id);
   // 攒着还没落地的流式增量：会话没了，它们落下去只会往一个空列表里写半句话。
   runtimeSync.dropStreamQueue(id);
   endSyncWindow(id);

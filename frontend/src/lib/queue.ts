@@ -113,3 +113,26 @@ export function shouldFlushAfter(result: unknown): boolean {
   const sub = typeof result.subtype === "string" ? result.subtype.toLowerCase() : "";
   return !sub.includes("interrupt") && !sub.includes("abort") && !sub.includes("cancel");
 }
+
+/**
+ * 断线补不齐（`session.resync`）或迟到的补发段被丢弃时，`result` 帧本身可能永远不会再被 apply。
+ * 这时转录是唯一权威来源：若转录末尾正好是一条正常收尾的 `result`，且消息流停在这一轮结论上
+ * （后面没有再开始新提问/正文），允许据此恢复一次自动投递。
+ */
+export function transcriptTailAllowsFlush(
+  items: ReadonlyArray<{
+    kind: string;
+    isError?: boolean;
+    subtype?: string;
+    text?: string;
+    queuedTurns?: number;
+  }>,
+): boolean {
+  const last = items[items.length - 1];
+  if (!last || last.kind !== "result") return false;
+  if ((last.queuedTurns ?? 0) > 0 || last.isError === true) return false;
+  const sub = (last.subtype ?? "").toLowerCase();
+  if (sub.includes("interrupt") || sub.includes("abort") || sub.includes("cancel")) return false;
+  const text = (last.text ?? "").trimStart();
+  return !text.startsWith("[ede_diagnostic]") && !text.startsWith("[Request interrupted by user");
+}

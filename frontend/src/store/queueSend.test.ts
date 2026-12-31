@@ -70,7 +70,7 @@ describe("待发送队列", () => {
     await Promise.resolve();
 
     expect(sendPrompt).toHaveBeenCalledTimes(1);
-    expect(sendPrompt).toHaveBeenCalledWith("第一条", [], "附件：");
+    expect(sendPrompt).toHaveBeenCalledWith("第一条", [], "附件：", { sessionId: "s1" });
     expect(queueOf().map((q) => q.text)).toEqual(["第二条"]);
   });
 
@@ -116,7 +116,7 @@ describe("待发送队列", () => {
     useAppStore.getState().enqueuePrompt("你好");
     await Promise.resolve();
 
-    expect(sendPrompt).toHaveBeenCalledWith("你好", [], "附件：");
+    expect(sendPrompt).toHaveBeenCalledWith("你好", [], "附件：", { sessionId: "s1" });
     expect(queueOf()).toHaveLength(0);
   });
 
@@ -127,7 +127,7 @@ describe("待发送队列", () => {
 
     await useAppStore.getState().steerQueued(id);
 
-    expect(sendPrompt).toHaveBeenCalledWith("先跑测试", [], "附件：", { priority: "now" });
+    expect(sendPrompt).toHaveBeenCalledWith("先跑测试", [], "附件：", { priority: "now", sessionId: "s1" });
     expect(queueOf()).toHaveLength(0);
   });
 
@@ -141,8 +141,8 @@ describe("待发送队列", () => {
 
     await useAppStore.getState().steerQueued(id);
 
-    // 第四个参数是 undefined：不带 priority 就是普通的「发一条新消息」。
-    expect(sendPrompt).toHaveBeenCalledWith("空闲时发的一条", [], "附件：", undefined);
+    // 不带 priority 就是普通的「发一条新消息」；带 sessionId 确保发给目标会话。
+    expect(sendPrompt).toHaveBeenCalledWith("空闲时发的一条", [], "附件：", { sessionId: "s1" });
     expect(queueOf()).toHaveLength(0);
   });
 
@@ -154,7 +154,7 @@ describe("待发送队列", () => {
     } as never);
     await Promise.resolve();
 
-    expect(sendPrompt).toHaveBeenCalledWith("排队的那条", [], "附件：");
+    expect(sendPrompt).toHaveBeenCalledWith("排队的那条", [], "附件：", { sessionId: "s1" });
   });
 
   it("发失败就把消息放回队首，不凭空消失", async () => {
@@ -167,15 +167,27 @@ describe("待发送队列", () => {
     expect(queueOf().map((q) => q.text)).toEqual(["这条不能丢"]);
   });
 
-  it("队列跟着对话走：切到别的对话时不替他发", async () => {
-    useAppStore.getState().enqueuePrompt("留给 s1");
-    useAppStore.setState({ activeId: "s2", states: { s1: "ready" } } as never);
+  it("对齐 DSH：切到别的对话后，s1 正常结束的队首照样自动发给 s1（绝不发进当前对话）", async () => {
+    seedQueue("s1", "留给 s1");
+    useAppStore.setState({
+      activeId: "s2",
+      states: { s1: "busy", s2: "ready" },
+      conversations: [
+        { id: "s1", cwd: "/w", title: "A", messages: 1 },
+        { id: "s2", cwd: "/w", title: "B", messages: 1 },
+      ],
+    } as never);
 
-    const flushed = await useAppStore.getState().flushQueued("s1");
+    useAppStore.getState().applyEvent("s1", {
+      kind: "cli",
+      data: { type: "result", subtype: "success", is_error: false },
+    } as never);
+    useAppStore.getState().applyEvent("s1", { kind: "session.state", data: { state: "ready" } } as never);
+    await Promise.resolve();
 
-    expect(flushed).toBe(false);
-    expect(sendPrompt).not.toHaveBeenCalled();
-    expect(queueOf()).toHaveLength(1);
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    expect(sendPrompt).toHaveBeenCalledWith("留给 s1", [], "附件：", { sessionId: "s1" });
+    expect(queueOf()).toHaveLength(0);
   });
 
   it("改一条：正文更新、位置不变", () => {
@@ -204,7 +216,7 @@ describe("待发送队列", () => {
     useAppStore.getState().setEditingQueued(null);
     await Promise.resolve();
 
-    expect(sendPrompt).toHaveBeenCalledWith("改完了的版本", [], "附件：");
+    expect(sendPrompt).toHaveBeenCalledWith("改完了的版本", [], "附件：", { sessionId: "s1" });
     expect(queueOf()).toHaveLength(0);
   });
 
@@ -224,16 +236,14 @@ describe("待发送队列", () => {
     expect(sendPrompt).not.toHaveBeenCalled();
 
     // 用户切到 s2（Composer 卸载会在这里调一次 onEditingQueued(null)）。
+    // 对齐 DSH：即便人已切到 s2，结束编辑后队首也直接发给 s1，不发进 s2、也不用切回。
     useAppStore.setState({ activeId: "s2", states: { s1: "ready", s2: "ready" } } as never);
     useAppStore.getState().setEditingQueued(null);
     await Promise.resolve();
 
-    // 切回去时队首必须自动发出去（s1 的那条 flushPending 被消费掉了）。
-    useAppStore.setState({ activeId: "s1" } as never);
-    const flushed = await useAppStore.getState().flushQueued("s1");
-    expect(flushed).toBe(true);
-    // flushQueued 走三参数（不带 priority）：排队投递就是普通的新消息。
-    expect(sendPrompt).toHaveBeenCalledWith("改到一半的那条", [], "附件：");
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    expect(sendPrompt).toHaveBeenCalledWith("改到一半的那条", [], "附件：", { sessionId: "s1" });
+    expect(queueOf()).toHaveLength(0);
   });
 
   it("删掉一条：只影响它，其余顺序不变", () => {
@@ -253,5 +263,125 @@ describe("待发送队列", () => {
     expect(useAppStore.getState().enqueuePrompt("第 9 条")).toBe(false);
     expect(queueOf()).toHaveLength(8);
     expect(useAppStore.getState().error).toContain("最多");
+  });
+
+  it("正常结束的 result 先到时状态仍是 busy：投递许可保留到状态翻 ready 后补发", async () => {
+    seedQueue("s1", "等状态落地再发");
+    useAppStore.setState({ states: { s1: "busy" } } as never);
+
+    useAppStore.getState().applyEvent("s1", {
+      kind: "cli",
+      data: { type: "result", subtype: "success", is_error: false },
+    } as never);
+    await Promise.resolve();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queueOf()).toHaveLength(1);
+
+    useAppStore.getState().applyEvent("s1", { kind: "session.state", data: { state: "ready" } } as never);
+    await Promise.resolve();
+    expect(sendPrompt).toHaveBeenCalledWith("等状态落地再发", [], "附件：", { sessionId: "s1" });
+    expect(queueOf()).toHaveLength(0);
+  });
+
+  it("result 到达时切在别的对话：当场就发给 s1，不必等切回（发件目标不随 activeId 走）", async () => {
+    seedQueue("s1", "后台照样发");
+    useAppStore.setState({ activeId: "s2", states: { s1: "ready", s2: "ready" } } as never);
+
+    useAppStore.getState().applyEvent("s1", {
+      kind: "cli",
+      data: { type: "result", subtype: "success", is_error: false },
+    } as never);
+    await Promise.resolve();
+
+    expect(sendPrompt).toHaveBeenCalledWith("后台照样发", [], "附件：", { sessionId: "s1" });
+    expect(queueOf()).toHaveLength(0);
+  });
+
+  it("按 Esc 中断（非正常 result）切走再切回也不自动发", async () => {
+    seedQueue("s1", "中断后留在队列里");
+    useAppStore.getState().applyEvent("s1", {
+      kind: "cli",
+      data: { type: "result", subtype: "interrupted", is_error: true },
+    } as never);
+    useAppStore.setState({ activeId: "s2" } as never);
+    useAppStore.getState().setActive("s1");
+    await Promise.resolve();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queueOf()).toHaveLength(1);
+  });
+
+  it("投递途中发送失败：稍后自动重试，不丢消息也不用人点", async () => {
+    vi.useFakeTimers();
+    try {
+      seedQueue("s1", "网络抖一下");
+      sendPrompt.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+      useAppStore.getState().applyEvent("s1", {
+        kind: "cli",
+        data: { type: "result", subtype: "success", is_error: false },
+      } as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendPrompt).toHaveBeenCalledTimes(1);
+      expect(queueOf().map((q) => q.text)).toEqual(["网络抖一下"]);
+
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(sendPrompt).toHaveBeenCalledTimes(2);
+      expect(queueOf()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("手动中断撤销尚未落地的投递许可，不会在重试时偷偷发出去", async () => {
+    vi.useFakeTimers();
+    try {
+      seedQueue("s1", "别发了");
+      useAppStore.setState({ states: { s1: "busy" } } as never);
+      useAppStore.getState().applyEvent("s1", {
+        kind: "cli",
+        data: { type: "result", subtype: "success", is_error: false },
+      } as never);
+      useAppStore.getState().interrupt();
+      useAppStore.setState({ states: { s1: "ready" } } as never);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(queueOf()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resync 丢掉缓冲里的 result 后，按转录末尾的正常收尾恢复投递（中断转录则不发）", async () => {
+    vi.useFakeTimers();
+    try {
+      seedQueue("s1", "断线重连后补发");
+      useAppStore.setState({
+        states: { s1: "ready" },
+        items: { s1: [{ kind: "result", id: "r1", seq: 1, ts: 1, isError: false, subtype: "success" }] },
+      } as never);
+
+      useAppStore.getState().applyEvent("s1", {
+        kind: "session.resync",
+        data: { seq: 30, epoch: "e1" },
+      } as never);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(sendPrompt).toHaveBeenCalledWith("断线重连后补发", [], "附件：", { sessionId: "s1" });
+
+      sendPrompt.mockClear();
+      seedQueue("s1", "中断的不发");
+      useAppStore.setState({
+        states: { s1: "ready" },
+        items: { s1: [{ kind: "result", id: "r2", seq: 2, ts: 2, isError: true, subtype: "interrupt" }] },
+      } as never);
+      useAppStore.getState().applyEvent("s1", {
+        kind: "session.resync",
+        data: { seq: 50, epoch: "e1" },
+      } as never);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(queueOf()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -692,7 +692,7 @@ export interface AppState {
     text: string,
     attachments?: WireAttachment[],
     attachmentLabel?: string,
-    opts?: { priority?: "now" },
+    opts?: { priority?: "now"; sessionId?: string },
   ) => Promise<boolean>;
   /**
    * 只入队，不立刻写给 claude。回合进行中按 Enter 走这里；空闲时 Enter 语义不变

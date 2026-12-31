@@ -98,6 +98,30 @@
   切对话去触发**：状态事件在 `result` 之前到达，分不清是正常结束还是中断，会把用户按 Esc 时
   暂停的队列偷偷放出去。**`queued_turn_count > 0` 同样不发**（`moreTurnsQueued`）：CLI 手上还
   压着用户的消息，这一轮是让位给下一条，把队首插进去就排在它前面了（见下一条）。
+- **「正常 `result` 到了就调一次 `flushQueued`」不够，必须记投递许可（`autoFlushArmed`）再重试**：
+  `flushQueued` 自己会检查 `states[sid]` 非 busy/starting，于是「`result` 到达时 ready 状态帧还在断线对齐
+  缓冲（`pendingLive`）里晚到」「`session.resync` / 迟到的 `session.replay` 把缓冲帧连同 `result` 一起丢掉，
+  只整份重放转录」都会把唯一一次投递机会吃掉、消息永远压在队列里。
+  修法（都在前端，后端 `setState(ready)` 在 `emitCLI(result)` 之前的顺序不变）：
+  - `shouldFlushAfter` 通过时先 `armFlushRetry(sid)` 记 `autoFlushArmed` 再调 `flushQueued`；
+    发不出去（busy / 编辑中 / 发送失败）就 `scheduleFlushRetry` 延迟重试，`session.state=ready`、
+    `conversation.state=ready`、`session.ready` 也都会顺手推一把。一次许可只消费队首一条（消费后
+    下一条仍等下一轮正常 `result`）；发送失败放回队首后重新 arm。
+  - **Esc / 出错绝不能被补发**：手动 `interrupt` 立刻 `clearFlushRetry`（撤销未落地的许可）；
+    resync / 迟到 replay 丢帧后的兜底 `recoverQueueAfterReplayDrop`（在 `eventActions.ts`）**先 `await`
+    `replayTranscript` 把磁盘转录合并落地**，再判「会话已非 busy、且本地消息流最后一项是
+    `transcriptTailAllowsFlush` 认可的正常 `result`」才 arm——不能用固定延时去读旧 `items`。转录尾部
+    是中断/出错的照常不发。
+  - 定时器清理挂在三处：`clearFlushRetry`（`purgeSession` / `interrupt` / 队列掏空）、`/clear`
+    换 id 走 `moveFlushRetry` 把标记搬到新 id、测试 `__resetSyncState` 统一清表清计时器。
+  - **切到别的对话后，原对话的队列照常自动发（对齐 DSH，别加回 `activeId !== sid` 拦截）**：
+    DSH 的队列在宿主 `inbox`（`agent.followup`），轮末不看用户开着哪条会话就自动开下一轮。我们的队列
+    存在前端内存（草稿存 localStorage、与 DSH 一致，不必为此把队列搬到后端），对齐的关键是投递时
+    **必须显式带目标会话**：`sendPrompt(..., { sessionId: sid })`。`sendPrompt` 默认发往 `activeId`——
+    只去掉 `activeId` 拦截而不带 `sessionId`，会把 A 排队的消息发进用户正看着的 B！同理，非当前对话的
+    投递不读也不清 `newChatMode` / `newChatPermission` 草稿档位。
+  回归：`src/store/queueSend.test.ts` 的「切到别的对话后 s1 的队首照样自动发给 s1」「result 先到时状态仍是
+  busy」「投递途中发送失败自动重试」「手动中断撤销许可」「resync 丢 result 恢复投递」用例。
 - **「插话打断本轮」那条 `result` 与「用户按 Esc」逐字相同，只有 `queued_turn_count` 能区分**
   （实测 2.1.337；这是「插话时先闪一下『已完成』再跳回正常」那个老 bug 的真正根因）：
   - 插话落在模型正在写正文/思考时，CLI 直接中断本轮、几十毫秒后开新一轮，发的是
@@ -142,7 +166,7 @@
   `TestInterjectEscResultSettles`、`protocol_test.go` 的 `TestQueuedTurnCount`、
   `process.test.ts` 的「插话打断本轮的那条 result 带队列数」、
   `queue.test.ts` 的「CLI 那边还排着消息时不发」。
-- **队列跟着对话走**：`queued[sid]`，`activeId` 不是它时不发（切回来再看）。上限 8 条、只在内存里
+- **队列跟着对话走**：`queued[sid]`，投递永远发给 `sid` 本身（与当前 `activeId` 无关，切到别的对话也照常轮末自动发）。上限 8 条、只在内存里
   （刷新页面会丢）。删对话时 `purgeSession` 一并清掉。**输入框正文相反**：按对话存 localStorage
   （`lib/drafts.ts`），重进前端还在——会话建好时把「新对话页」按工作区存的那份迁到新 id 下，
   删对话时一并清掉。

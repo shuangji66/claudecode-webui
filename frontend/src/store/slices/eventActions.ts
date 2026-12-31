@@ -7,7 +7,7 @@ import { ensureLiveConnection, reconcileLive } from "../liveReconcileStore";
 import { defaultPermissionModeFor } from "../newChatModeSync";
 import { type WirePromptEcho, appendSnapshotEchoes, promptEchoFromWire } from "../promptEcho";
 import { dropAskDrafts, noteConversationPatch } from "../sessionMisc";
-import { attentionAt, awaitingReplay, eventEpoch, eventSeq, historyPromises, historyRefresh, pendingLive, resumePromises, runtimeCounters, windowTimedOut } from "../sessionRuntime";
+import { attentionAt, armFlushRetry, autoFlushArmed, awaitingReplay, clearFlushRetry, eventEpoch, eventSeq, historyPromises, historyRefresh, moveFlushRetry, pendingLive, resumePromises, runtimeCounters, windowTimedOut } from "../sessionRuntime";
 import { endSyncWindow, flushLive, markApplied, newerUsage, replayTranscript, resetSyncWatermark, syncMissedEvents } from "../sessionSync";
 import { STREAM_BATCH_MAX, dropStreamQueue, flushStreamQueue, isStreamDelta, scheduleStreamFlush, streamBox, streamQueue } from "../streamBatch";
 import { clients } from "../wsRegistry";
@@ -19,7 +19,7 @@ import { localWorkFrom } from "../../lib/localWork";
 import { appendError, appendPromptEcho, applyCLI, commandsChanged, isTurnInit, isTurnResult, moreTurnsQueued, settleStreaming, subagentFrame } from "../../lib/normalize";
 import { foldReportedMode } from "../../lib/permissionModes";
 import { scheduleRefreshPRBadges } from "../../lib/prBadges";
-import { shouldFlushAfter } from "../../lib/queue";
+import { shouldFlushAfter, transcriptTailAllowsFlush } from "../../lib/queue";
 import { rekeyRightTabsScope } from "../../lib/rightTabs";
 import { dropKey, moveKey } from "../../lib/sessionBuckets";
 import { type UsageSnapshot, messageTokens } from "../../lib/usage";
@@ -32,6 +32,33 @@ import { useScheduleStore } from "../useScheduleStore";
 import { useTurnResumeStore } from "../useTurnResumeStore";
 import { useSidebarStore } from "../useSidebarStore";
 import { rekeyTimelineEntry, useTimelineStore } from "../useTimelineStore";
+
+const recoveringQueueAfterDrop = new Set<string>();
+
+/**
+ * 补发段 / resync 丢弃了缓冲事件（其中可能有本轮唯一的 `result`）后的兜底：
+ * 等 `replayTranscript` 把磁盘转录合并落地后，再看会话是否已空闲、消息流末尾是否是正常收尾的 `result`。
+ * 按 `items` 判据而非固定延时，避免慢盘上旧消息流尾部误导判断；Esc 中断的转录尾部不放行。
+ */
+async function recoverQueueAfterReplayDrop(
+  sid: string,
+  get: () => AppState,
+  replayTranscriptNow: () => Promise<void>,
+): Promise<void> {
+  if (!sid || recoveringQueueAfterDrop.has(sid)) return;
+  recoveringQueueAfterDrop.add(sid);
+  try {
+    await replayTranscriptNow();
+    if ((get().queued[sid] ?? []).length === 0) return;
+    const st = get().states[sid] ?? "";
+    if (st === "busy" || st === "starting" || st === "closed") return;
+    if (!transcriptTailAllowsFlush(get().items[sid] ?? [])) return;
+    armFlushRetry(sid, get);
+    void get().flushQueued(sid);
+  } finally {
+    recoveringQueueAfterDrop.delete(sid);
+  }
+}
 
 export function createEventActions(set: StoreSet, get: () => AppState): Pick<AppState, "applyEvent"> {
   return {
@@ -358,7 +385,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
           }, -Infinity);
           if (windowTimedOut.has(sid) && Number.isFinite(high) && ahead > 0 && high < ahead) {
             windowTimedOut.delete(sid);
-            void replayTranscript(sid, get);
+            void recoverQueueAfterReplayDrop(sid, get, () => replayTranscript(sid, get));
             return;
           }
           windowTimedOut.delete(sid);
@@ -397,7 +424,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
           // （转录是磁盘上的权威版本，断线期间产生的都写了进去）。再应用一遍就是同一段
           // 正文出现两三遍。缓冲本身也在上面 `endSyncWindow` 之后被丢弃了——
           // 它们属于「补不齐」的那段序号空间，留着只会叠。
-          void replayTranscript(sid, get);
+          void recoverQueueAfterReplayDrop(sid, get, () => replayTranscript(sid, get));
           return;
         }
         case "session.replaced": {
@@ -416,6 +443,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
           const to = data?.to;
           if (!to || to === sid) return;
           const old = sid;
+          moveFlushRetry(old, to);
           // /clear 等于作废旧会话的在途「打开」意图与缓存 promise：不清的话，卡在 await 上的
           // openConversation(old) 回来后 seq 仍等于 openSeq，会把界面拉回已清空的旧墓碑并无限重连。
           runtimeCounters.openSeq += 1;
@@ -513,6 +541,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
             states: { ...s.states, [sid]: "ready" },
             conversations: s.conversations.map((c) => (c.id === sid ? { ...c, live: true, state: "ready" } : c)),
           }));
+          if (autoFlushArmed.has(sid)) void get().flushQueued(sid);
           return;
         }
         case "session.title": {
@@ -575,6 +604,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
            * 连接本身幂等（`ensureLiveConnection`）。
            */
           if (live && get().activeId === id) ensureLiveConnection(get, id);
+          if (state === "ready" && autoFlushArmed.has(id)) void get().flushQueued(id);
           return;
         }
         case "session.state": {
@@ -597,6 +627,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
               states: { ...s.states, [sid]: state },
               conversations: s.conversations.map((c) => (c.id === sid ? { ...c, live: state !== "closed", state } : c)),
             }));
+            if (state === "ready" && autoFlushArmed.has(sid)) void get().flushQueued(sid);
           }
           return;
         }
@@ -722,6 +753,7 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
             };
           });
           // 会话进程已退出，WS 再留着只会让界面显示「已连接」却发不出消息。
+          clearFlushRetry(sid);
           clients.get(sid)?.close();
           clients.delete(sid);
           return;
@@ -814,9 +846,14 @@ export function createEventActions(set: StoreSet, get: () => AppState): Pick<App
           // 不下发这两档，见 `tailGoalItems` 的注释），而它们就产生在这一刻——不补读
           // 的话「目标已达成 / 停止检查失败」要刷新页面才出现。
           if (isTurnResult(ev.data)) void attachTailGoal(sid);
-          // 这一轮正常结束：把待发送的队首发出去。被中断 / 出错时留在队列里
-          // （shouldFlushAfter 的判定与理由见 lib/queue.ts）。
-          if (shouldFlushAfter(ev.data)) void get().flushQueued(sid);
+          // 这一轮正常结束：给这条会话记上「已获准自动投递」，再发队首。
+          // 只调一次 `flushQueued` 会在它看到 busy（状态帧还在补发缓冲 / 跨通道 ready 未到）
+          // 或队首正在编辑时把唯一一次机会丢掉；autoFlushArmed + scheduleFlushRetry 负责补上。
+          // 被中断 / 出错的 result 不发（shouldFlushAfter 判定），且**不能顺手重试**旧标记。
+          if (shouldFlushAfter(ev.data)) {
+            armFlushRetry(sid, get);
+            void get().flushQueued(sid);
+          }
           return;
         }
         default:

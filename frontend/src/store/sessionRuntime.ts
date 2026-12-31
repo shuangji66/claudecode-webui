@@ -146,6 +146,62 @@ export const flushing = new Set<string>();
 export const flushPending = new Set<string>();
 
 /**
+ * 「本轮已经收到过允许自动投递的正常 `result`」的会话集合。
+ *
+ * 为什么要有它：`result` 只是**授权**一次自动投递，真正发送那一刻 `states[sid]` 可能还是
+ * `busy`（状态帧在补发缓冲里晚到、跨 WS 通道的 ready 还没落地）。没有这个标记的话，
+ * `flushQueued` 看到 busy 直接 return，那次唯一的机会就没了。
+ * 队列掏空或手动中断时清掉。
+ */
+export const autoFlushArmed = new Set<string>();
+
+/** `flushQueued` 暂发不出去（忙 / 正在编辑 / 连接未就绪）时的重试定时器。 */
+export const flushRetryTimers = new Map<string, number>();
+
+export function clearFlushRetry(sid: string): void {
+  autoFlushArmed.delete(sid);
+  flushPending.delete(sid);
+  const timer = flushRetryTimers.get(sid);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    flushRetryTimers.delete(sid);
+  }
+}
+
+/** 把待发送队列的投递许可与定时器搬到新会话 id（`/clear` 换 id 时用）。 */
+export function moveFlushRetry(from: string, to: string): void {
+  const wasArmed = autoFlushArmed.has(from);
+  clearFlushRetry(from);
+  if (wasArmed) autoFlushArmed.add(to);
+}
+
+/**
+ * 本轮已获准自动投递、但这一刻还发不出去（busy 状态帧晚到 / 正在编辑队首 / 切走了 / 连接暂断）时，
+ * 挂一个延迟重试，而不是让这次授权直接作废。
+ * 重试进入 `flushQueued` 后仍要过全套闸（activeId / busy / 编辑中 / 非空队列），不会绕过限制。
+ */
+export function scheduleFlushRetry(sid: string, get: () => import("./appTypes").AppState, delayMs = 500): void {
+  if (!sid || !autoFlushArmed.has(sid) || flushRetryTimers.has(sid)) return;
+  const timer = window.setTimeout(() => {
+    flushRetryTimers.delete(sid);
+    if (!autoFlushArmed.has(sid)) return;
+    if ((get().queued[sid] ?? []).length === 0) {
+      clearFlushRetry(sid);
+      return;
+    }
+    void get().flushQueued(sid);
+  }, delayMs);
+  flushRetryTimers.set(sid, timer);
+}
+
+/** 本轮收到允许自动投递的正常 `result`：记下投递许可并挂一个延迟兜底（队列发空后自动撤掉）。 */
+export function armFlushRetry(sid: string, get: () => import("./appTypes").AppState): void {
+  if (!sid) return;
+  autoFlushArmed.add(sid);
+  scheduleFlushRetry(sid, get, 1200);
+}
+
+/**
  * 每条对话最近一次「审批条数推送」到达的时刻（`session.attention`）。
  *
  * 列表刷新是整份快照，但它在 NAS 上要重扫全部转录、慢到一两秒：请求发出之后才
