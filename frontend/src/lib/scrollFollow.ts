@@ -73,12 +73,23 @@ export class ScrollFollow {
    *
    * 不逐帧采样（惯性滚动里会来回翻）也不延后采样（那段时间内容会继续推着视口走）：
    * 一次 scroll 事件对应一次位置变化，按它结算最诚实。
+   *
+   * **恢复跟随只认「朝底部方向移动」**：读者往上滚哪怕只滚了几像素、落点还在
+   * `threshold`（24px）容差里，也是在离开底部——按 `nearBottom` 一刀切会把刚解除的
+   * 跟随立刻重新打开，进行中的对话下一帧内容长高就把视口钉回底部。滚轮往上滚时
+   * 每一步（尤其带平滑动画、一帧只走十几像素的）都会被这样吃掉，表现就是「上下
+   * 拉扯、滚不上去」。触屏松手与键盘翻页同样按方向结算。
    */
   sample(metrics: ScrollMetrics, movedByReader: boolean): boolean {
     if (movedByReader) {
-      this.observed = metrics.top;
-      this.following = this.nearBottom(metrics);
+      const base = Math.min(this.observed, metrics.floor);
+      this.following = metrics.top > base && this.nearBottom(metrics);
     }
+    // 被 clamp 到新底部的落点也要登记成基准：内容变短时 `movedByReader=false`，
+    // 若还留着旧的 `observed`（比新 `floor` 高），方向判断会拿过期位置去比——
+    // 之后读者往下滚回底部时 `top > base` 会误判成「不是朝下」，把刚滚回来的
+    // 跟随关掉。没有位移时 `top === base`，写回去是无操作。
+    this.observed = metrics.top;
     return this.following;
   }
 

@@ -845,14 +845,24 @@ export function MessageList({
    */
   const lastUserSent = useRef<string | null>(null);
   /**
-   * 读者视线钉住的那一行（`data-item-id` + 它相对滚动区顶部的偏移）。
+   * 读者视线钉住的那一行（`data-item-id` + 它相对滚动区顶部的偏移 + 采样时的 scrollTop）。
    *
    * 为什么不是「距底部多远」：加载更早、收起一轮的过程都会改变内容高度，而距底距离
    * 把「视口上方长了多少」与「下方短了多少」混成一个数；历史里有图片、代码块延迟
    * 撑高时它会漂。按一行真实元素钉，位置由那一行自己给出（与 DSH 的
    * `capturePosition` 同一思路）。
+   *
+   * **`top` 不能省**：锚点只在结构变化 / 停手 / 变短时刷新，读者在这之间自己滚过的
+   * 位移不会改 `offset`。还原时只该补「这一行在文档里的位置变了多少」（布局变化），
+   * 不能把读者刚滚的位移也补回去——否则滚轮往上滚的过程中只要内容一变短（流式步骤
+   * 刷新、离屏行补算真实高度），就会按旧锚点把人拽回采样那一刻的位置，越滚越回。
+   *
+   * 顺带记下主锚点前后相邻的两行（`next` / `prev`）：主锚点本身被收起、被「仅最终
+   * 回答」藏掉时整行会从 DOM 消失，还原要退到最先还在的那一行（先找后面、再找前面），
+   * 否则那一次折叠就只能放任视口乱跳（对齐 DSH `keepAboveClosing` 的幸存行选择）。
    */
-  const anchor = useRef<{ id: string; offset: number } | null>(null);
+  type AnchorRow = { id: string; offset: number; top: number };
+  const anchor = useRef<(AnchorRow & { next: AnchorRow | null; prev: AnchorRow | null }) | null>(null);
   /** 上一次 commit 的内容高度：用来发现「内容变短了」（收起过程 / 折叠卡片）。 */
   const lastHeight = useRef(0);
   /** 上一次的窗口大小：变大 = 刚点了「加载更早」，要按锚点还原。 */
@@ -917,6 +927,7 @@ export function MessageList({
     const sc = scroller.current;
     if (!sc) return;
     const top = sc.getBoundingClientRect().top;
+    const scrollTop = sc.scrollTop;
     const rows = sc.querySelectorAll<HTMLElement>("[data-item-id]");
     let low = 0;
     let high = rows.length;
@@ -925,22 +936,49 @@ export function MessageList({
       if (rows.item(mid).getBoundingClientRect().bottom > top + 1) high = mid;
       else low = mid + 1;
     }
-    const row = rows.item(low);
-    const id = row?.dataset.itemId;
-    anchor.current = row && id ? { id, offset: row.getBoundingClientRect().top - top } : null;
+    const rowAt = (index: number): AnchorRow | null => {
+      const row = rows.item(index);
+      const id = row?.dataset.itemId;
+      return row && id ? { id, offset: row.getBoundingClientRect().top - top, top: scrollTop } : null;
+    };
+    const primary = rowAt(low);
+    anchor.current = primary
+      ? { ...primary, next: rowAt(low + 1), prev: rowAt(low - 1) }
+      : null;
   };
 
-  /** 把锚点那一行放回原来的屏幕位置；行已经不在了（被收起）就什么都不做。 */
+  /**
+   * 把锚点那一行放回原来的屏幕位置；主锚点没了就退到最先还在的相邻行，
+   * 全都不在了（被收起）就什么都不做。
+   *
+   * 补的是**这一行在文档里的位置变化量**（`rel + scrollTop` 的前后差），不是
+   * `rel - offset`：后者会把读者采样之后自己滚过的距离也算进去，把视口拽回旧位置。
+   */
   const restoreAnchor = () => {
     const sc = scroller.current;
     const a = anchor.current;
     if (!sc || !a) return;
-    const row =
-      sc.querySelector<HTMLElement>(`[data-item-id="${a.id}"]`) ??
-      sc.querySelector<HTMLElement>(`[data-item-ids~="${a.id}"]`);
+    const find = (id: string) =>
+      sc.querySelector<HTMLElement>(`[data-item-id="${id}"]`) ??
+      sc.querySelector<HTMLElement>(`[data-item-ids~="${id}"]`);
+    let pos: AnchorRow = a;
+    let row = find(a.id);
+    if (!row) {
+      for (const candidate of [a.next, a.prev]) {
+        if (!candidate) continue;
+        const found = find(candidate.id);
+        if (!found) continue;
+        row = found;
+        pos = candidate;
+        break;
+      }
+    }
     if (!row) return;
     const rel = row.getBoundingClientRect().top - sc.getBoundingClientRect().top;
-    sc.scrollTop += rel - a.offset;
+    // 行在文档里的位置：现在 = rel + 当前 scrollTop，采样时 = offset + 采样时 scrollTop。
+    // 差值就是布局变化（上方内容增减 / 离屏行补算高度），读者滚动不改变它。
+    const layoutShift = rel + sc.scrollTop - (pos.offset + pos.top);
+    if (Math.abs(layoutShift) > 0.5) sc.scrollTop += layoutShift;
     // 这次写入是我们做的：登记成新基准，别让它在下一次 scroll 事件里被算成读者移动。
     follow.reset(sc.scrollTop);
   };

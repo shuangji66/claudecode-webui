@@ -359,6 +359,27 @@ describe("按住屏幕期间暂停跟随", () => {
     fireEvent.wheel(el, { deltaY: -40 });
     expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
   });
+
+  // 回归：滚轮往上滚的落点还在 24px 容差里（平滑滚动一帧只走十几像素、慢速滚轮、
+  // 高分辨率滚轮都会这样），旧实现按 `nearBottom` 把刚解除的跟随又打开，进行中的
+  // 对话下一帧流式内容长高就把视口钉回底部——每一步都被吃掉，表现为「上下拉扯、
+  // 不能有效向上滚动」。
+  it("滚轮往上滚后落点还在容差里，内容继续长高也不会被拽回底部", async () => {
+    const el = await mountAndSettle([thinking, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+
+    // 往上滚 10px：仍在 BOTTOM_SLOP(24px) 之内。
+    fireEvent.wheel(el, { deltaY: -10 });
+    el.scrollTop = 490;
+    fireEvent.scroll(el);
+
+    // 流式内容继续长高：跟随必须保持解除。
+    grow(el, 1400);
+    await fireResize();
+    expect(el.scrollTop).toBe(490);
+    expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
+  });
   /**
    * **判据是「这个元素纵向真的能滚」**，不是「它是不是 `pre`」。
    *
@@ -453,6 +474,100 @@ describe("内容变短时钉住读者视线", () => {
     rerender(<MessageList items={[...items]} resetKey="anchor" />);
 
     // 视线钉在 r2 的顶部：scrollTop 跟着少 400，而不是停在 800 让正文跳走。
+    expect(el.scrollTop).toBe(400);
+  });
+
+  // 回归：读者在锚点采样之后又往上滚了一段，此时内容变短（流式步骤刷新、离屏行
+  // 补算真实高度、收起卡片…），旧实现按 `rel - offset` 还原会把读者刚滚的位移也
+  // 当成布局变化补回去——视口被拽回采样那一刻的位置。滚轮往上滚时每一步刷新都
+  // 拉一次，表现就是「消息上下拉扯、滚不上去」。
+  it("读者采样后自己往上滚过，内容变短时不会把人拽回采样位置", async () => {
+    const { rerender } = render(<MessageList items={items} resetKey="anchor-stale" />);
+    const el = screen.getByTestId("message-scroller");
+    Object.defineProperty(el, "scrollHeight", { value: 2000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 500, configurable: true });
+    Object.defineProperty(el, "scrollTop", { value: 800, writable: true, configurable: true });
+    place(el, { q1: [-800, -700], r1: [-700, -600], q2: [-600, 0], r2: [0, 400] });
+    rerender(<MessageList items={[...items]} resetKey="anchor-stale" />);
+    el.scrollTop = 800;
+    fireEvent.scroll(el);
+    await new Promise<void>((resolve) => setTimeout(resolve, 200)); // 停手：锚点记在 800
+
+    // 读者继续往上滚 200px（还在滚，锚点不会刷新）：r2 在视口里 200px 处。
+    el.scrollTop = 600;
+    place(el, { q1: [-600, -500], r1: [-500, -400], q2: [-400, 200], r2: [200, 600] });
+    fireEvent.scroll(el);
+
+    // 下方内容变短 100px：r2 的位置没动（屏幕偏移仍是 200），不该补任何位移。
+    Object.defineProperty(el, "scrollHeight", { value: 1900, configurable: true });
+    rerender(<MessageList items={[...items]} resetKey="anchor-stale" />);
+
+    expect(el.scrollTop).toBe(600);
+  });
+
+  it("读者采样后往上滚过，上方内容变短时只补布局变化那 100px", async () => {
+    const { rerender } = render(<MessageList items={items} resetKey="anchor-stale-up" />);
+    const el = screen.getByTestId("message-scroller");
+    Object.defineProperty(el, "scrollHeight", { value: 2000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 500, configurable: true });
+    Object.defineProperty(el, "scrollTop", { value: 800, writable: true, configurable: true });
+    place(el, { q1: [-800, -700], r1: [-700, -600], q2: [-600, 0], r2: [0, 400] });
+    rerender(<MessageList items={[...items]} resetKey="anchor-stale-up" />);
+    el.scrollTop = 800;
+    fireEvent.scroll(el);
+    await new Promise<void>((resolve) => setTimeout(resolve, 200));
+
+    // 读者往上滚 200px：r2 在视口里 200px 处。
+    el.scrollTop = 600;
+    place(el, { q1: [-600, -500], r1: [-500, -400], q2: [-400, 200], r2: [200, 600] });
+    fireEvent.scroll(el);
+
+    // 上方内容变短 100px：r2 在文档里上移 100px（屏幕上 200 → 100）。
+    Object.defineProperty(el, "scrollHeight", { value: 1900, configurable: true });
+    place(el, { q1: [-600, -500], r1: [-500, -400], q2: [-400, 200], r2: [100, 500] });
+    rerender(<MessageList items={[...items]} resetKey="anchor-stale-up" />);
+
+    // 只补那 100px 的布局变化：600 → 500，r2 仍停在屏幕 200px 处。
+    expect(el.scrollTop).toBe(500);
+  });
+
+  // 主锚点那一行自己会被收起 / 被「仅最终回答」藏掉：整行从 DOM 消失，按 id 找不到。
+  // 这时退到采样时记下的相邻幸存行（先后面、再前面），而不是放任视口乱跳。
+  it("主锚点那一行被收起消失时，退到相邻的幸存行保持视线", async () => {
+    const q3: Item = { id: "q3", seq: 4, ts: 0, kind: "user", text: "第三问" };
+    const r3: Item = { id: "r3", seq: 5, ts: 0, kind: "assistant", text: "回答三", streaming: false };
+    const all = [...items, q3, r3];
+    const { rerender } = render(<MessageList items={all} resetKey="anchor-fallback" />);
+    const el = screen.getByTestId("message-scroller");
+    Object.defineProperty(el, "scrollHeight", { value: 2000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 500, configurable: true });
+    Object.defineProperty(el, "scrollTop", { value: 800, writable: true, configurable: true });
+    // 视口顶部落在 r2 上；它后面的一行是 q3。
+    place(el, {
+      q1: [-1000, -900],
+      r1: [-900, -800],
+      q2: [-800, -700],
+      r2: [-700, 100],
+      q3: [100, 500],
+      r3: [500, 900],
+    });
+    rerender(<MessageList items={[...all]} resetKey="anchor-fallback" />);
+    el.scrollTop = 800;
+    fireEvent.scroll(el);
+    await new Promise<void>((resolve) => setTimeout(resolve, 200)); // 停手：锚点 = r2，后一行 = q3
+
+    // r2 被收起消失，同时上方内容变短 400px：q3 在文档里上移 400（屏幕上 100 → -300）。
+    Object.defineProperty(el, "scrollHeight", { value: 1600, configurable: true });
+    place(el, {
+      q1: [-1400, -1300],
+      r1: [-1300, -1200],
+      q2: [-1200, -1100],
+      q3: [-300, 100],
+      r3: [100, 500],
+    });
+    rerender(<MessageList items={[q1, r1, q2, q3, r3]} resetKey="anchor-fallback" />);
+
+    // 退到后面的幸存行 q3：只补那 400px 的布局变化，q3 仍停在屏幕 100 处（800 → 400）。
     expect(el.scrollTop).toBe(400);
   });
 });
