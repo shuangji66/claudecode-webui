@@ -27,6 +27,7 @@ import { apiFetch } from "../../lib/runtime";
 import { normalizeSessionMode } from "../../lib/sessionMode";
 import { contentItemCount } from "../../lib/titles";
 import { itemsFromTranscript, prependOlderPage } from "../../lib/transcript";
+import { clearWorktreeDraft, readWorktreeDraft } from "../../lib/worktreeDraft";
 import { ClaudeClient } from "../../transport/client";
 import type { SessionInfo, TranscriptPayload, WorkspacesPayload } from "../../transport/types";
 import { forgetSilence } from "../liveState";
@@ -147,7 +148,10 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
         // 起不来就放回原来那条：别把原对话藏起来。
         if (!opened && previousId && get().activeId === null) get().setActive(previousId);
         if (opened) reclaim();
-        set({ newChatMode: null, newChatPermission: null });
+        // 已有空壳不是工作树草稿：新对话页上勾的工作树对它无效（发首条消息不会再
+        // 建工作树），别让勾选残留成「看起来会建」的样子；草稿缓存也随落地消费掉。
+        clearWorktreeDraft(dir);
+        set({ newChatMode: null, newChatPermission: null, newChatWorktree: null });
         return;
       }
       /**
@@ -198,6 +202,7 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
       // 而这正是草稿态的情形：空对话按约定不落元数据。
       const permissionMode = get().newChatPermission || "";
       const wantWorktree = get().newChatWorktree;
+      let created = false;
       runtimeCounters.startingCount += 1;
       set({ starting: true, error: null });
       const task = (async (): Promise<SessionInfo | null> => {
@@ -214,6 +219,7 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
                   ...(wantWorktree ? { worktree: { branch: wtBranch, from: wantWorktree.from } } : {}),
                 }),
               });
+              created = true;
               // 会话列表要重建（新会话 live）；对话列表也要（后端在首条消息前后会推）。
               // 只等会话列表：对话列表在 NAS 上要重扫全部转录（秒级），首条消息不该等它。
               await get().refreshSessions();
@@ -280,7 +286,17 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
           runtimeCounters.startingCount = Math.max(0, runtimeCounters.startingCount - 1);
           // 临时选的两档都只属于这一次新建：落地结束就复位，下一张新对话页回到设置里
           // 那两份默认（`newChatPermission` 同理，见 `setPermissionMode`）。
-          if (runtimeCounters.startingCount === 0) set({ starting: false, newChatMode: null, newChatPermission: null, newChatWorktree: null });
+          //
+          // 工作树勾选只在**成功落地**后清掉缓存并复位（草稿已消费）；失败或用户
+          // 取消改名冲突时保留勾选与已选分支，继续停在这张草稿页上还能直接重试。
+          if (runtimeCounters.startingCount === 0) {
+            if (created) {
+              clearWorktreeDraft(dir);
+              set({ starting: false, newChatMode: null, newChatPermission: null, newChatWorktree: null });
+            } else {
+              set({ starting: false, newChatMode: null, newChatPermission: null });
+            }
+          }
         }
       })();
       runtimeBoxes.createTask = task;
@@ -894,7 +910,16 @@ export function createSessionLifecycleActions(set: StoreSet, get: () => AppState
       //
       // `newChatPermission` 一起清掉：上一次在新对话页上临时选的权限档位不该跟到
       // 这张新的上来（它只属于那一次新建，与 `newChatMode` 同一条规矩）。
-      set({ activeId: null, newChatDraft: true, newChatPermission: null, newChatMode: null, newChatWorktree: null });
+      //
+      // 工作树勾选相反：它是按工作区缓存的草稿态（`lib/worktreeDraft`），从别的对话
+      // 或工作区草稿切回来、刷新页面都要恢复，不能被「回到新对话页」清掉。
+      set({
+        activeId: null,
+        newChatDraft: true,
+        newChatPermission: null,
+        newChatMode: null,
+        newChatWorktree: readWorktreeDraft(get().currentWorkspace),
+      });
       writeActiveId(null);
       writeDraftNewChat(true);
     },

@@ -17,6 +17,11 @@ export interface WorktreeBase {
   ref: string;
   name: string;
   remote: boolean;
+  /** 远程分支所属的 remote（remote 名可含 `/`）；本地分支为空。 */
+  remote_name?: string;
+  /** 该远程分支是 `refs/remotes/<remote>/HEAD` 指向的默认分支。 */
+  default?: boolean;
+  commit_ts?: number;
 }
 
 export interface WorktreeListResponse {

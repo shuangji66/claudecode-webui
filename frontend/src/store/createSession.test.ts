@@ -63,6 +63,7 @@ vi.mock("../lib/runtime", async (importOriginal) => {
 
 const { useAppStore } = await import("./useAppStore");
 const { resetSessionModeCache, setSessionModePref } = await import("../lib/sessionMode");
+const { readWorktreeDraft } = await import("../lib/worktreeDraft");
 
 function reset() {
   h.calls.length = 0;
@@ -85,6 +86,7 @@ function reset() {
     starting: false,
     // 新对话页的临时档位：null = 没选过，用设置里那一档。
     newChatMode: null,
+    newChatWorktree: null,
     // 不真的开 WS：这些用例只关心「页面落在哪、什么时候 spawn」。
     connect: (() => undefined) as never,
   } as never);
@@ -308,9 +310,9 @@ describe("materializeNewChat：发首条消息时才落地", () => {
     expect(useAppStore.getState().activeId).toBe("c2");
   });
 
-  it("工作树分支冲突后用户取消改名：不落地、不发首条消息", async () => {
+  it("工作树分支冲突后用户取消改名：不落地、不发首条消息，勾选与缓存保留", async () => {
     await useAppStore.getState().createSession();
-    useAppStore.setState({ newChatWorktree: { branch: "ccweb/dup", from: "refs/heads/main" } });
+    useAppStore.getState().setNewChatWorktree({ branch: "ccweb/dup", from: "refs/heads/main" });
     h.nextWorktreeError = "git: 分支已存在: ccweb/dup";
     askWorktreeBranchMock.mockResolvedValueOnce(null);
 
@@ -318,6 +320,73 @@ describe("materializeNewChat：发首条消息时才落地", () => {
     expect(id).toBeNull();
     expect(sessionPosts()).toBe(1);
     expect(useAppStore.getState().activeId).toBeNull();
+    expect(useAppStore.getState().newChatWorktree).toEqual({ branch: "ccweb/dup", from: "refs/heads/main" });
+    expect(readWorktreeDraft("/w")).toEqual({ branch: "ccweb/dup", from: "refs/heads/main" });
+  });
+
+  it("工作树落地成功后清掉该工作区的草稿缓存与勾选", async () => {
+    await useAppStore.getState().createSession();
+    useAppStore.getState().setNewChatWorktree({ branch: "ccweb/dup", from: "refs/heads/main" });
+
+    const id = await useAppStore.getState().materializeNewChat();
+    expect(id).toBe("c2");
+    expect(useAppStore.getState().newChatWorktree).toBeNull();
+    expect(readWorktreeDraft("/w")).toBeNull();
+
+    useAppStore.setState({ activeId: null });
+    useAppStore.getState().openNewChatDraft();
+    expect(useAppStore.getState().newChatWorktree).toBeNull();
+  });
+
+  it("工作树落地失败：保留勾选与草稿缓存，留在草稿页可直接重试", async () => {
+    await useAppStore.getState().createSession();
+    useAppStore.getState().setNewChatWorktree({ branch: "ccweb/dup", from: "refs/heads/main" });
+    h.fail = true;
+
+    const id = await useAppStore.getState().materializeNewChat();
+    expect(id).toBeNull();
+    expect(useAppStore.getState().newChatWorktree).toEqual({ branch: "ccweb/dup", from: "refs/heads/main" });
+    expect(readWorktreeDraft("/w")).toEqual({ branch: "ccweb/dup", from: "refs/heads/main" });
+  });
+});
+
+describe("新对话工作树勾选的工作区缓存", () => {
+  beforeEach(reset);
+
+  it("切到别的对话再回到新对话页，勾选与已选分支从缓存恢复", async () => {
+    await useAppStore.getState().createSession();
+    useAppStore.getState().setNewChatWorktree({ branch: "feat/x", from: "refs/remotes/origin/main" });
+    useAppStore.getState().setActive("c1");
+
+    await useAppStore.getState().createSession();
+    expect(useAppStore.getState().newChatWorktree).toEqual({ branch: "feat/x", from: "refs/remotes/origin/main" });
+  });
+
+  it("不同工作区草稿各自缓存，切回来恢复原工作区那一份", async () => {
+    useAppStore.setState({ currentWorkspace: "/a" } as never);
+    useAppStore.getState().openNewChatDraft();
+    useAppStore.getState().setNewChatWorktree({ branch: "a-branch", from: "refs/heads/main" });
+
+    useAppStore.setState({ currentWorkspace: "/b" } as never);
+    useAppStore.getState().openNewChatDraft();
+    expect(useAppStore.getState().newChatWorktree).toBeNull();
+    useAppStore.getState().setNewChatWorktree({ branch: "", from: "refs/heads/trunk" });
+
+    useAppStore.setState({ currentWorkspace: "/a" } as never);
+    useAppStore.getState().openNewChatDraft();
+    expect(useAppStore.getState().newChatWorktree).toEqual({ branch: "a-branch", from: "refs/heads/main" });
+
+    useAppStore.setState({ currentWorkspace: "/b" } as never);
+    useAppStore.getState().openNewChatDraft();
+    expect(useAppStore.getState().newChatWorktree).toEqual({ branch: "", from: "refs/heads/trunk" });
+  });
+
+  it("取消勾选会清掉该工作区的缓存", async () => {
+    useAppStore.setState({ currentWorkspace: "/w" } as never);
+    useAppStore.getState().setNewChatWorktree({ branch: "", from: "refs/heads/main" });
+    expect(readWorktreeDraft("/w")).not.toBeNull();
+    useAppStore.getState().setNewChatWorktree(null);
+    expect(readWorktreeDraft("/w")).toBeNull();
   });
 });
 

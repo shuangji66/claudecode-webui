@@ -5,10 +5,16 @@ import { applyBlankChatMode } from "../newChatModeSync";
 import { TOAST_MS, toastBox, uiSeqBox } from "../sessionRuntime";
 
 import { normalizeSessionMode } from "../../lib/sessionMode";
+import { writeWorktreeDraft } from "../../lib/worktreeDraft";
 
 export function createUiActions(set: StoreSet, get: () => AppState): Pick<AppState, "setNewChatWorktree" | "setNewChatMode" | "setNewChatPermission" | "clearError" | "showToast" | "clearToast" | "setShortcutsOpen" | "requestMention" | "consumeMentionRequest" | "requestQuote" | "consumeQuoteRequest" | "requestScrollToItem" | "requestFocusComposer" | "showSubagent" | "clearSubagentView"> {
   return {
-    setNewChatWorktree: (next) => set({ newChatWorktree: next }),
+    setNewChatWorktree: (next) => {
+      set({ newChatWorktree: next });
+      // 按工作区缓存草稿页的勾选 / 基准分支 / 新分支名：切去别的对话或工作区
+      // 草稿再回来、刷新页面都还在（见 lib/worktreeDraft）。
+      writeWorktreeDraft(get().currentWorkspace, next);
+    },
 
     /**
      * 在新对话页上改这一档（只改本地，不落 localStorage）。

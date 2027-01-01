@@ -120,11 +120,49 @@ func ValidateBranchName(ctx context.Context, root, name string) error {
 }
 
 // WorktreeBases 返回可作为工作树基准的本地分支与远程跟踪分支完整 ref 列表（供前端下拉）。
+//
+// RemoteName 是远程分支所属的 remote（remote 名可以含 '/'，按配置的最长前缀匹配）；
+// Default 标记该远程分支是 `refs/remotes/<remote>/HEAD` 指向的远程默认分支。
 type WorktreeBase struct {
-	Ref      string `json:"ref"`
-	Name     string `json:"name"`
-	Remote   bool   `json:"remote"`
-	CommitTs int64  `json:"commit_ts,omitempty"`
+	Ref        string `json:"ref"`
+	Name       string `json:"name"`
+	Remote     bool   `json:"remote"`
+	RemoteName string `json:"remote_name,omitempty"`
+	Default    bool   `json:"default,omitempty"`
+	CommitTs   int64  `json:"commit_ts,omitempty"`
+}
+
+// worktreeRemoteNames 返回仓库配置的 remote 名列表（按 git remote 的顺序）。
+func worktreeRemoteNames(ctx context.Context, root string) []string {
+	raw, err := run(ctx, root, "remote")
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// worktreeOwningRemote 找出跟踪分支 `<remote>/<branch>` 属于哪个 remote：
+// remote 名可能自身含 '/'，所以按已配置 remote 里的最长前缀匹配；找不到配置时退回首段。
+func worktreeOwningRemote(branch string, remotes []string) string {
+	best := ""
+	for _, remote := range remotes {
+		if strings.HasPrefix(branch, remote+"/") && len(remote) > len(best) {
+			best = remote
+		}
+	}
+	if best != "" {
+		return best
+	}
+	if i := strings.Index(branch, "/"); i > 0 {
+		return branch[:i]
+	}
+	return ""
 }
 
 func ListWorktreeBases(ctx context.Context, cwd string) ([]WorktreeBase, string, error) {
@@ -139,13 +177,28 @@ func ListWorktreeBases(ctx context.Context, cwd string) ([]WorktreeBase, string,
 	if err != nil {
 		return nil, "", err
 	}
-	var out []WorktreeBase
+	type baseEntry struct {
+		ref    string
+		name   string
+		remote bool
+		ts     int64
+	}
+	var entries []baseEntry
+	defaultRefs := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
 		parts := strings.Split(line, "\x1f")
-		if len(parts) < 4 || parts[3] != "" {
+		if len(parts) < 4 {
 			continue
 		}
-		ref := parts[0]
+		ref, symref := parts[0], parts[3]
+		if symref != "" {
+			// `refs/remotes/<remote>/HEAD` 的 symref 指向该远程的默认分支；
+			// HEAD 自身不能作为基准，但用它给目标分支打上 Default 标记。
+			if strings.HasPrefix(ref, "refs/remotes/") && strings.HasSuffix(ref, "/HEAD") && strings.HasPrefix(symref, "refs/remotes/") {
+				defaultRefs[symref] = true
+			}
+			continue
+		}
 		ts, _ := strconv.ParseInt(parts[2], 10, 64)
 		remote := strings.HasPrefix(ref, "refs/remotes/")
 		name := strings.TrimPrefix(ref, "refs/heads/")
@@ -155,7 +208,23 @@ func ListWorktreeBases(ctx context.Context, cwd string) ([]WorktreeBase, string,
 		if name == "" || strings.HasSuffix(ref, "/HEAD") {
 			continue
 		}
-		out = append(out, WorktreeBase{Ref: ref, Name: name, Remote: remote, CommitTs: ts})
+		entries = append(entries, baseEntry{ref: ref, name: name, remote: remote, ts: ts})
+	}
+	remotes := worktreeRemoteNames(ctx, root)
+	out := make([]WorktreeBase, 0, len(entries))
+	for _, e := range entries {
+		remoteName := ""
+		if e.remote {
+			remoteName = worktreeOwningRemote(e.name, remotes)
+		}
+		out = append(out, WorktreeBase{
+			Ref:        e.ref,
+			Name:       e.name,
+			Remote:     e.remote,
+			RemoteName: remoteName,
+			Default:    defaultRefs[e.ref],
+			CommitTs:   e.ts,
+		})
 	}
 	current := ""
 	if rawBranch, err := run(ctx, root, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {

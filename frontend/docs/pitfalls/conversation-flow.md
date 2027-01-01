@@ -509,6 +509,7 @@
       不删已存的那一版**——粘贴一大段日志就把草稿抹成空白，等于刷新后什么都没了）、最多
       `MAX_DRAFT_ENTRIES` 条、30 天没动过的自动淘汰；读不出来（隐私模式 / 坏 JSON / 配额满）
       就当没有草稿，绝不能让输入框报错。
+    - **工作树勾选也是草稿态**（`lib/worktreeDraft.ts`，按工作区存 localStorage 键 `ccweb-worktree-drafts`）：`openNewChatDraft` 从缓存恢复勾选与已选基准/新分支名（以前只在 store 里，切到别的对话或工作区草稿再回来就被清空）；成功落地 / 进入复用空壳后清掉缓存，失败或取消改名冲突保留。
     - **正文以外的输入框状态不属于草稿正文，切键时要一起清**（踩过）：`draftKey` 变化的那个
       effect 除了重读正文，还必须清空内存里的 `files`、`setFileError`、`setPreviewId(null)`，
       再按新键的附件清单恢复（清单在 localStorage、字节在服务端，见

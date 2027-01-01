@@ -62,6 +62,8 @@ src/
                        /api/fs/download 带 cwd + 相对路径；工作区外 → /api/fs/host-download）
   lib/newChat.ts       「新对话」判定（按对话元数据，不是 items 是否为空）
   lib/drafts.ts        输入框草稿（按对话存 localStorage，重进前端不丢；正文 + 引用块两格）
+  lib/worktreeBases.ts 工作树基准分支菜单的分组与搜索过滤（当前分支 / 远程默认置顶、本地与各远程分组，纯函数）
+  lib/worktreeDraft.ts 新对话草稿页「独立工作树」勾选、基准分支与新分支名的按工作区 localStorage 缓存
   lib/askQuestion.ts   模型提问（AskUserQuestion）：解析 questions、推荐标记、提交自检、答案编码，
                         以及从 tool_result（人话或 JSON）读回答案并折成逐题问答（纯函数）
   lib/askDrafts.ts     模型提问的作答草稿（按 request_id 存 localStorage，切对话/重载不丢）

@@ -207,3 +207,48 @@ func TestRenameWorktreeBranchKeepsDirectory(t *testing.T) {
 		t.Fatal("expected branch mismatch error")
 	}
 }
+
+func TestListWorktreeBasesMarksRemoteDefaultsAndOwners(t *testing.T) {
+	root := setupWorktreeRepo(t)
+	ctx := context.Background()
+	head := gitRunT(t, root, "rev-parse", "HEAD")
+	gitRunT(t, root, "branch", "release")
+	// 两个远端：origin 与名字自身含 '/' 的 team/fork。
+	gitRunT(t, root, "update-ref", "refs/remotes/origin/main", head)
+	gitRunT(t, root, "update-ref", "refs/remotes/origin/feature", head)
+	gitRunT(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	gitRunT(t, root, "update-ref", "refs/remotes/team/fork/idea", head)
+	gitRunT(t, root, "symbolic-ref", "refs/remotes/team/fork/HEAD", "refs/remotes/team/fork/idea")
+	gitRunT(t, root, "remote", "add", "origin", "https://example.com/acme/demo.git")
+	gitRunT(t, root, "remote", "add", "team/fork", "https://example.com/team/demo.git")
+
+	bases, current, err := ListWorktreeBases(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current != "main" {
+		t.Fatalf("current = %q, want main", current)
+	}
+	byRef := map[string]WorktreeBase{}
+	for _, b := range bases {
+		byRef[b.Ref] = b
+	}
+	if _, ok := byRef["refs/remotes/origin/HEAD"]; ok {
+		t.Fatal("symbolic HEAD 不应作为基准分支列出")
+	}
+	if b := byRef["refs/heads/main"]; b.Remote || b.Default || b.RemoteName != "" {
+		t.Fatalf("本地当前分支标记不对: %+v", b)
+	}
+	if b := byRef["refs/heads/release"]; b.Remote || b.Name != "release" {
+		t.Fatalf("本地分支标记不对: %+v", b)
+	}
+	if b := byRef["refs/remotes/origin/main"]; !b.Default || !b.Remote || b.RemoteName != "origin" {
+		t.Fatalf("origin/main 应为 origin 的默认远程分支: %+v", b)
+	}
+	if b := byRef["refs/remotes/origin/feature"]; b.Default || !b.Remote || b.RemoteName != "origin" {
+		t.Fatalf("origin/feature 不应标为默认: %+v", b)
+	}
+	if b := byRef["refs/remotes/team/fork/idea"]; !b.Default || !b.Remote || b.RemoteName != "team/fork" {
+		t.Fatalf("team/fork/idea 应归属含斜杠的 remote: %+v", b)
+	}
+}
