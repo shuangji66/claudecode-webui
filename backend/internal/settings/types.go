@@ -11,7 +11,7 @@ import (
 // 所以「协议」不是提供商的一个可选项，而是这条链路的事实。以前设置页提供
 // anthropic / openai-completions / openai-responses / google-generative-ai 四选一，
 // 那三个对对话**完全不生效**：选了 openai 也只是让拉模型列表换个地址，
-// 对话照旧打到 `{base}/v1/messages`（对面 404）。而预置目录里 42 条有 19 条
+// 对话照旧打到 `{base}/v1/messages`（对面 404）。而预置目录里 44 条有 21 条
 // 原生就不是 Anthropic Messages——挂着这个下拉就是在暗示它们能用。
 //
 // 现在归一：任何拿着非 Anthropic 原生 API 的服务，要接进来只能靠服务商自己

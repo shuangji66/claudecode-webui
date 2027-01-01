@@ -884,8 +884,9 @@
   只发一次 `max_tokens: 1` 的对话请求，模型名就是那一行的 id——能发现「列表里有但没
   开通 / 名字已下线 / 该端点不支持 messages」这类列表看不出来的问题。失败原因直接写在
   行内，成功只标绿勾。每点一次是一次真实请求（计少量费用），不要做成自动全量验证。
-  预置里 `needsBaseUrl` 的（Cloudflare AI Gateway / OpenCode 这类）没有固定地址，
-  要用户填自己的完整 Base URL；每个模型可填上下文窗口 / 最大输出（`128K` / `1M` 写法），
+  预置里 `needsBaseUrl` 的（目前只有 Cloudflare AI Gateway，地址里带
+  `{CLOUDFLARE_ACCOUNT_ID}` / `{CLOUDFLARE_GATEWAY_ID}` 占位符）要用户替换成
+  自己的账号 / 网关 ID；OpenCode 两家的固定 Anthropic 地址已填好；每个模型可填上下文窗口 / 最大输出（`128K` / `1M` 写法），
   从网关拉取时用 `context_length` / `max_output_tokens` 预填。
 - 聊天页的模型与推理等级是 `components/chat/ModelMenu.tsx` 的两级菜单（参照 DSH）：
   一级「模型 / 推理等级」，模型页按提供商分组；菜单里不展示图片能力标记。

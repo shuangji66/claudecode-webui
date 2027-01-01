@@ -17,7 +17,7 @@
 - **预置目录按「能不能对话」筛，不按「能不能拉列表」筛**：`frontend/src/lib/providerCatalog.ts`
   只收录 Anthropic 兼容端点。原生非 Anthropic 的（OpenAI / xAI / Groq / Mistral /
   Gemini / Bedrock / Azure / Together / Cerebras / NVIDIA / HuggingFace / Meta /
-  ant-ling / kimi-coding / cloudflare-workers-ai 等 19 个）**已整批删除**——
+  ant-ling / kimi-coding / cloudflare-workers-ai 等 21 个）**已整批删除**——
   留着它们等于在下拉里摆一堆选中后必然 404 的项，`chatCompatible` 那个标记也是
   同一类谎话（标 false 但照样能被选中、能保存）。想接这类模型只有两条路：
   服务商自己提供 `/anthropic` 端点，或用户自架中转。

@@ -20,13 +20,37 @@ describe("provider catalog", () => {
     }
   });
 
-  // 这几个预置的 baseUrl 留空纯属「各家的地址因人而异」，
-  // 一旦有人把它们填成原生非 Anthropic 的地址，就是一次注定 404 的配置。
-  it("地址留空的预置只说明要补地址，不再暗示不支持对话", () => {
+  // 需要用户补地址的预置（目前只有 Cloudflare AI Gateway 的账号/网关占位符）
+  // 只说明要补什么事，不再暗示不支持对话。
+  it("需要补地址的预置只说明要补地址，不再暗示不支持对话", () => {
     for (const preset of PROVIDER_PRESETS.filter((p) => p.needsBaseUrl)) {
       expect(preset.note, `${preset.id} 缺少说明`).toBeTruthy();
       expect(preset.note).not.toContain("需要 Anthropic 兼容端点");
     }
+  });
+
+  it("预置都带 Base URL，OpenCode 两家的地址对齐 DSH", () => {
+    for (const preset of PROVIDER_PRESETS) {
+      expect(preset.baseUrl, `${preset.id} 应有 Base URL`).not.toBe("");
+    }
+    expect(findProviderPreset("opencode")?.baseUrl).toBe("https://opencode.ai/inference/anthropic");
+    expect(findProviderPreset("opencode-go")?.baseUrl).toBe("https://opencode.ai/inference/go/anthropic");
+    expect(findProviderPreset("cloudflare-ai-gateway")?.baseUrl).toContain("{CLOUDFLARE_ACCOUNT_ID}");
+  });
+
+  it("模型清单按 DSH 1.12 更新，不含部署变体与日期快照", () => {
+    const anthropic = findProviderPreset("anthropic")!;
+    const ids = anthropic.models.map((m) => m.id);
+    expect(ids).toEqual(expect.arrayContaining(["claude-opus-5-6", "claude-sonnet-5-6"]));
+    expect(ids).not.toContain("claude-sonnet-4-5");
+    for (const preset of PROVIDER_PRESETS) {
+      for (const model of preset.models) {
+        expect(model.id, `${preset.id}/${model.id}`).not.toMatch(
+          /(?:-(?:batch|fast|spot|ultrafast|flex|us)|:(?:batch|free)|-\d{8})$/,
+        );
+      }
+    }
+    expect(findProviderPreset("opencode-go")!.models.at(-1)?.id).toBe("gemini-4-argon");
   });
 
   // 预置只填身份与端点。模型留到「获取可用模型」时在弹窗里逐条挑（对齐 DSH）：

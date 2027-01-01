@@ -1,6 +1,6 @@
 // 预置第三方模型提供商（源自 DSH 的 pi-ai provider catalog）。
 //
-// 数据来源：DSH 0.2.2-rc.5 的 @earendil-works/pi-ai（1.5.2）内置 provider /
+// 数据来源：DSH 0.4.1-alpha.2 的 @earendil-works/pi-ai（1.12.0）内置 provider /
 // model 目录。这里只保留两个用途需要的数据：添加提供商时的 id、显示名、Base URL，
 // 以及「获取可用模型」在本地挑选时的模型清单（含上下文/输出/图片能力）。
 //
@@ -8,8 +8,8 @@
 // 分组就用它（CLI 发的就是这个协议），没有就用该 provider 唯一的对话分组
 // （DeepSeek / Kimi / Qwen / 小米 / Z.AI 等的 `/anthropic` 端点与自家目录同源）。
 // 只排除两类不是「另一个可选模型」的条目：部署变体（`-batch` / `-fast` /
-// `-spot` / `-ultrafast` / `:batch` / `:free`）与带日期快照的别名
-// （`-20251001` 这类，同一个模型的旧快照）。OpenCode Go 的 `gemini-4-argon`
+// `-spot` / `-ultrafast` / `-flex` / `-us`、`:batch` / `:free`）与带日期快照的
+// 别名（`-20251001` 这类，同一个模型的旧快照）。OpenCode Go 的 `gemini-4-argon`
 // 是 catalog 里另立 Gemini 分组的条目，此前已收录且可用，保留在末尾。
 //
 // 新增/改版时按同一份数据重跑即可，不要手工逐条挑——手工挑会漏掉新代际
@@ -25,12 +25,13 @@
 // OpenAI Responses 或 Gemini——所以原生 API 是那些协议的服务（OpenAI / xAI /
 // Groq / Mistral / Gemini / Bedrock 等）在这个应用里**注定用不了**，它们的
 // 「获取模型列表」再顺畅也换不来一次能跑通的对话。那些条目已整批删除
-// （19 个），不是标灰：留一个选中后必然 404 的下拉项只会制造误判。
+// （21 个），不是标灰：留一个选中后必然 404 的下拉项只会制造误判。
 //
 // 留在目录里的两类：
 //   - 已填好 Anthropic 兼容地址的（DeepSeek / Z.AI / Kimi / Qwen / MiniMax /
-//     小米等的 `/anthropic` 路径，加 OpenRouter / Vercel / Fireworks 等）；
-//   - 原生就是 Anthropic Messages、但地址要用户自己补的（needsBaseUrl）。
+//     小米等的 `/anthropic` 路径，加 OpenRouter / Vercel / Fireworks / OpenCode 等）；
+//   - 原生就是 Anthropic Messages、但地址带账号 / 网关占位符、要用户补全的
+//     （Cloudflare AI Gateway，needsBaseUrl）。
 
 import type { AuthMethod, ModelSpec } from "../transport/types";
 
@@ -142,10 +143,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "claude-sonnet-4-5",
-        "name": "Claude Sonnet 4.5 (latest)",
-        "context_window": 200000,
-        "max_output_tokens": 64000,
+        "id": "claude-opus-5-6",
+        "name": "Claude Opus 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
         "supports_image": true
       },
       {
@@ -168,15 +169,22 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
+      },
+      {
+        "id": "claude-sonnet-5-6",
+        "name": "Claude Sonnet 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
       }
     ]
   },
   {
     "id": "cloudflare-ai-gateway",
     "name": "Cloudflare AI Gateway",
-    "baseUrl": "",
+    "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
     "needsBaseUrl": true,
-    "note": "原生 API 就是 Anthropic Messages：请填写你自己的完整 Base URL。",
+    "note": "原生 API 就是 Anthropic Messages：请把地址里的 {CLOUDFLARE_ACCOUNT_ID} 与 {CLOUDFLARE_GATEWAY_ID} 替换成你自己的账号 / 网关 ID。",
     "models": [
       {
         "id": "claude-fable-5",
@@ -188,6 +196,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "claude-fable-5-1",
         "name": "Claude Fable 5.1",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
+        "id": "claude-fable-5-2",
+        "name": "Claude Fable 5.2",
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
@@ -249,10 +264,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "claude-sonnet-4-5",
-        "name": "Claude Sonnet 4.5 (latest)",
-        "context_window": 200000,
-        "max_output_tokens": 64000,
+        "id": "claude-opus-5-6",
+        "name": "Claude Opus 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
         "supports_image": true
       },
       {
@@ -272,6 +287,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "claude-sonnet-5-5",
         "name": "Claude Sonnet 5.5",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
+        "id": "claude-sonnet-5-6",
+        "name": "Claude Sonnet 5.6",
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
@@ -308,14 +330,21 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "accounts/fireworks/models/deepseek-v4p1-flash",
         "name": "DeepSeek V4.1 Flash",
-        "context_window": 1000000,
+        "context_window": 1048576,
         "max_output_tokens": 384000,
         "supports_image": true
       },
       {
         "id": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
         "name": "DeepSeek V4.1 Flash 1017",
-        "context_window": 1000000,
+        "context_window": 1048576,
+        "max_output_tokens": 384000,
+        "supports_image": true
+      },
+      {
+        "id": "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "context_window": 1048576,
         "max_output_tokens": 384000,
         "supports_image": true
       },
@@ -327,16 +356,52 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "accounts/fireworks/models/hy4-flash",
+        "name": "Hy4 flash",
+        "context_window": 524288,
+        "max_output_tokens": 65536,
+        "supports_image": true
+      },
+      {
+        "id": "accounts/fireworks/models/hy4p1-flash",
+        "name": "Hy4.1 flash",
+        "context_window": 524283,
+        "max_output_tokens": 65536,
+        "supports_image": true
+      },
+      {
+        "id": "accounts/fireworks/models/inkling-2-mini",
+        "name": "Inkling 2 Mini",
+        "context_window": 1048576,
+        "max_output_tokens": 65536,
+        "supports_image": true
+      },
+      {
+        "id": "accounts/fireworks/models/inkling-2-small",
+        "name": "Inkling 2 Small",
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
         "id": "accounts/fireworks/models/minimax-m3",
         "name": "MiniMax-M3",
         "context_window": 512000,
-        "max_output_tokens": 512000
+        "max_output_tokens": 512000,
+        "supports_image": true
       },
       {
         "id": "accounts/fireworks/models/minimax-m3p1-flash",
         "name": "MiniMax-M3.1-Flash",
-        "context_window": 1000000,
-        "max_output_tokens": 512000,
+        "context_window": 1048576,
+        "max_output_tokens": 524288,
+        "supports_image": true
+      },
+      {
+        "id": "accounts/fireworks/models/minimax-m4",
+        "name": "MiniMax-M4",
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
         "supports_image": true
       },
       {
@@ -345,6 +410,18 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1048576,
         "max_output_tokens": 131072,
         "supports_image": true
+      },
+      {
+        "id": "accounts/fireworks/models/nemotron-3-ultra-nvfp4",
+        "name": "Nemotron 3 Ultra 550B A55B",
+        "context_window": 262144,
+        "max_output_tokens": 128000
+      },
+      {
+        "id": "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
+        "name": "Nemotron 3.5 Lightning 30B A3B",
+        "context_window": 262144,
+        "max_output_tokens": 262144
       },
       {
         "id": "accounts/fireworks/models/qwen3p8-2p4t-a95b",
@@ -360,9 +437,23 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "accounts/fireworks/models/qwen4-max",
+        "name": "Qwen4 Max",
+        "context_window": 1048573,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "accounts/fireworks/models/ultramarine-1-flash",
+        "name": "Ultramarine 1 Flash",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
         "id": "accounts/fireworks/routers/deepseek-flash-latest",
         "name": "DeepSeek Flash Latest",
-        "context_window": 1000000,
+        "context_window": 1048576,
         "max_output_tokens": 384000,
         "supports_image": true
       },
@@ -370,21 +461,22 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "id": "accounts/fireworks/routers/kimi-fast-latest",
         "name": "Kimi Fast Latest",
         "context_window": 1048576,
-        "max_output_tokens": 131072,
+        "max_output_tokens": 1048576,
         "supports_image": true
       },
       {
         "id": "accounts/fireworks/routers/kimi-latest",
-        "name": "Kimi Latest",
+        "name": "Kimi Latest (Kimi K3.1 Pro)",
         "context_window": 1048576,
-        "max_output_tokens": 131072,
+        "max_output_tokens": 1048576,
         "supports_image": true
       },
       {
         "id": "accounts/fireworks/routers/minimax-latest",
         "name": "MiniMax Latest",
         "context_window": 512000,
-        "max_output_tokens": 512000
+        "max_output_tokens": 512000,
+        "supports_image": true
       },
       {
         "id": "accounts/fireworks/routers/qwen-max-latest",
@@ -403,15 +495,15 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     "note": "该端点用 Bearer 认证（Authorization: Bearer）：认证方式已按它选好，填密钥即可。",
     "models": [
       {
-        "id": "claude-fable-5",
-        "name": "Claude Fable 5",
+        "id": "claude-fable-5.1",
+        "name": "Claude Fable 5.1",
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
       },
       {
-        "id": "claude-fable-5.1",
-        "name": "Claude Fable 5.1",
+        "id": "claude-fable-5.2",
+        "name": "Claude Fable 5.2",
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
@@ -438,15 +530,15 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "claude-opus-5",
-        "name": "Claude Opus 5",
+        "id": "claude-opus-5.5",
+        "name": "Claude Opus 5.5",
         "context_window": 1000000,
-        "max_output_tokens": 64000,
+        "max_output_tokens": 128000,
         "supports_image": true
       },
       {
-        "id": "claude-opus-5.5",
-        "name": "Claude Opus 5.5",
+        "id": "claude-opus-5.6",
+        "name": "Claude Opus 5.6",
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
@@ -471,6 +563,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
+      },
+      {
+        "id": "claude-sonnet-5.6",
+        "name": "Claude Sonnet 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
       }
     ]
   },
@@ -481,6 +580,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     "auth": "bearer",
     "note": "该端点用 Bearer 认证（Authorization: Bearer）：认证方式已按它选好，填密钥即可。",
     "models": [
+      {
+        "id": "DeepSeek-Flash",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "context_window": 1000000,
+        "max_output_tokens": 393216,
+        "supports_image": true
+      },
       {
         "id": "MiniMax-M2.7",
         "name": "MiniMax-M2.7",
@@ -505,6 +611,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "MiniMax-M3.1-Flash",
         "context_window": 1000000,
         "max_output_tokens": 524288,
+        "supports_image": true
+      },
+      {
+        "id": "MiniMax-M4",
+        "name": "MiniMax-M4",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "MiniMax-M4-Highspeed",
+        "name": "MiniMax-M4-Highspeed",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
         "supports_image": true
       }
     ]
@@ -517,6 +637,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     "note": "该端点用 Bearer 认证（Authorization: Bearer）：认证方式已按它选好，填密钥即可。",
     "models": [
       {
+        "id": "DeepSeek-Flash",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "context_window": 1000000,
+        "max_output_tokens": 393216,
+        "supports_image": true
+      },
+      {
         "id": "MiniMax-M2.7",
         "name": "MiniMax-M2.7",
         "context_window": 204800,
@@ -540,6 +667,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "MiniMax-M3.1-Flash",
         "context_window": 1000000,
         "max_output_tokens": 524288,
+        "supports_image": true
+      },
+      {
+        "id": "MiniMax-M4",
+        "name": "MiniMax-M4",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "MiniMax-M4-Highspeed",
+        "name": "MiniMax-M4-Highspeed",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
         "supports_image": true
       }
     ]
@@ -649,9 +790,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     "id": "opencode",
     "name": "OpenCode Zen",
-    "baseUrl": "",
-    "needsBaseUrl": true,
-    "note": "原生 API 就是 Anthropic Messages：请填写你自己的完整 Base URL。",
+    "baseUrl": "https://opencode.ai/inference/anthropic",
     "models": [
       {
         "id": "claude-fable-5",
@@ -731,17 +870,17 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "claude-sonnet-4-5",
-        "name": "Claude Sonnet 4.5",
-        "context_window": 200000,
-        "max_output_tokens": 64000,
+        "id": "claude-opus-5-6",
+        "name": "Claude Opus 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
         "supports_image": true
       },
       {
         "id": "claude-sonnet-4-6",
         "name": "Claude Sonnet 4.6",
         "context_window": 1000000,
-        "max_output_tokens": 64000,
+        "max_output_tokens": 128000,
         "supports_image": true
       },
       {
@@ -754,6 +893,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "claude-sonnet-5-5",
         "name": "Claude Sonnet 5.5",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
+        "id": "claude-sonnet-5-6",
+        "name": "Claude Sonnet 5.6",
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
@@ -784,9 +930,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     "id": "opencode-go",
     "name": "OpenCode Go",
-    "baseUrl": "",
-    "needsBaseUrl": true,
-    "note": "原生 API 就是 Anthropic Messages：请填写你自己的完整 Base URL。",
+    "baseUrl": "https://opencode.ai/inference/go/anthropic",
     "models": [
       {
         "id": "claude-haiku-5-5",
@@ -800,6 +944,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "MiniMax-M3",
         "context_window": 1000000,
         "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
+        "id": "minimax-m4",
+        "name": "MiniMax M4",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
         "supports_image": true
       },
       {
@@ -821,6 +972,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Qwen3.8 Max",
         "context_window": 1000000,
         "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
+        "id": "qwen4-max",
+        "name": "Qwen4 Max",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
         "supports_image": true
       },
       {
@@ -903,6 +1061,27 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "anthropic/claude-mythos-5",
+        "name": "Anthropic: Claude Mythos 5",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
+        "id": "anthropic/claude-mythos-5.1",
+        "name": "Anthropic: Claude Mythos 5.1",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
+        "id": "anthropic/claude-mythos-5.2",
+        "name": "Anthropic: Claude Mythos 5.2",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
         "id": "anthropic/claude-opus-4.1",
         "name": "Anthropic: Claude Opus 4.1",
         "context_window": 200000,
@@ -952,6 +1131,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "anthropic/claude-opus-5.6",
+        "name": "Anthropic: Claude Opus 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
         "id": "anthropic/claude-sonnet-4.5",
         "name": "Anthropic: Claude Sonnet 4.5",
         "context_window": 1000000,
@@ -978,28 +1164,23 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
+      },
+      {
+        "id": "anthropic/claude-sonnet-5.6",
+        "name": "Anthropic: Claude Sonnet 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
       }
     ]
   },
   {
     "id": "qwen-token-plan",
-    "name": "Qwen Token Plan",
+    "name": "Qwen Token Plan Team",
     "baseUrl": "https://coding.dashscope.aliyuncs.com/apps/anthropic",
     "auth": "bearer",
     "note": "该端点用 Bearer 认证（Authorization: Bearer）：认证方式已按它选好，填密钥即可。",
     "models": [
-      {
-        "id": "deepseek-v3.2",
-        "name": "DeepSeek V3.2",
-        "context_window": 131072,
-        "max_output_tokens": 65536
-      },
-      {
-        "id": "deepseek-v4-flash",
-        "name": "DeepSeek V4 Flash",
-        "context_window": 1000000,
-        "max_output_tokens": 384000
-      },
       {
         "id": "deepseek-v4-flash-0731",
         "name": "DeepSeek V4 Flash 0731",
@@ -1033,10 +1214,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "glm-5",
-        "name": "GLM-5",
-        "context_window": 202752,
-        "max_output_tokens": 16384
+        "id": "deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "context_window": 1000000,
+        "max_output_tokens": 384000,
+        "supports_image": true
       },
       {
         "id": "glm-5.1",
@@ -1057,10 +1239,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 131072
       },
       {
-        "id": "kimi-k2.5",
-        "name": "Kimi K2.5",
-        "context_window": 262144,
-        "max_output_tokens": 98304,
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
         "supports_image": true
       },
       {
@@ -1074,14 +1256,15 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "id": "kimi-k2.7-code",
         "name": "Kimi K2.7 Code",
         "context_window": 262144,
-        "max_output_tokens": 262144,
+        "max_output_tokens": 16384,
         "supports_image": true
       },
       {
-        "id": "MiniMax-M2.5",
-        "name": "MiniMax-M2.5",
-        "context_window": 196608,
-        "max_output_tokens": 32768
+        "id": "kimi-k3.1-pro",
+        "name": "Kimi K3.1 Pro",
+        "context_window": 1048576,
+        "max_output_tokens": 1048576,
+        "supports_image": true
       },
       {
         "id": "qwen3.6-flash",
@@ -1122,29 +1305,31 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Qwen3.8 Max",
         "context_window": 1000000,
         "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
+        "id": "qwen4-35b-a3b",
+        "name": "Qwen4 35B-A3B",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "qwen4-max",
+        "name": "Qwen4 Max",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
         "supports_image": true
       }
     ]
   },
   {
     "id": "qwen-token-plan-cn",
-    "name": "Qwen Token Plan CN",
+    "name": "Qwen Token Plan Team CN",
     "baseUrl": "https://coding.dashscope.aliyuncs.com/apps/anthropic",
     "auth": "bearer",
     "note": "该端点用 Bearer 认证（Authorization: Bearer）：认证方式已按它选好，填密钥即可。",
     "models": [
-      {
-        "id": "deepseek-v3.2",
-        "name": "DeepSeek V3.2",
-        "context_window": 131072,
-        "max_output_tokens": 65536
-      },
-      {
-        "id": "deepseek-v4-flash",
-        "name": "DeepSeek V4 Flash",
-        "context_window": 1000000,
-        "max_output_tokens": 384000
-      },
       {
         "id": "deepseek-v4-flash-0731",
         "name": "DeepSeek V4 Flash 0731",
@@ -1178,10 +1363,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "glm-5",
-        "name": "GLM-5",
-        "context_window": 202752,
-        "max_output_tokens": 16384
+        "id": "deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "context_window": 1000000,
+        "max_output_tokens": 384000,
+        "supports_image": true
       },
       {
         "id": "glm-5.1",
@@ -1202,10 +1388,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 131072
       },
       {
-        "id": "kimi-k2.5",
-        "name": "Kimi K2.5",
-        "context_window": 262144,
-        "max_output_tokens": 98304,
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
         "supports_image": true
       },
       {
@@ -1219,14 +1405,15 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "id": "kimi-k2.7-code",
         "name": "Kimi K2.7 Code",
         "context_window": 262144,
-        "max_output_tokens": 262144,
+        "max_output_tokens": 16384,
         "supports_image": true
       },
       {
-        "id": "MiniMax-M2.5",
-        "name": "MiniMax-M2.5",
-        "context_window": 196608,
-        "max_output_tokens": 32768
+        "id": "kimi-k3.1-pro",
+        "name": "Kimi K3.1 Pro",
+        "context_window": 1048576,
+        "max_output_tokens": 1048576,
+        "supports_image": true
       },
       {
         "id": "qwen3.6-flash",
@@ -1267,6 +1454,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Qwen3.8 Max",
         "context_window": 1000000,
         "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
+        "id": "qwen4-35b-a3b",
+        "name": "Qwen4 35B-A3B",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "qwen4-max",
+        "name": "Qwen4 Max",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
         "supports_image": true
       }
     ]
@@ -1297,6 +1498,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 384000
       },
       {
+        "id": "deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash",
+        "context_window": 1000000,
+        "max_output_tokens": 384000,
+        "supports_image": true
+      },
+      {
+        "id": "deepseek-v4.1-flash-1017",
+        "name": "DeepSeek V4.1 Flash 1017",
+        "context_window": 1000000,
+        "max_output_tokens": 384000,
+        "supports_image": true
+      },
+      {
         "id": "glm-5.2",
         "name": "GLM-5.2",
         "context_window": 1000000,
@@ -1340,6 +1555,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Qwen3.8 Max",
         "context_window": 1000000,
         "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
+        "id": "qwen4-max",
+        "name": "Qwen4 Max",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
         "supports_image": true
       }
     ]
@@ -1370,6 +1592,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 384000
       },
       {
+        "id": "deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash",
+        "context_window": 1000000,
+        "max_output_tokens": 384000,
+        "supports_image": true
+      },
+      {
+        "id": "deepseek-v4.1-flash-1017",
+        "name": "DeepSeek V4.1 Flash 1017",
+        "context_window": 1000000,
+        "max_output_tokens": 384000,
+        "supports_image": true
+      },
+      {
         "id": "glm-5.2",
         "name": "GLM-5.2",
         "context_window": 1000000,
@@ -1414,6 +1650,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1000000,
         "max_output_tokens": 131072,
         "supports_image": true
+      },
+      {
+        "id": "qwen4-max",
+        "name": "Qwen4 Max",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
+        "supports_image": true
       }
     ]
   },
@@ -1431,12 +1674,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 16384
       },
       {
-        "id": "alibaba/qwen-3-235b",
-        "name": "Qwen3 235B A22B",
-        "context_window": 262144,
-        "max_output_tokens": 16384
-      },
-      {
         "id": "alibaba/qwen-3-30b",
         "name": "Qwen3-30B-A3B",
         "context_window": 40960,
@@ -1447,12 +1684,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Qwen 3 32B",
         "context_window": 128000,
         "max_output_tokens": 8192
-      },
-      {
-        "id": "alibaba/qwen3-coder",
-        "name": "Qwen3 Coder 480B A35B Instruct",
-        "context_window": 262144,
-        "max_output_tokens": 32768
       },
       {
         "id": "alibaba/qwen3-coder-30b-a3b",
@@ -1467,22 +1698,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 256000
       },
       {
-        "id": "alibaba/qwen3-max-thinking",
-        "name": "Qwen 3 Max Thinking",
-        "context_window": 256000,
-        "max_output_tokens": 65536
-      },
-      {
         "id": "alibaba/qwen3-next-80b-a3b-instruct",
         "name": "Qwen3 Next 80B A3B Instruct",
-        "context_window": 262114,
-        "max_output_tokens": 262114
-      },
-      {
-        "id": "alibaba/qwen3-next-80b-a3b-thinking",
-        "name": "Qwen3 Next 80B A3B Thinking",
         "context_window": 262144,
-        "max_output_tokens": 262144
+        "max_output_tokens": 32768
       },
       {
         "id": "alibaba/qwen3-vl-instruct",
@@ -1510,6 +1729,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Qwen 3.6 27B",
         "context_window": 256000,
         "max_output_tokens": 256000,
+        "supports_image": true
+      },
+      {
+        "id": "alibaba/qwen3.6-35b-a3b",
+        "name": "Qwen 3.6 35B A3B",
+        "context_window": 262144,
+        "max_output_tokens": 65536,
         "supports_image": true
       },
       {
@@ -1543,7 +1769,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "id": "alibaba/qwen3.8-2.4t-a95b",
         "name": "Qwen3.8 2.4T A95B",
         "context_window": 262144,
-        "max_output_tokens": 128000,
+        "max_output_tokens": 131072,
         "supports_image": true
       },
       {
@@ -1563,7 +1789,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "alibaba/qwen3.8-max",
         "name": "Qwen 3.8 Max",
-        "context_window": 262144,
+        "context_window": 1000000,
         "max_output_tokens": 128000,
         "supports_image": true
       },
@@ -1587,6 +1813,26 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1000000,
         "max_output_tokens": 131072,
         "supports_image": true
+      },
+      {
+        "id": "alibaba/qwen4-35b-a3b",
+        "name": "Qwen 4 35B A3B",
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "alibaba/qwen4-max",
+        "name": "Qwen 4 Max",
+        "context_window": 1000000,
+        "max_output_tokens": 384000,
+        "supports_image": true
+      },
+      {
+        "id": "amazon/ergo-1.0",
+        "name": "Ergo 1.0",
+        "context_window": 1048576,
+        "max_output_tokens": 131072
       },
       {
         "id": "amazon/nova-2-lite",
@@ -1693,6 +1939,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "anthropic/claude-opus-5.6",
+        "name": "Claude Opus 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
         "id": "anthropic/claude-sonnet-4.5",
         "name": "Claude Sonnet 4.5",
         "context_window": 1000000,
@@ -1721,17 +1974,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "bytedance/seed-1.6",
-        "name": "Seed 1.6",
-        "context_window": 256000,
-        "max_output_tokens": 32000,
-        "supports_image": true
-      },
-      {
-        "id": "bytedance/seed-1.8",
-        "name": "Bytedance Seed 1.8",
-        "context_window": 256000,
-        "max_output_tokens": 64000,
+        "id": "anthropic/claude-sonnet-5.6",
+        "name": "Claude Sonnet 5.6",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
         "supports_image": true
       },
       {
@@ -1806,8 +2052,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "deepseek/deepseek-v4-pro-0813",
         "name": "DeepSeek V4 Pro 0813",
-        "context_window": 1000000,
-        "max_output_tokens": 384000
+        "context_window": 1048600,
+        "max_output_tokens": 1048600
       },
       {
         "id": "deepseek/deepseek-v4.1-flash",
@@ -1819,6 +2065,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "deepseek/deepseek-v4.1-flash-1017",
         "name": "DeepSeek V4.1 Flash 1017",
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "deepseek/deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
         "context_window": 1048576,
         "max_output_tokens": 262144,
         "supports_image": true
@@ -1915,8 +2168,36 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "google/gemini-4-carbon",
+        "name": "Gemini 4 Carbon",
+        "context_window": 1000000,
+        "max_output_tokens": 1000000,
+        "supports_image": true
+      },
+      {
+        "id": "google/gemini-4-hydrogen",
+        "name": "Gemini 4 Hydrogen",
+        "context_window": 1000000,
+        "max_output_tokens": 1000000,
+        "supports_image": true
+      },
+      {
+        "id": "google/gemini-4-neon",
+        "name": "Gemini 4 Neon",
+        "context_window": 1000000,
+        "max_output_tokens": 1000000,
+        "supports_image": true
+      },
+      {
+        "id": "google/gemini-helium",
+        "name": "Gemini Helium",
+        "context_window": 1048576,
+        "max_output_tokens": 1048576,
+        "supports_image": true
+      },
+      {
         "id": "google/gemma-4-26b-a4b-it",
-        "name": "Google Gemma 4 26B A4B",
+        "name": "Gemma 4 26B A4B IT",
         "context_window": 262144,
         "max_output_tokens": 131072,
         "supports_image": true
@@ -1924,7 +2205,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "google/gemma-4-31b-it",
         "name": "Gemma 4 31B IT",
-        "context_window": 262144,
+        "context_window": 256000,
         "max_output_tokens": 131072,
         "supports_image": true
       },
@@ -1935,28 +2216,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 32768
       },
       {
-        "id": "inception/mercury-2",
-        "name": "Mercury 2",
-        "context_window": 128000,
-        "max_output_tokens": 128000
-      },
-      {
-        "id": "inception/mercury-2.5",
-        "name": "Mercury 2.5",
-        "context_window": 260000,
-        "max_output_tokens": 65536
-      },
-      {
         "id": "inception/mercury-3",
         "name": "Mercury 3",
         "context_window": 1000000,
         "max_output_tokens": 131072
-      },
-      {
-        "id": "inception/mercury-coder-small",
-        "name": "Mercury Coder Small Beta",
-        "context_window": 32000,
-        "max_output_tokens": 16384
       },
       {
         "id": "inclusionai/ling-3.0-flash",
@@ -2055,6 +2318,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "meta/muse-ember-1.1",
+        "name": "Muse Ember 1.1",
+        "context_window": 1048576,
+        "max_output_tokens": 1048576,
+        "supports_image": true
+      },
+      {
+        "id": "meta/muse-glimmer-1.5",
+        "name": "Muse Glimmer 1.5",
+        "context_window": 1048576,
+        "max_output_tokens": 1048576,
+        "supports_image": true
+      },
+      {
         "id": "meta/muse-glimmer-30b",
         "name": "Muse Glimmer 30B",
         "context_window": 131072,
@@ -2076,22 +2353,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "meta/muse-spark-1.2-contributor",
-        "name": "Muse Spark 1.2 Contributor",
-        "context_window": 1048576,
-        "max_output_tokens": 1048576,
-        "supports_image": true
-      },
-      {
         "id": "meta/muse-spark-1.3",
         "name": "Muse Spark 1.3",
-        "context_window": 1048576,
-        "max_output_tokens": 1048576,
-        "supports_image": true
-      },
-      {
-        "id": "meta/muse-spark-1.3-contributor",
-        "name": "Muse Spark 1.3 Contributor",
         "context_window": 1048576,
         "max_output_tokens": 1048576,
         "supports_image": true
@@ -2111,57 +2374,34 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "minimax/minimax-m2",
-        "name": "MiniMax M2",
-        "context_window": 205000,
-        "max_output_tokens": 205000
-      },
-      {
         "id": "minimax/minimax-m2.1",
         "name": "MiniMax M2.1",
         "context_window": 204800,
         "max_output_tokens": 131072
       },
       {
-        "id": "minimax/minimax-m2.1-lightning",
-        "name": "MiniMax M2.1 Lightning",
-        "context_window": 204800,
-        "max_output_tokens": 131072
-      },
-      {
         "id": "minimax/minimax-m2.5",
         "name": "MiniMax M2.5",
-        "context_window": 204800,
-        "max_output_tokens": 131000
-      },
-      {
-        "id": "minimax/minimax-m2.5-highspeed",
-        "name": "MiniMax M2.5 High Speed",
-        "context_window": 204800,
-        "max_output_tokens": 131000
-      },
-      {
-        "id": "minimax/minimax-m2.7",
-        "name": "MiniMax M2.7",
-        "context_window": 204800,
-        "max_output_tokens": 131000
-      },
-      {
-        "id": "minimax/minimax-m2.7-highspeed",
-        "name": "MiniMax M2.7 High Speed",
-        "context_window": 204800,
-        "max_output_tokens": 131100
+        "context_window": 1000000,
+        "max_output_tokens": 8192
       },
       {
         "id": "minimax/minimax-m3",
         "name": "MiniMax M3",
-        "context_window": 512000,
-        "max_output_tokens": 512000,
+        "context_window": 1000000,
+        "max_output_tokens": 1000000,
         "supports_image": true
       },
       {
         "id": "minimax/minimax-m3.1-flash",
         "name": "MiniMax-M3.1-Flash",
+        "context_window": 1000000,
+        "max_output_tokens": 524288,
+        "supports_image": true
+      },
+      {
+        "id": "minimax/minimax-m4",
+        "name": "MiniMax M4",
         "context_window": 1048576,
         "max_output_tokens": 1048576,
         "supports_image": true
@@ -2191,6 +2431,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Ministral 8B",
         "context_window": 262144,
         "max_output_tokens": 4000,
+        "supports_image": true
+      },
+      {
+        "id": "mistral/mistral-5-flash",
+        "name": "Mistral 5 Flash",
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
+        "id": "mistral/mistral-5-nano",
+        "name": "Mistral 5 Nano",
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
         "supports_image": true
       },
       {
@@ -2234,12 +2488,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 4000
       },
       {
-        "id": "moonshotai/kimi-k2",
-        "name": "Kimi K2 Instruct",
-        "context_window": 131072,
-        "max_output_tokens": 131072
-      },
-      {
         "id": "moonshotai/kimi-k2.5",
         "name": "Kimi K2.5",
         "context_window": 256000,
@@ -2249,22 +2497,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "moonshotai/kimi-k2.6",
         "name": "Kimi K2.6",
-        "context_window": 262000,
-        "max_output_tokens": 262000,
-        "supports_image": true
-      },
-      {
-        "id": "moonshotai/kimi-k2.7-code",
-        "name": "Kimi K2.7 Code",
-        "context_window": 256000,
-        "max_output_tokens": 32768,
-        "supports_image": true
-      },
-      {
-        "id": "moonshotai/kimi-k2.7-code-highspeed",
-        "name": "Kimi K2.7 Code High Speed",
         "context_window": 262144,
-        "max_output_tokens": 32768,
+        "max_output_tokens": 262144,
         "supports_image": true
       },
       {
@@ -2289,10 +2523,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "nvidia/nemotron-3-nano-30b-a3b",
-        "name": "Nemotron 3 Nano 30B A3B",
-        "context_window": 262144,
-        "max_output_tokens": 262144
+        "id": "moonshotai/kimi-k3.2-flash",
+        "name": "Kimi K3.2 Flash",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
+        "supports_image": true
       },
       {
         "id": "nvidia/nemotron-3-super-120b-a12b",
@@ -2399,13 +2634,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "GPT-5 nano",
         "context_window": 400000,
         "max_output_tokens": 128000,
-        "supports_image": true
-      },
-      {
-        "id": "openai/gpt-5-pro",
-        "name": "GPT-5 pro",
-        "context_window": 400000,
-        "max_output_tokens": 272000,
         "supports_image": true
       },
       {
@@ -2563,6 +2791,27 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "openai/gpt-6.2-astra",
+        "name": "GPT-6.2 Astra",
+        "context_window": 1050000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
+        "id": "openai/gpt-6.2-sol",
+        "name": "GPT-6.2 Sol",
+        "context_window": 1050000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
+        "id": "openai/gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
+        "context_window": 1050000,
+        "max_output_tokens": 128000,
+        "supports_image": true
+      },
+      {
         "id": "openai/gpt-oss-120b",
         "name": "GPT OSS 120B",
         "context_window": 131072,
@@ -2587,51 +2836,24 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 16000
       },
       {
-        "id": "openai/o1",
-        "name": "o1",
-        "context_window": 200000,
-        "max_output_tokens": 100000,
-        "supports_image": true
-      },
-      {
-        "id": "openai/o3",
-        "name": "o3",
-        "context_window": 200000,
-        "max_output_tokens": 100000,
-        "supports_image": true
-      },
-      {
         "id": "openai/o3-mini",
         "name": "o3-mini",
         "context_window": 200000,
         "max_output_tokens": 100000
       },
       {
-        "id": "openai/o3-pro",
-        "name": "o3 Pro",
-        "context_window": 200000,
-        "max_output_tokens": 100000,
-        "supports_image": true
-      },
-      {
-        "id": "openai/o4-mini",
-        "name": "o4-mini",
-        "context_window": 200000,
-        "max_output_tokens": 100000,
+        "id": "paperinstruments/ultramarine-1-flash",
+        "name": "Ultramarine 1 Flash",
+        "context_window": 1048576,
+        "max_output_tokens": 131000,
         "supports_image": true
       },
       {
         "id": "particle/particle-1",
         "name": "Particle-1",
         "context_window": 1048576,
-        "max_output_tokens": 131072,
+        "max_output_tokens": 1048576,
         "supports_image": true
-      },
-      {
-        "id": "poolside/laguna-s-2.1",
-        "name": "Laguna S 2.1",
-        "context_window": 1000000,
-        "max_output_tokens": 131072
       },
       {
         "id": "quiverai/arrow-2",
@@ -2648,14 +2870,34 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "quiverai/arrow-2.5",
+        "name": "Arrow 2.5",
+        "context_window": 131072,
+        "max_output_tokens": 65536,
+        "supports_image": true
+      },
+      {
+        "id": "quiverai/arrow-2.5-telos",
+        "name": "Arrow 2.5 Telos",
+        "context_window": 131072,
+        "max_output_tokens": 125000,
+        "supports_image": true
+      },
+      {
+        "id": "recursive/flint-v1.1",
+        "name": "Flint v1.1",
+        "context_window": 262144,
+        "max_output_tokens": 262144
+      },
+      {
         "id": "reflection/beam",
         "name": "Beam 1.0",
         "context_window": 1048576,
         "max_output_tokens": 131072
       },
       {
-        "id": "reflection/beam-free",
-        "name": "Beam 1.0 (Free)",
+        "id": "reflection/beam-contributor",
+        "name": "Beam 1.0 Contributor",
         "context_window": 1048576,
         "max_output_tokens": 131072
       },
@@ -2686,6 +2928,12 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 256000,
         "max_output_tokens": 256000,
         "supports_image": true
+      },
+      {
+        "id": "scaledown/toolcall",
+        "name": "Toolcall",
+        "context_window": 1000000,
+        "max_output_tokens": 4096
       },
       {
         "id": "spacexai/grok-4.20-multi-agent",
@@ -2758,13 +3006,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "spacexai/grok-build-0.1",
-        "name": "Grok Build 0.1",
-        "context_window": 256000,
-        "max_output_tokens": 256000,
-        "supports_image": true
-      },
-      {
         "id": "spacexai/grok-voice-3.0",
         "name": "Grok Voice 3.0",
         "context_window": 4096,
@@ -2784,10 +3025,31 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "stepfun/step-5",
+        "name": "Step 5",
+        "context_window": 1000000,
+        "max_output_tokens": 64000,
+        "supports_image": true
+      },
+      {
         "id": "stepfun/step-5-preview",
         "name": "Step 5 Preview",
-        "context_window": 1048576,
-        "max_output_tokens": 1048576,
+        "context_window": 1000000,
+        "max_output_tokens": 1000000,
+        "supports_image": true
+      },
+      {
+        "id": "subquadratic/subq-savant-1.4",
+        "name": "SubQ Savant 1.4",
+        "context_window": 4194304,
+        "max_output_tokens": 4194304,
+        "supports_image": true
+      },
+      {
+        "id": "subquadratic/subq-savant-1.5",
+        "name": "SubQ Savant 1.5",
+        "context_window": 4194304,
+        "max_output_tokens": 4194304,
         "supports_image": true
       },
       {
@@ -2799,7 +3061,14 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "tencent/hy4",
         "name": "Tencent Hy4",
-        "context_window": 1024000,
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
+        "id": "tencent/hy4-flash",
+        "name": "Hy4 Flash",
+        "context_window": 262144,
         "max_output_tokens": 64000,
         "supports_image": true
       },
@@ -2810,10 +3079,24 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "max_output_tokens": 64000
       },
       {
-        "id": "thinkingmachines/inkling",
-        "name": "Inkling",
-        "context_window": 256000,
-        "max_output_tokens": 256000,
+        "id": "tencent/hy4.1-flash",
+        "name": "Tencent Hy4.1 Flash",
+        "context_window": 1024000,
+        "max_output_tokens": 64000,
+        "supports_image": true
+      },
+      {
+        "id": "thinkingmachines/inkling-2-mini",
+        "name": "Inkling 2 Mini",
+        "context_window": 1048576,
+        "max_output_tokens": 1000000,
+        "supports_image": true
+      },
+      {
+        "id": "thinkingmachines/inkling-2-small",
+        "name": "Inkling 2 Small",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
         "supports_image": true
       },
       {
@@ -2821,6 +3104,25 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "name": "Inkling Small",
         "context_window": 1000000,
         "max_output_tokens": 1000000,
+        "supports_image": true
+      },
+      {
+        "id": "upstage/solar-mini-4.5",
+        "name": "Solar Mini 4.5",
+        "context_window": 524288,
+        "max_output_tokens": 131072
+      },
+      {
+        "id": "upstage/solar-pro-4",
+        "name": "Solar Pro 4",
+        "context_window": 524288,
+        "max_output_tokens": 131072
+      },
+      {
+        "id": "vercel/auto",
+        "name": "Auto",
+        "context_window": 872000,
+        "max_output_tokens": 128000,
         "supports_image": true
       },
       {
@@ -2939,6 +3241,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
+        "id": "zai/glm-5.4",
+        "name": "GLM 5.4",
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
+        "supports_image": true
+      },
+      {
         "id": "zai/glm-5v-turbo",
         "name": "GLM 5V Turbo",
         "context_window": 200000,
@@ -2997,6 +3306,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1048576,
         "max_output_tokens": 131072,
         "supports_image": true
+      },
+      {
+        "id": "mimo-v2.6-pro-ultraspeed",
+        "name": "MiMo-V2.6-Pro-UltraSpeed",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
+        "supports_image": true
       }
     ]
   },
@@ -3017,6 +3333,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
       {
         "id": "mimo-v2.6-pro",
         "name": "MiMo-V2.6-Pro",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
+        "supports_image": true
+      },
+      {
+        "id": "mimo-v2.6-pro-ultraspeed",
+        "name": "MiMo-V2.6-Pro-UltraSpeed",
         "context_window": 1048576,
         "max_output_tokens": 131072,
         "supports_image": true
@@ -3043,6 +3366,13 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "context_window": 1048576,
         "max_output_tokens": 131072,
         "supports_image": true
+      },
+      {
+        "id": "mimo-v2.6-pro-ultraspeed",
+        "name": "MiMo-V2.6-Pro-UltraSpeed",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
+        "supports_image": true
       }
     ]
   },
@@ -3054,30 +3384,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     "note": "该端点用 Bearer 认证（Authorization: Bearer）：认证方式已按它选好，填密钥即可。",
     "models": [
       {
-        "id": "glm-4.7",
-        "name": "GLM-4.7",
-        "context_window": 204800,
-        "max_output_tokens": 131072
-      },
-      {
-        "id": "glm-5-turbo",
-        "name": "GLM-5-Turbo",
-        "context_window": 200000,
-        "max_output_tokens": 131072
-      },
-      {
-        "id": "glm-5.2",
-        "name": "GLM-5.2",
-        "context_window": 1000000,
-        "max_output_tokens": 131072
-      },
-      {
-        "id": "glm-5.2-highspeed",
-        "name": "GLM-5.2 Highspeed",
-        "context_window": 1000000,
-        "max_output_tokens": 131072
-      },
-      {
         "id": "glm-5.3",
         "name": "GLM-5.3",
         "context_window": 1000000,
@@ -3091,10 +3397,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "glm-5.3-highspeed",
-        "name": "GLM-5.3 Highspeed",
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
         "context_window": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "supports_image": true
       }
     ]
   },
@@ -3106,13 +3413,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     "note": "该端点用 Bearer 认证（Authorization: Bearer）：认证方式已按它选好，填密钥即可。",
     "models": [
       {
-        "id": "glm-4.6v",
-        "name": "GLM-4.6V",
-        "context_window": 128000,
-        "max_output_tokens": 32768,
-        "supports_image": true
-      },
-      {
         "id": "glm-5.3",
         "name": "GLM-5.3",
         "context_window": 1000000,
@@ -3126,14 +3426,16 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         "supports_image": true
       },
       {
-        "id": "glm-5.3-highspeed",
-        "name": "GLM-5.3 Highspeed",
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
         "context_window": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "supports_image": true
       }
     ]
   }
 ]
+
 
 export function findProviderPreset(id: string): ProviderPreset | undefined {
   return PROVIDER_PRESETS.find((p) => p.id === id);
