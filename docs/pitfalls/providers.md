@@ -84,3 +84,28 @@ ccweb 在模型页显示不出窗口——设置页那两个 `1M` / `128K` 只�
 （官方 Anthropic 缺头回 400 参数缺失）返回 **400 / 422** 时才补头重试一次——**不要扩大到 401/403**，
 401 是「换认证头」逻辑的输入，多打一次 401 会打乱候选循环与认证头回退计数
 （见回归测试 `TestOneListingOmitsVersionHeaderAndRetriesWhenRequired`）。
+
+## 面板自己向模型 / 搜索网关发的请求必须带 Claude Code 身份头（`internal/claudeid`）
+
+自动标题、分支 slug、思考翻译（模型档）、时间线报告、模型列表 / 探测 / 验证、内置搜索
+（`web_search` / `web_fetch` 的 DeepSeek 路径）与内置生图都不经过 claude 子进程，而是
+面板自己向提供商 / 中转发 HTTP 请求。中转网关常按 `User-Agent` / `x-app` /
+`anthropic-beta` 识别 Claude Code 流量；缺这些头时面板请求是 Go 默认的
+`Go-http-client/1.1`，会被网关当成陌生客户端（拒绝、不路由或统计不到），表现为
+「对话正常，标题 / 搜索 / 生图这些面板功能失败」。
+
+- 统一入口是 `internal/claudeid.Apply(req)`：设
+  `User-Agent: claude-cli/<版本> (external, sdk-cli)`（与面板自己 spawn 的 stream-json
+  子进程实测一致）、`x-app: cli`、`anthropic-beta: claude-code-20250219`、
+  `x-claude-code-session-id`（随机 UUID v4；面板辅助请求不属于某个 claude 会话）。
+  `anthropic-beta` 只带 `claude-code-20250219` 这一个识别标识，不要照抄 CLI 的完整列表
+  （那些 beta 对应面板请求没用到的功能，严格校验的端点可能拒）。
+- 版本号来自当前生效的托管 claude 版本：主进程在装配层接
+  `claudeid.SetVersionSource(claudeMgr.Active)`；`mcp-web` / `mcp-image` 子命令是独立进程，
+  通过 `claudebin.ActiveVersion(dir)` 只读 `state.json`（**不要调 `claudebin.Open`**，
+  它会 persist 写盘，在只读数据目录上会出问题）。没装 claude 时回落 `2.1.0`。
+- 已接入点：`settings.newRequest`（所有 Anthropic Messages / 模型列表请求，覆盖标题、
+  分支名、翻译、时间线报告、探测与验证）、`search.do`（DeepSeek 搜索 / 抓取）、
+  `mcpimage.postImage`（生图 / 改图）。新增面板到提供商 / 网关的出站请求时同样要过
+  `claudeid.Apply`。**免费搜索（DuckDuckGo / Bing）与直连抓取是公开站点，不动**：
+  它们仍需各自的浏览器 / 应用 UA（反爬逻辑见 search-browser-oauth.md）。

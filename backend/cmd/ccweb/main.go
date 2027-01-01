@@ -27,6 +27,7 @@ import (
 	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/claudebin"
+	"ccweb/backend/internal/claudeid"
 	"ccweb/backend/internal/clitool"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/connectorcli"
@@ -213,6 +214,9 @@ func main() {
 		logger.Printf("启动失败: %v", err)
 		os.Exit(1)
 	}
+	// 面板自己发出的模型 / 搜索请求要带上 Claude Code 身份头（User-Agent 里的版本取
+	// 当前生效的托管 claude 版本），自建网关才会把它们认成 claude 客户端。
+	claudeid.SetVersionSource(claudeMgr.Active)
 	resolveClaude := claudeMgr.BinPath
 
 	// 代理设置要能覆盖三类出站：claude 子进程（manager 注入环境变量）、

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"ccweb/backend/internal/claudeid"
 )
 
 func TestGenerateTitleRequestAndParse(t *testing.T) {
@@ -64,6 +66,44 @@ func TestGenerateTitleRequestAndParse(t *testing.T) {
 		t.Fatal("没有当前标题时不应出现 currentTitle 指令")
 	}
 	assertTitleInputContains(t, gotBody, "登录页一提交就崩")
+}
+
+func TestGenerateTitleCarriesClaudeCodeIdentity(t *testing.T) {
+	claudeid.SetVersionSource(func() string { return "2.1.358" })
+	t.Cleanup(func() { claudeid.SetVersionSource(nil) })
+
+	var gotUA, gotApp, gotBeta, gotSession, gotAuth, gotVersion string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		gotApp = r.Header.Get("x-app")
+		gotBeta = r.Header.Get("anthropic-beta")
+		gotSession = r.Header.Get("x-claude-code-session-id")
+		gotAuth = r.Header.Get("x-api-key")
+		gotVersion = r.Header.Get("anthropic-version")
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"修复登录崩溃"}],"stop_reason":"end_turn"}`))
+	}))
+	defer srv.Close()
+
+	p := Provider{ID: "gw", BaseURL: srv.URL, APIKey: "sk-test", Auth: AuthXAPIKey}
+	if _, err := GenerateTitle(context.Background(), p, "m", []string{"登录页崩了"}, ""); err != nil {
+		t.Fatalf("GenerateTitle: %v", err)
+	}
+	if gotUA != "claude-cli/2.1.358 (external, sdk-cli)" {
+		t.Fatalf("User-Agent = %q", gotUA)
+	}
+	if gotApp != "cli" {
+		t.Fatalf("x-app = %q", gotApp)
+	}
+	if !strings.Contains(gotBeta, "claude-code-20250219") {
+		t.Fatalf("anthropic-beta = %q", gotBeta)
+	}
+	if gotSession == "" {
+		t.Fatal("缺 x-claude-code-session-id")
+	}
+	// 原有的鉴权与版本头不能被身份头冲掉。
+	if gotAuth != "sk-test" || gotVersion != "2023-06-01" {
+		t.Fatalf("原头被冲掉: x-api-key=%q anthropic-version=%q", gotAuth, gotVersion)
+	}
 }
 
 func TestGenerateTitleAnchorsCurrentTitle(t *testing.T) {

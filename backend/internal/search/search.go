@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"ccweb/backend/internal/claudeid"
 	"ccweb/backend/internal/netproxy"
 )
 
@@ -337,6 +338,9 @@ func do(ctx context.Context, endpoint, key string, body []byte) (*http.Response,
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/markdown, text/plain")
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
+	// 面板（主进程的测试按钮 / 会话里的 mcp-web 子进程）自己发的搜索请求同样
+	// 带 Claude Code 身份，自建网关才会把它认成 claude 客户端。理由见 internal/claudeid。
+	claudeid.Apply(req)
 	resp, err := client().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("search: 请求 %s: %w", endpoint, err)

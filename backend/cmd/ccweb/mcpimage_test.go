@@ -55,7 +55,7 @@ func TestImageToolUnconfigured(t *testing.T) {
 }
 
 func TestImageGenerateFromB64JSON(t *testing.T) {
-	var gotPath, gotAuth, gotBody string
+	var gotPath, gotAuth, gotBody, gotUA, gotApp string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/anthropic/v1/images/generations" || r.URL.Path == "/anthropic/images/generations" {
 			http.NotFound(w, r)
@@ -68,6 +68,8 @@ func TestImageGenerateFromB64JSON(t *testing.T) {
 		}
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
+		gotUA = r.Header.Get("User-Agent")
+		gotApp = r.Header.Get("x-app")
 		var body struct {
 			Model  string `json:"model"`
 			Prompt string `json:"prompt"`
@@ -98,6 +100,9 @@ func TestImageGenerateFromB64JSON(t *testing.T) {
 	}
 	if gotPath != "/v1/images/generations" || gotAuth != "Bearer sk-image" {
 		t.Fatalf("请求落点不对: path=%q auth=%q", gotPath, gotAuth)
+	}
+	if !strings.HasPrefix(gotUA, "claude-cli/") || gotApp != "cli" {
+		t.Fatalf("生图请求应带 Claude Code 身份头: User-Agent=%q x-app=%q", gotUA, gotApp)
 	}
 	if !strings.Contains(gotBody, `"model":"raccoon-image"`) || !strings.Contains(gotBody, `"prompt":"一只微笑的猫"`) || !strings.Contains(gotBody, `"size":"1024x1024"`) {
 		t.Fatalf("请求体 = %s", gotBody)

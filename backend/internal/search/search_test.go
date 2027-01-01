@@ -35,11 +35,15 @@ func TestNormalizeBase(t *testing.T) {
 }
 
 func TestSearchSendsBearerAndClampsCount(t *testing.T) {
-	var gotAuth, gotPath string
+	var gotAuth, gotPath, gotUA, gotApp, gotBeta, gotSession string
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
+		gotUA = r.Header.Get("User-Agent")
+		gotApp = r.Header.Get("x-app")
+		gotBeta = r.Header.Get("anthropic-beta")
+		gotSession = r.Header.Get("x-claude-code-session-id")
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
 		_, _ = w.Write([]byte(`{"results":[{"title":"T","url":"https://x","snippet":"S","date":"2026-01-01"}]}`))
 	}))
@@ -51,6 +55,18 @@ func TestSearchSendsBearerAndClampsCount(t *testing.T) {
 	}
 	if gotAuth != "Bearer k-123" {
 		t.Fatalf("Authorization = %q", gotAuth)
+	}
+	if !strings.HasPrefix(gotUA, "claude-cli/") || !strings.Contains(gotUA, "(external, ") {
+		t.Fatalf("User-Agent = %q，应带 Claude Code 身份", gotUA)
+	}
+	if gotApp != "cli" {
+		t.Fatalf("x-app = %q", gotApp)
+	}
+	if !strings.Contains(gotBeta, "claude-code-20250219") {
+		t.Fatalf("anthropic-beta = %q", gotBeta)
+	}
+	if gotSession == "" {
+		t.Fatal("缺 x-claude-code-session-id")
 	}
 	if gotPath != "/search" {
 		t.Fatalf("path = %q，期望 /search", gotPath)

@@ -133,6 +133,7 @@ func proxySource() func() string {
 // runMCPWeb 是子命令入口：读 stdin 的 JSON-RPC 帧，往 stdout 写回包。
 func runMCPWeb() int {
 	search.SetProxySource(proxySource())
+	wireSubcommandClaudeIdentity()
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	out := bufio.NewWriter(os.Stdout)

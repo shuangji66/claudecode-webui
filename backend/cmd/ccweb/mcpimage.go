@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"ccweb/backend/internal/claudeid"
 	"ccweb/backend/internal/netproxy"
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/usagestat"
@@ -58,6 +59,7 @@ const imageInstructions = "内置生图（generate_image 文生图 / edit_image 
 
 // runMCPImage 是子命令入口。
 func runMCPImage() int {
+	wireSubcommandClaudeIdentity()
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	out := bufio.NewWriter(os.Stdout)
@@ -515,6 +517,9 @@ func postImage(client *http.Client, endpoint string, p settings.Provider, conten
 				req.Header.Set("x-api-key", key)
 			}
 		}
+		// 生图也是面板自己向提供商网关发的请求（不走 claude 子进程），
+		// 同样要带 Claude Code 身份头，否则会被网关当成陌生客户端。
+		claudeid.Apply(req)
 		resp, err := client.Do(req)
 		if err != nil {
 			return 0, nil, err

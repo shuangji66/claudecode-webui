@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"ccweb/backend/internal/claudeid"
 )
 
 // ProbeTimeout 是连接测试的整体上限。
@@ -335,6 +337,10 @@ func newRequest(ctx context.Context, method, url string, body []byte) (*http.Req
 	if body != nil {
 		req.Header.Set("content-type", "application/json")
 	}
+	// 面板自己的请求（标题 / 分支名 / 翻译 / 时间线报告 / 模型探测与列表）不是
+	// claude 子进程发的，必须补上和子进程一致的 Claude Code 身份头，否则中转网关
+	// 会把它们当成陌生客户端。理由与实测见 internal/claudeid。
+	claudeid.Apply(req)
 	return req, nil
 }
 

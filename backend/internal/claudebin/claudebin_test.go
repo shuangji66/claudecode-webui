@@ -19,6 +19,34 @@ func writeFakeVersion(t *testing.T, versionsDir, version string) {
 	}
 }
 
+func TestActiveVersionReadsStateOnly(t *testing.T) {
+	dir := t.TempDir()
+	if got := ActiveVersion(dir); got != "" {
+		t.Fatalf("缺 state.json 应返回空串，实际 %q", got)
+	}
+	// 只读：目录不存在时不应被创建。
+	missing := filepath.Join(dir, "nope", "versions")
+	if got := ActiveVersion(missing); got != "" {
+		t.Fatalf("不存在的目录应返回空串，实际 %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nope")); !os.IsNotExist(err) {
+		t.Fatalf("ActiveVersion 不应创建目录: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"active":"2.1.358"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ActiveVersion(dir); got != "2.1.358" {
+		t.Fatalf("ActiveVersion = %q", got)
+	}
+	// 手改坏的版本号不能进请求头。
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"active":"2.1.358\nX-Evil: 1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ActiveVersion(dir); got != "" {
+		t.Fatalf("非法版本号应返回空串，实际 %q", got)
+	}
+}
+
 func TestBinPathWithoutInstall(t *testing.T) {
 	m, err := Open(t.TempDir())
 	if err != nil {

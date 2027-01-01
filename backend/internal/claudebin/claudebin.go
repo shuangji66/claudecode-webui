@@ -255,6 +255,29 @@ func (m *Manager) Active() string {
 	return m.st.Active
 }
 
+// ActiveVersion 只读返回版本目录里 state.json 记录的生效版本号（不建目录、不写盘）。
+//
+// 给不需要完整 Manager 的子命令（mcp-web / mcp-image）用：它们要拼 Claude Code
+// 身份头里的版本号，但不能在只读数据目录上调用 Open（Open 会 persist 写盘）。
+// 状态缺失、损坏或版本号不合法时返回空串，调用方自行回落默认值。
+func ActiveVersion(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		return ""
+	}
+	var st struct {
+		Active string `json:"active"`
+	}
+	if json.Unmarshal(b, &st) != nil {
+		return ""
+	}
+	v := strings.TrimSpace(st.Active)
+	if !validVersion(v) {
+		return ""
+	}
+	return v
+}
+
 // Installed 列出已安装版本，按版本号倒序。
 func (m *Manager) Installed() []Version {
 	entries, err := os.ReadDir(m.root)
