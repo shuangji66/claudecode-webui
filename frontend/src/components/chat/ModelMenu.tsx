@@ -173,7 +173,10 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
         aria-haspopup="menu"
         aria-expanded={open}
         title={`${modelLabel}${efforts.length > 0 ? ` · ${effortLabel(selectedEffort)}` : ""}`}
-        className="flex min-w-0 flex-1 items-center gap-1 rounded-full px-2 py-1 text-[11px] text-muted outline-none hover:bg-panel-strong hover:text-ink focus-visible:bg-panel-strong disabled:cursor-not-allowed disabled:opacity-40"
+        // `max-w-full` 不能省：`<button>` 即使 `display:flex`、`width:auto` 也是按内容
+        // 收缩（max-content），不会像 div 那样撑满/收进父级剩余宽度。窄屏长模型名时
+        // 它会溢出外层 `min-w-0 flex-1` 的格子，把推理等级和箭头压到发送按钮底下。
+        className="flex min-w-0 max-w-full items-center gap-1 rounded-full px-2 py-1 text-[11px] text-muted outline-none hover:bg-panel-strong hover:text-ink focus-visible:bg-panel-strong disabled:cursor-not-allowed disabled:opacity-40"
       >
         <IconSpark size={13} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate text-left">{options.length === 0 ? t("未添加模型", "No models") : modelLabel}</span>
