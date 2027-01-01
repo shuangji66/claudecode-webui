@@ -12,6 +12,7 @@ import { userBubblePayload } from "../../lib/attachments";
 import { errText } from "../../lib/errors";
 import { isNewChat } from "../../lib/newChat";
 import { appendUser } from "../../lib/normalize";
+import { newPromptUUID } from "../../lib/promptId";
 import { MAX_QUEUED, enqueuePrompt as pushQueued, removePrompt, updatePrompt, type QueuedPrompt } from "../../lib/queue";
 import { apiFetch } from "../../lib/runtime";
 import { type SessionMode, normalizeSessionMode } from "../../lib/sessionMode";
@@ -139,11 +140,17 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
         }
       }
       const client = clients.get(id);
+      // 前端生成这条提示词的 uuid：后端把它原样写进 stdin 帧（CLI 再写进转录 user 行
+      // 与 `prompt.echo.id`），本地乐观气泡也记同一个 `rowKey`。广播 / 转录重读 /
+      // 重连快照都按 uuid 去重，不再靠浏览器与 NAS 的时钟比对（时钟有偏差时同一条
+      // 用户消息会偶发显示两遍或凭空消失，刷新后才恢复）。
+      const promptUUID = newPromptUUID();
       const frame = {
         kind: "prompt" as const,
         text,
         attachments: attachments.length > 0 ? attachments : undefined,
         priority: opts?.priority,
+        uuid: promptUUID,
       };
       if (!client?.send(frame)) {
         set({ error: "发送失败：连接已断开" });
@@ -161,7 +168,7 @@ export function createPromptActions(set: StoreSet, get: () => AppState): Pick<Ap
       // 它不是「这一行显示什么时间」的依据，改它反而会让打开的旧对话跳字。
       // 后端随后会用 `NoteMessage` 记下真正的时间，600ms 后那次刷新会覆盖这里的值。
       set((s) => ({
-        items: { ...s.items, [id!]: appendUser(s.items[id!] ?? [], bubble.text, bubble.images, interjected) },
+        items: { ...s.items, [id!]: appendUser(s.items[id!] ?? [], bubble.text, bubble.images, interjected, promptUUID) },
         // 发送成功就立刻乐观标 busy：后端要等 prompt 帧到达、拍完轮初基线、写进 stdin
         // 才推 `session.state=busy`，那之前 `states[id]` 还停在 ready。这一小段里
         // 新插入的用户消息会让 `turnSpans` 把新一轮误判成「已结束」，轮末改动卡的

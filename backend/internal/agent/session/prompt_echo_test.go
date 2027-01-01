@@ -35,6 +35,47 @@ func TestPromptIDMatchesWrittenFrame(t *testing.T) {
 	}
 }
 
+// 浏览器带上来的 clientUUID 合法就沿用（本机乐观气泡的 rowKey 靠它认回同一条），
+// 不合法 / 缺席时回落到宿主生成：它会被原样写进转录 user 行与回显帧。
+func TestPromptUsesClientUUIDWhenValid(t *testing.T) {
+	sess, fc, _ := startSession(t)
+	defer sess.Close()
+
+	want := "11111111-1111-4111-8111-111111111111"
+	id, err := sess.PromptWithAttachmentsUUID("你好", nil, want)
+	if err != nil {
+		t.Fatalf("PromptWithAttachmentsUUID: %v", err)
+	}
+	if id != want {
+		t.Fatalf("返回 uuid = %q，want 客户端给的 %q", id, want)
+	}
+	if msg := fc.next(); msg["uuid"] != want {
+		t.Fatalf("帧 uuid = %v，want %q", msg["uuid"], want)
+	}
+
+	// 非法形状不能透传（转录行 uuid 与插话记账不被任意字符串污染）。
+	id2, err := sess.PromptWithAttachmentsUUID("再问", nil, "not-a-uuid")
+	if err != nil {
+		t.Fatalf("非法 clientUUID 应回落到宿主生成: %v", err)
+	}
+	if id2 == "" || id2 == "not-a-uuid" || id2 == want {
+		t.Fatalf("非法 clientUUID 返回 = %q，want 新生成的宿主 uuid", id2)
+	}
+	if msg := fc.next(); msg["uuid"] != id2 {
+		t.Fatalf("帧 uuid = %v，want %q", msg["uuid"], id2)
+	}
+
+	wantInterject := "22222222-2222-4222-8222-222222222222"
+	id3, err := sess.PromptInterjectUUID("插一句", nil, wantInterject)
+	if err != nil {
+		t.Fatalf("PromptInterjectUUID: %v", err)
+	}
+	if id3 != wantInterject {
+		t.Fatalf("插话 uuid = %q，want %q", id3, wantInterject)
+	}
+	_ = fc.next()
+}
+
 // 快照缓存有界：条数与字节数都封顶，但最新一条永远保留（它是竞态里的那条）。
 func TestPromptEchoesBoundedKeepsNewest(t *testing.T) {
 	sess := New("s-bounds", "/tmp", nil, nil)

@@ -510,7 +510,18 @@ export interface WireAttachment {
 export type ClientCommand =
   // priority="now" = 插话：立刻写进 stdin，并要求 CLI 在当前回合读到它
   // （能后台化的工具被挪到后台）。不带则按 CLI 默认的 next 处理。
-  | { kind: "prompt"; text: string; attachments?: WireAttachment[]; priority?: "now" }
+  | {
+      kind: "prompt";
+      text: string;
+      attachments?: WireAttachment[];
+      priority?: "now";
+      /**
+       * 前端生成的稳定 uuid（标准 8-4-4-4-12 十六进制）：后端原样写进 stdin 的 user
+       * 帧，CLI 写进转录 user 行，`prompt.echo.id` 也是它；本地乐观气泡记同一个
+       * `rowKey`。去重全靠它，不依赖浏览器与 NAS 的时钟。
+       */
+      uuid?: string;
+    }
   | { kind: "interrupt" }
   | { kind: "model"; model: string }
   | { kind: "permission_mode"; mode: string }

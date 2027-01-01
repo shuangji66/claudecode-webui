@@ -329,7 +329,9 @@ function sameReplayed(a: Item, b: Item): boolean {
       if (b.kind !== "user") return false;
       // 转录行 uuid 对得上就是同一条（`prompt.echo` 的气泡与转录行共用这个 uuid，
       // 不受两边附件文案/图片外置形态或到达延迟影响）。
-      if (a.rowKey && b.rowKey && a.rowKey === b.rowKey) return true;
+      // **两边都带 uuid 时必须只认 uuid**：不同 uuid 就是两条不同的消息——
+      // 哪怕文字一模一样、时间也挨着（用户连发两次「继续」），也不能按内容吞掉。
+      if (a.rowKey && b.rowKey) return a.rowKey === b.rowKey;
       if (Math.abs(a.ts - b.ts) > REPLAY_ECHO_WINDOW_MS) return false;
       if ((a.images?.length ?? 0) > 0 || (b.images?.length ?? 0) > 0) {
         return (a.images?.length ?? 0) > 0 && (b.images?.length ?? 0) > 0;
@@ -387,12 +389,51 @@ export function mergeReplayed(history: Item[], local: Item[], settle = false): I
   if (local.length === 0) return history;
   const base = settle ? settleStreaming(local) : local;
   const cut = history[history.length - 1].ts;
-  const tail = dropReplayedEcho(history, base.filter((it) => it.ts > cut));
-  if (tail.length === 0) return history;
+  // 转录已经覆盖了哪些「稳定身份」：rowKey（= 那一行的 uuid，实时帧 / 乐观气泡 /
+  // 转录回放共用一个值）与 tool_use_id。本地同身份的条目一律是重复。
+  //
+  // **不能只靠「本地新增第一条 ↔ 转录最后一条」的交界比对**：转录快照末尾可能
+  // 还跟着本轮刚写下的注入摘要（`inject`）或回答，而浏览器时钟与 NAS 时钟一旦
+  // 有偏差，本地气泡的 ts 会落在转录最后一条之后——交界第一步 kind 就对不上号，
+  // 整段重叠原样接回去，同一条用户消息（连同回答）在界面上出现两遍；刷新之后
+  // 重新回放磁盘转录又只剩一份。身份比对与两侧时钟、与末尾多出什么都不相干。
+  const histKeys = new Set<string>();
+  const histTools = new Set<string>();
+  let histMaxRow = -1;
+  for (const it of history) {
+    if (it.rowKey) histKeys.add(it.rowKey);
+    if (it.kind === "tool" && it.toolUseId) histTools.add(it.toolUseId);
+    if (it.row !== undefined && it.row > histMaxRow) histMaxRow = it.row;
+  }
+  const tail: Item[] = [];
+  for (const it of base) {
+    if (it.rowKey && histKeys.has(it.rowKey)) continue;
+    if (it.kind === "tool" && it.toolUseId && histTools.has(it.toolUseId)) continue;
+    if (it.row !== undefined && histMaxRow >= 0) {
+      // 带行号的本地条目来自某次转录回放（或回填过行号的实时条目）：行号不超过
+      // 转录最大行号 = 已在转录窗口里（或更早的分页），整份重放只保留尾部窗口，
+      // 不要再把它们接回末尾；更晚的行才是快照之后新写入的。
+      if (it.row <= histMaxRow) continue;
+      tail.push(it);
+      continue;
+    }
+    if (it.rowKey) {
+      // 有稳定身份、却不在转录里：这是快照之后才产生的实时条目（带 uuid 的乐观
+      // 气泡 / live 帧）。**不能拿 ts 分界挡它**：浏览器时钟偏慢时它的 ts 会早于
+      // 转录末尾，刚发出去的消息会被整条吞掉。
+      tail.push(it);
+      continue;
+    }
+    // 没有身份也没有行号的条目（流式增量气泡、本地错误提示等）：沿用时间分界，
+    // 再交给交界去重兜底。
+    if (it.ts > cut) tail.push(it);
+  }
+  const kept = dropReplayedEcho(history, tail);
+  if (kept.length === 0) return history;
   // 两边的 seq 都是从 0 起算的独立计数：接上去之前要重排，否则轮次刻度的
   // seq 会出现重复值（`lib/turns.ts` 拿它当稳定标识）。起点取转录里的最大 seq + 1。
   let seq = history.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
-  return [...history, ...tail.map((it) => ({ ...it, seq: seq++ }))];
+  return [...history, ...kept.map((it) => ({ ...it, seq: seq++ }))];
 }
 
 /** 在列表开头插一条系统提示（例如「更早的消息已省略」）。 */

@@ -3455,6 +3455,15 @@ describe("prompt.echo 插话去重（回合进行中）", () => {
 // 以转录为主（它完整、有序、带真实时间戳），只把本地 ts 晚于转录最后一条的接上。
 describe("mergeReplayed", () => {
   const user = (text: string, ts: number): Item => ({ id: `u${ts}`, seq: 0, ts, kind: "user", text });
+  const localUser = (text: string, ts: number, rowKey: string): Extract<Item, { kind: "user" }> => ({
+    id: `u${ts}`,
+    seq: 0,
+    ts,
+    kind: "user",
+    text,
+    rowKey,
+    local: true,
+  });
   const asst = (text: string, ts: number): Item => ({
     id: `a${ts}`,
     seq: 0,
@@ -3596,6 +3605,80 @@ describe("mergeReplayed", () => {
       },
     ];
     expect(mergeReplayed(history, local)).toHaveLength(1);
+  });
+
+  // 回归（用户报「偶发用户消息发出去重复、刷新后正常」）：转录重读抓到的快照里，
+  // 用户行后面还跟着本轮刚写的注入摘要（`inject`）——交界处拿本地气泡去比历史最后
+  // 一条（inject）必然对不上号；浏览器时钟只要比 NAS 快几毫秒（本地气泡 ts 落在
+  // 转录最后一条之后），同一条消息就在界面上出现两遍。身份（rowKey=uuid）对得上
+  // 时不该受「交界上是谁」影响。
+  it("转录末尾还跟着注入项时，同一 uuid 的乐观气泡不会重复", () => {
+    const now = Date.now();
+    const history: Item[] = [
+      { ...user("继续", now), rowKey: "u-1", row: 10 },
+      { id: "inj-1", seq: 1, ts: now, kind: "inject", row: 11, injectType: "environment", size: 12 },
+    ];
+    const local: Item[] = [localUser("继续", now + 8, "u-1")];
+    const merged = mergeReplayed(history, local);
+    expect(merged.filter((i) => i.kind === "user")).toHaveLength(1);
+    expect(merged).toHaveLength(2);
+  });
+
+  // 同一类竞态的另一种形状：转录快照里已经写进了用户行 + 回答（两条都有 uuid），
+  // 本地实时流也落了这两条（时钟偏快时两条 ts 都晚于转录末尾）。旧的对齐只看
+  // 「本地第一条 ↔ 转录最后一条」，kind 对不上就一条都不丢，同一条消息连同回答
+  // 一起出现两遍。
+  it("时钟偏快时本地与转录重叠的多条都按 uuid 去掉", () => {
+    const now = Date.now();
+    const history: Item[] = [
+      { ...user("问题", now - 1000), rowKey: "u-1", row: 5 },
+      { ...asst("回答", now), rowKey: "a-1", row: 6 },
+    ];
+    const local: Item[] = [
+      localUser("问题", now + 20_000, "u-1"),
+      { ...asst("回答", now + 20_010), rowKey: "a-1" },
+    ];
+    const merged = mergeReplayed(history, local);
+    expect(merged).toHaveLength(2);
+    expect(merged.filter((i) => i.kind === "user")).toHaveLength(1);
+    expect(merged.filter((i) => i.kind === "assistant")).toHaveLength(1);
+  });
+
+  // 反过来：浏览器时钟比 NAS 慢时，刚发出、转录快照里还没写进去的乐观气泡
+  // （带自己的 uuid）不能被「ts 晚于转录末尾」这条时间分界直接吞掉。
+  it("时钟偏慢时刚发出的乐观气泡不被时间分界吞掉", () => {
+    const now = Date.now();
+    const history: Item[] = [{ ...user("上一句", now), rowKey: "u-old", row: 10 }];
+    const local: Item[] = [localUser("新消息", now - 60_000, "u-new")];
+    const merged = mergeReplayed(history, local);
+    expect(merged.filter((i) => i.kind === "user").map((i) => (i as Extract<Item, { kind: "user" }>).text)).toEqual([
+      "上一句",
+      "新消息",
+    ]);
+  });
+
+  // uuid 不同 = 两条不同的消息：即使文字一模一样、时间也挨着（用户连发两次
+  // 「继续」，第二次的乐观气泡和第二轮真正落盘的那条），也不能按内容吞掉。
+  it("uuid 不同的两条同样的话不当成重复", () => {
+    const now = Date.now();
+    const history: Item[] = [{ ...user("继续", now - 100), rowKey: "u-1", row: 10 }];
+    const local: Item[] = [localUser("继续", now, "u-2")];
+    expect(mergeReplayed(history, local).filter((i) => i.kind === "user")).toHaveLength(2);
+  });
+
+  // 本地还留着之前翻出来的更早分页（有行号、但在这次回放的窗口之前）：整份重放
+  // 只取尾部窗口，这些更早的条目不能又被接回末尾。
+  it("转录窗口之前的更早页本地条目仍然丢掉", () => {
+    const now = Date.now();
+    const history: Item[] = [
+      { ...user("窗口内第一句", now - 1000), rowKey: "u-10", row: 10 },
+      { ...asst("窗口内回答", now), rowKey: "a-11", row: 11 },
+    ];
+    const local: Item[] = [
+      { ...user("更早页", now - 5000), rowKey: "u-2", row: 2 },
+      { ...asst("更早页回答", now - 4500), rowKey: "a-3", row: 3 },
+    ];
+    expect(mergeReplayed(history, local)).toHaveLength(2);
   });
 
   it("只发图片时靠「都有图」认，不会被当成两条", () => {

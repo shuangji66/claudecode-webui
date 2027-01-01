@@ -3,6 +3,7 @@ package session
 
 import (
 	"errors"
+	"strings"
 
 	"ccweb/backend/internal/agent/protocol"
 )
@@ -30,7 +31,17 @@ func (s *Session) PromptWithAttachments(text string, attachments []protocol.Atta
 
 // PromptWithAttachmentsID 同 PromptWithAttachments，并返回这条消息的 uuid。
 func (s *Session) PromptWithAttachmentsID(text string, attachments []protocol.Attachment) (string, error) {
-	return s.prompt(text, attachments, protocol.PromptOptions{Human: true})
+	return s.PromptWithAttachmentsUUID(text, attachments, "")
+}
+
+// PromptWithAttachmentsUUID 同 PromptWithAttachmentsID，但允许调用方给一个 clientUUID。
+//
+// 浏览器发 prompt 时会在帧里带自己为本地乐观气泡生成的 uuid：这里沿用它写进 stdin
+// 的 user 帧，CLI 再原样写进转录 user 行与回显帧——`prompt.echo.id`、转录行、本机
+// 气泡因此共用一个稳定身份，去重不再依赖两侧时钟。空串或非标准 UUID 形状时回落到
+// 宿主自己生成（见 prompt）。
+func (s *Session) PromptWithAttachmentsUUID(text string, attachments []protocol.Attachment, clientUUID string) (string, error) {
+	return s.prompt(text, attachments, protocol.PromptOptions{Human: true, ClientUUID: clientUUID})
 }
 
 // PromptInterject 在回合进行中写入一条「插话」。
@@ -47,7 +58,37 @@ func (s *Session) PromptInterject(text string, attachments []protocol.Attachment
 
 // PromptInterjectID 同 PromptInterject，并返回这条消息的 uuid。
 func (s *Session) PromptInterjectID(text string, attachments []protocol.Attachment) (string, error) {
-	return s.prompt(text, attachments, protocol.PromptOptions{Priority: "now", Human: true})
+	return s.PromptInterjectUUID(text, attachments, "")
+}
+
+// PromptInterjectUUID 同 PromptInterjectID，但沿用调用方给的 clientUUID（见
+// PromptWithAttachmentsUUID）。
+func (s *Session) PromptInterjectUUID(text string, attachments []protocol.Attachment, clientUUID string) (string, error) {
+	return s.prompt(text, attachments, protocol.PromptOptions{Priority: "now", Human: true, ClientUUID: clientUUID})
+}
+
+// normalizeClientUUID 校验并规范化调用方给的 uuid，只放行标准 8-4-4-4-12 十六进制形状。
+//
+// 它会被原样写进转录 user 行的 `uuid` 与 interjections 记账（CLI 也按它做校验），
+// 不能让任意字符串混进来。
+func normalizeClientUUID(id string) string {
+	v := strings.ToLower(strings.TrimSpace(id))
+	if len(v) != 36 {
+		return ""
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return ""
+			}
+			continue
+		}
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return v
 }
 
 func (s *Session) prompt(text string, attachments []protocol.Attachment, opt protocol.PromptOptions) (string, error) {
@@ -57,10 +98,13 @@ func (s *Session) prompt(text string, attachments []protocol.Attachment, opt pro
 	if text == "" && len(attachments) == 0 {
 		return "", errors.New("session: 消息不能为空")
 	}
-	// 每条用户消息都带一个宿主生成的 uuid：CLI 会把它原样写进转录、并在回显帧里带回来
+	// 每条用户消息都带一个 uuid：CLI 会把它原样写进转录、并在回显帧里带回来
 	// （实测 2.1.330）。普通 prompt 也带，是为了让「回显」这条路对两种消息形状一致；
 	// 只有插话会登记进 interjectUUIDs。
-	if opt.ClientUUID == "" {
+	//
+	// 前端给的 clientUUID（本地乐观气泡的 rowKey）合法就沿用；不合法或没给 —— 例如
+	// 队列 / IM / 定时任务这些「没有本机乐观气泡」的投递、老前端 —— 由宿主生成。
+	if opt.ClientUUID = normalizeClientUUID(opt.ClientUUID); opt.ClientUUID == "" {
 		opt.ClientUUID = newUUIDv4()
 	}
 

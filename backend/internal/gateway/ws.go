@@ -301,6 +301,10 @@ type clientCmd struct {
 	UpdatedInput       json.RawMessage  `json:"updated_input,omitempty"`
 	UpdatedPermissions json.RawMessage  `json:"updated_permissions,omitempty"`
 	Message            string           `json:"message,omitempty"`
+	// UUID 只用于 prompt：前端为本地乐观气泡生成的稳定身份。合法 UUID 时沿用它写进
+	// stdin 的 user 帧（转录 user 行与 prompt.echo.id 都是它），本机气泡与广播 /
+	// 转录重放按同一个 uuid 去重，不依赖浏览器与 NAS 的时钟。
+	UUID string `json:"uuid,omitempty"`
 	// Since 只用于 sync：前端已经处理过的最大事件序号，后端据此补发断线期间的缺口。
 	Since uint64 `json:"since,omitempty"`
 	// Epoch 只用于 sync：前端记下的会话身份（见 session.Session.Epoch）。
@@ -610,9 +614,9 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			// 写 stdin 之前拍一份仓库基线：轮末改动卡据此算「这一轮改了哪些文件」，
 			// 把 Bash / 子代理 / MCP 的改动也算进去（见 turn_changes.go）。
 			s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
-			promptID, err = sess.PromptWithAttachmentsID(cmd.Text, atts)
+			promptID, err = sess.PromptWithAttachmentsUUID(cmd.Text, atts, cmd.UUID)
 		case "now":
-			promptID, err = sess.PromptInterjectID(cmd.Text, atts)
+			promptID, err = sess.PromptInterjectUUID(cmd.Text, atts, cmd.UUID)
 		default:
 			s.sendError(c, fmt.Sprintf("未知的 priority %q（只支持 now）", cmd.Priority))
 			return

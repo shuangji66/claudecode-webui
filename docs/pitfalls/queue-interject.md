@@ -23,6 +23,12 @@
   进 `interjectUUIDs`，回显时 `takeInterjectUUID` 认领 → `KindInterjection` →
   `history.AppendInterjection` 落到 `<session>/interjections.jsonl`。
   **回显帧不再转给前端**：那是我们自己刚写出去的东西，前端已经 `appendUser` 过一条气泡。
+  **前端生成的 prompt uuid 由浏览器带上来**（`ClientCommand.uuid`，标准 8-4-4-4-12
+  十六进制）：合法时 `session.normalizeClientUUID` 沿用为 `PromptOptions.ClientUUID`
+  并原样写进 stdin 帧，CLI 再写进转录 user 行；`prompt.echo.id` 与本地乐观气泡的
+  `rowKey` 都是它，所以本机气泡、广播、快照重发、转录重读按同一个稳定身份去重，
+  不再依赖浏览器与 NAS 的时钟（时钟偏差时同一条用户消息会偶发重复或消失，刷新后
+  才正常）。非法形状与没带的投递（队列 / IM / 定时任务）回落到宿主自己生成。
 - **转录里没有插话标记，而且不存在可推断的信息**：`priority` 只活在我们写进 stdin 的帧上，
   落盘的 jsonl 里没有。曾经按「一轮 = 提问 → 终止性 `stop_reason`，中间出现的提问就是
   插话」来认，在本机 162 份真实转录上 **14 条判定全是误判、真插话 0 条**；用真

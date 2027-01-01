@@ -52,6 +52,25 @@ describe("sendPrompt 的乐观 busy", () => {
     expect(st.states.c1).toBe("busy");
   });
 
+  // 前端随 prompt 帧带一个自己生成的 uuid，本地乐观气泡记同一个 rowKey：
+  // 后端把它写进转录 user 行，prompt.echo.id 也是它——本机广播、转录回放、
+  // 重连快照都靠这个稳定身份去重，不再拿浏览器与 NAS 的时钟硬比。
+  it("prompt 帧带前端 uuid，本机气泡记同一个 rowKey，回广播不重复", async () => {
+    const ok = await useAppStore.getState().sendPrompt("继续");
+    expect(ok).toBe(true);
+    const frame = sent[0] as { kind?: string; uuid?: string };
+    expect(frame.kind).toBe("prompt");
+    expect(frame.uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    const bubble = useAppStore.getState().items.c1?.[0];
+    expect(bubble).toMatchObject({ kind: "user", text: "继续", local: true, rowKey: frame.uuid });
+
+    useAppStore.getState().applyEvent("c1", {
+      kind: "prompt.echo",
+      data: { id: frame.uuid, text: "继续" },
+    } as never);
+    expect((useAppStore.getState().items.c1 ?? []).filter((it) => it.kind === "user")).toHaveLength(1);
+  });
+
   it("后端推回 ready 之后状态照常恢复（乐观值不会卡住）", async () => {
     await useAppStore.getState().sendPrompt("你好");
     useAppStore.getState().applyEvent("c1", { kind: "session.state", data: { state: "ready" } } as never);

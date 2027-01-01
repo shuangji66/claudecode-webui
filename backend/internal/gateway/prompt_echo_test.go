@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"ccweb/backend/internal/agent/session"
@@ -52,6 +53,46 @@ func TestPromptEchoBroadcastsToSessionTopic(t *testing.T) {
 	}
 	if len(payload.Files) != 1 || payload.Files[0] != "a.log" {
 		t.Fatalf("files = %v", payload.Files)
+	}
+}
+
+// 浏览器带的 uuid 必须原样变成 prompt.echo 的 id：本机乐观气泡用同一个 uuid 作为
+// rowKey，广播 / 转录重放 / 重连快照都按它去重（不再依赖两侧时钟）。
+func TestPromptEchoCarriesClientUUID(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	out := &testBuffer{}
+	mgr.sessions = map[string]*session.Session{
+		"s1": session.New("s1", mgr.cwd(), out, func(session.Event) {}),
+	}
+	sess, _ := mgr.Get("s1")
+
+	sub := &fakeHubClient{}
+	srv.d.Hub.Subscribe("s1", sub)
+
+	const clientUUID = "11111111-1111-4111-8111-111111111111"
+	srv.dispatch(&wsClient{out: make(chan []byte, 8), done: make(chan struct{})}, sess, "s1", []byte(`{
+		"kind":"prompt","text":"继续","uuid":"`+clientUUID+`"
+	}`))
+
+	var echo *WireEvent
+	for _, ev := range sub.events {
+		if ev.Kind == "prompt.echo" {
+			got := ev
+			echo = &got
+		}
+	}
+	if echo == nil {
+		t.Fatalf("没有广播 prompt.echo，收到 %+v", sub.events)
+	}
+	var payload promptEcho
+	if err := json.Unmarshal(echo.Data, &payload); err != nil {
+		t.Fatalf("解析载荷: %v", err)
+	}
+	if payload.ID != clientUUID {
+		t.Fatalf("echo.id = %q，want 浏览器给的 %q", payload.ID, clientUUID)
+	}
+	if !strings.Contains(string(out.data), clientUUID) {
+		t.Fatalf("写进 stdin 的帧里没有沿用 clientUUID: %s", out.data)
 	}
 }
 

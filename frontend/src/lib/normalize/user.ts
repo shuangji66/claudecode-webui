@@ -427,7 +427,13 @@ function crossRecentResult(result: Extract<Item, { kind: "result" }>): boolean {
  * `interjected` 标出「这是插话」（`priority=now`）：它并入当前回合，**不切轮**。
  * 切轮规则见 `lib/process.turnSpans` 与 `lib/turns.turnsOf`。
  */
-export function appendUser(items: Item[], text: string, images?: UserImage[], interjected = false): Item[] {
+export function appendUser(
+  items: Item[],
+  text: string,
+  images?: UserImage[],
+  interjected = false,
+  rowKey?: string,
+): Item[] {
   const item: Item = {
     id: nextId(),
     seq: seqOf(items),
@@ -438,6 +444,9 @@ export function appendUser(items: Item[], text: string, images?: UserImage[], in
     ...(interjected ? { interjected: true } : {}),
     // 本机乐观插入：`prompt.echo` 的去重只认它（见 `promptEchoShown`）。
     local: true,
+    // 前端随 prompt 帧带上的稳定 uuid（= 后端写进转录 user 行与 `prompt.echo.id`
+    // 的值）：广播、转录重读、重连快照都按它认回这条气泡，不靠两侧时钟。
+    ...(rowKey ? { rowKey } : {}),
   };
   return [...items, item];
 }
