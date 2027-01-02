@@ -296,3 +296,36 @@ for line in sys.stdin:
 		t.Fatalf("manager 事件回调应自动把队首投递完，队列还剩 %d 条: %+v", len(got), got)
 	}
 }
+
+// TestSteerQueueNilInflight 覆盖进程刚启动、Server.queueInflight 尚未初始化时
+// 调用 POST /api/queue/steer 的路径：修复前这里写 nil map 会 panic 成 500。
+func TestSteerQueueNilInflight(t *testing.T) {
+	mgr := &fakeMgr{}
+	s := queueTestServer(t, mgr, nil)
+	// 模拟 New() 之前的行为：显式把 map 置空，走懒初始化分支。
+	s.queueInflight = nil
+
+	sess, _, _ := pipeCallbackSession(t, s, "steer-nil")
+	mgr.sessions = map[string]*session.Session{"steer-nil": sess}
+	if err := sess.Prompt("进行中"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.queues.Enqueue("steer-nil", queueprompt.Item{ID: "q-steer", Text: "插话内容"}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/queue/steer?id=steer-nil&qid=q-steer", nil)
+	rec := httptest.NewRecorder()
+	// 修复前：assignment to entry in nil map → panic。
+	s.handleSteerQueue(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("steer 应成功，得到 %d %s", rec.Code, rec.Body.String())
+	}
+	if s.queueInflight == nil {
+		t.Fatal("queueInflight 应已被懒初始化")
+	}
+	if s.queueInflight["steer-nil"] {
+		t.Fatal("投递结束后应清掉 inflight 标记")
+	}
+}

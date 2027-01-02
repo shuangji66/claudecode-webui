@@ -353,6 +353,8 @@ func New(d Deps, logger *log.Logger) *Server {
 		usageStates:        make(map[string]*usageTracker),
 		timelineActivity:   make(map[string]*timelineActivity),
 		timelineReportBusy: make(map[string]bool),
+		queueInflight:      make(map[string]bool),
+		queueEditing:       make(map[string]queueEditingEntry),
 		archiveJobs:        make(map[string]*fsArchiveJob),
 	}
 	// 思考翻译：缓存按对话落在数据目录下；proxy 每次请求现读「设置 → 加速」。

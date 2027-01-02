@@ -114,12 +114,12 @@ func (s *Server) ObserveQueuePrompts(sid string, ev session.Event) {
 
 func (s *Server) enqueueQueueDelivery(sid string) {
 	s.queueMu.Lock()
+	if s.queueInflight == nil {
+		s.queueInflight = make(map[string]bool)
+	}
 	if s.queueInflight[sid] {
 		s.queueMu.Unlock()
 		return
-	}
-	if s.queueInflight == nil {
-		s.queueInflight = make(map[string]bool)
 	}
 	s.queueInflight[sid] = true
 	s.queueMu.Unlock()
@@ -611,6 +611,9 @@ func (s *Server) handleSteerQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.queueMu.Lock()
+	if s.queueInflight == nil {
+		s.queueInflight = make(map[string]bool)
+	}
 	if s.queueInflight[sid] {
 		s.queueMu.Unlock()
 		writeErr(w, "上一条正在投递中，请稍后再试", http.StatusConflict)
