@@ -32,7 +32,13 @@ vi.mock("../../lib/runtime", async (importOriginal) => {
  * 不能靠扫列表猜）。默认按「空闲」处理，需要「进行中」的用例自己调。
  */
 function setSessionRunning(running: boolean) {
-  useAppStore.setState({ activeId: "s1", states: { s1: running ? "busy" : "ready" }, sessions: [] });
+  useAppStore.setState({
+    activeId: "s1",
+    states: { s1: running ? "busy" : "ready" },
+    sessions: [],
+    items: {},
+    historyPages: {},
+  });
 }
 
 beforeEach(() => {
@@ -77,6 +83,13 @@ function scrollUp(el: HTMLElement, to = 0) {
   fireEvent.scroll(el);
 }
 
+/** 测试里没有原生 `scrollend`，滚动收尾走 150ms 定时器；等它跑完（含自动加载）。 */
+async function settleScroll() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
+}
+
 // 手机上整屏能左右滑动、两边被裁掉：只写 `overflow-y-auto` 时另一轴的 `visible`
 // 按 CSS 规则被算成 `auto`，消息区其实一直是横向滚动容器——一条不含断点的长文件名
 // 就能把它推出去。这里钉住「外框不许横滚」，横向滚动只留给代码块与表格自己。
@@ -99,38 +112,35 @@ describe("MessageList 禁止整屏横向滚动", () => {
 });
 
 describe("MessageList 长对话", () => {
-  it("默认只渲染最近 80 条，点「加载更多」再展开一批", () => {
+  it("默认只渲染最近 80 条，向上翻到顶自动展开一批（不再有「加载更多」按钮）", async () => {
     render(<MessageList items={many(200)} />);
+    const el = sizedScroller();
 
     expect(screen.getByText("消息 199")).toBeInTheDocument();
     expect(screen.queryByText("消息 0")).toBeNull();
+    expect(screen.queryByRole("button", { name: /加载更多/ })).toBeNull();
 
-    // 按钮不写条数：一次翻上来多少条由窗口/分页决定，不是固定值。
-    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+    scrollUp(el, 0);
+    await settleScroll();
 
     // 展开后是最近 160 条：从 40 开始
     expect(screen.getByText("消息 40")).toBeInTheDocument();
     expect(screen.queryByText("消息 39")).toBeNull();
-    expect(screen.getByRole("button", { name: "加载更多" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /加载更多/ })).toBeNull();
   });
 
-  // 回归：「加载更早」按钮与第一条消息之间那 20px，原来由同一个 `space-y-5` 容器提供
-  // （容器里放的是按钮和每一轮的 Fragment）。行树抽成 `TurnRows` 之后它变成兄弟节点，
-  // 容器一旦跟着挪进 `TurnRows` 里，这里就会贴在一起（`space-y-5` 只作用于直接子元素，
-  // 套在按钮自己身上无效——它只有一个子元素）。
-  it("「加载更多」与消息行仍在同一个 space-y-5 容器里", () => {
-    setProcessView("detailed"); // 只有非紧凑档才有这层间距
-    render(<MessageList items={many(200)} />);
-    const container = screen.getByRole("button", { name: /加载更多/ }).closest(".space-y-5");
-    expect(container).not.toBeNull();
-    // 按钮那一格 + 行树，正好两个直接子元素。
-    expect(container!.children).toHaveLength(2);
+  it("paginated=false（子代理面板）时整份历史都渲染，不截断也不加载", () => {
+    render(<MessageList items={many(200)} paginated={false} />);
+
+    expect(screen.getByText("消息 0")).toBeInTheDocument();
+    expect(screen.getByText("消息 199")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /加载更多/ })).toBeNull();
   });
 
   // 回归：一轮超过 80 条时，旧实现点一次只把 limit 从 80 加到 160，windowStart
   // 仍停在最后一轮开头（raw > lastUser），画面完全不变——用户要连点好几次才能
-  // 翻到上一轮。现在点一次至少跨过一个轮首。
-  it("一轮超过 80 条时，一次点击就露出上一轮", () => {
+  // 翻到上一轮。现在翻到顶一次就至少跨过一个轮首。
+  it("一轮超过 80 条时，翻到顶一次就露出上一轮", async () => {
     const bigTurn = (tag: string, seq: number): Item[] => [
       { id: `${tag}-u`, seq, ts: 0, kind: "user", text: `第 ${tag} 轮` },
       ...Array.from({ length: 163 }, (_, i) => ({
@@ -145,8 +155,10 @@ describe("MessageList 长对话", () => {
       { id: `${tag}-a`, seq: seq + 164, ts: 0, kind: "assistant", text: `答 ${tag}`, streaming: false },
     ];
     render(<MessageList items={[...bigTurn("a", 0), ...bigTurn("b", 165)]} />);
+    const el = sizedScroller();
     expect(screen.queryByText("第 a 轮")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+    scrollUp(el, 0);
+    await settleScroll();
     expect(screen.getByText("第 a 轮")).toBeInTheDocument();
   });
 
@@ -176,16 +188,18 @@ describe("MessageList 长对话", () => {
     expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
   });
 
-  // 「加载更多」是「我要往上读」：展开后视口不能停在底部（刚展开的内容全在视口上方），
-  // 而且要解除跟随——否则下一条流式内容会立刻把人拽回最新。
-  it("贴底时点「加载更多」会解除跟随", () => {
+  // 「翻到顶」是「我要往上读」：自动加载后视口不能停在底部（刚展开的内容全在视口
+  // 上方），而且要解除跟随——否则下一条流式内容会立刻把人拽回最新。
+  it("贴底时向上翻到顶会自动加载并解除跟随", async () => {
     render(<MessageList items={many(200)} />);
     const el = sizedScroller();
     el.scrollTop = 500;
     fireEvent.scroll(el);
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /加载更多/ }));
+    scrollUp(el, 0);
+    await settleScroll();
+    expect(screen.getByText("消息 40")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
   });
 
@@ -268,14 +282,109 @@ describe("MessageList 长对话", () => {
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
   });
 
-  it("切换对话（resetKey 变化）后回到只渲染最近一批", () => {
+  it("切换对话（resetKey 变化）后回到只渲染最近一批", async () => {
     const { rerender } = render(<MessageList items={many(200)} resetKey="a" />);
-    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
-    expect(screen.queryByText("消息 39")).toBeNull();
+    const el = sizedScroller();
+    scrollUp(el, 0);
+    await settleScroll();
+    expect(screen.getByText("消息 40")).toBeInTheDocument();
 
     rerender(<MessageList items={many(200)} resetKey="b" />);
     expect(screen.queryByText("消息 0")).toBeNull();
-    expect(screen.getByRole("button", { name: "加载更多" })).toBeInTheDocument();
+    expect(screen.queryByText("消息 40")).toBeNull();
+    expect(screen.queryByRole("button", { name: /加载更多/ })).toBeNull();
+  });
+});
+
+describe("MessageList 自动加载更早的历史", () => {
+  function StoreList() {
+    const items = useAppStore((s) => s.items.s1 ?? []);
+    return <MessageList items={items} resetKey="s1" />;
+  }
+
+  const olderPage = {
+    id: "s1",
+    lines: [
+      {
+        type: "user",
+        timestamp: "2026-01-01T00:00:00Z",
+        message: { role: "user", content: "更早的问题" },
+      },
+    ],
+    rows: [1],
+    first_row: 1,
+    more_before: false,
+    turns: [],
+  };
+
+  function pageState(more: boolean) {
+    return { before: 10, more, turns: [], loading: false };
+  }
+
+  it("翻到顶自动拉更早的一页，并接到消息流前面", async () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: { s1: "ready" },
+      sessions: [],
+      items: { s1: many(5) },
+      historyPages: { s1: pageState(true) },
+    });
+    statProbe.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/history/transcript")) return olderPage;
+      return {};
+    });
+    render(<StoreList />);
+    const el = sizedScroller(1000, 500);
+    expect(screen.queryByText("更早的问题")).toBeNull();
+
+    scrollUp(el, 0);
+    await settleScroll();
+
+    expect(await screen.findByText("更早的问题")).toBeInTheDocument();
+    expect(useAppStore.getState().historyPages.s1?.more).toBe(false);
+  });
+
+  it("贴着底时不会自动加载更早的历史", async () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: { s1: "ready" },
+      sessions: [],
+      items: { s1: many(5) },
+      historyPages: { s1: pageState(true) },
+    });
+    const calls: string[] = [];
+    statProbe.mockImplementation(async (path: string) => {
+      calls.push(path);
+      return {};
+    });
+    render(<StoreList />);
+    sizedScroller(1000, 500);
+    await settleScroll();
+    expect(calls.some((p) => p.startsWith("/api/history/transcript"))).toBe(false);
+  });
+
+  // 内容连一屏都撑不满时根本没有滚动条，用户没有「翻到顶」的手势可用；
+  // 这时直接补更早的历史，直到撑满视口或没有更早的为止。
+  it("内容撑不满一屏时自动补更早的历史", async () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: { s1: "ready" },
+      sessions: [],
+      items: { s1: many(5) },
+      historyPages: { s1: pageState(false) },
+    });
+    statProbe.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/history/transcript")) return olderPage;
+      return {};
+    });
+    render(<StoreList />);
+    sizedScroller(100, 500); // 内容 100 < 视口 500：没有滚动条
+
+    act(() => {
+      useAppStore.setState({ historyPages: { s1: pageState(true) } });
+    });
+
+    expect(await screen.findByText("更早的问题")).toBeInTheDocument();
   });
 });
 

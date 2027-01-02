@@ -91,6 +91,13 @@ function entryTouchesProcess(entry: ProcessEntry): boolean {
  */
 const VISIBLE_STEP = 80;
 /**
+ * 距顶部多少像素以内算「翻到顶」，自动加载更早的历史。
+ *
+ * 留一点余量：惯性滚动 / 亚像素落点很少正好停在 0；80px 不到一行正文，
+ * 不会在离顶还远的时候就开始预加载。
+ */
+const OLDER_LOAD_TOP = 80;
+/**
  * 「算贴底」的容差（px）。
  *
  * 以前是 2px：滚到距底 3px 停下就再也恢复不了跟随，而用户明明觉得已经到底了——
@@ -740,6 +747,7 @@ export function MessageList({
   cwd: cwdProp,
   forkable = true,
   changedFiles = true,
+  paginated = true,
 }: {
   items: Item[];
   empty?: string;
@@ -780,6 +788,14 @@ export function MessageList({
    * 主对话的 turn tail 上。
    */
   changedFiles?: boolean;
+  /**
+   * 是否按窗口 / 后端分页隐藏更早的历史，并在向上翻到顶时自动加载。默认 true（主对话区）。
+   *
+   * **子代理面板必须传 `false`**：子代理基本只有一轮，整份转录本来就在手里，没必要
+   * 藏掉前半段、再留一个「加载更多」入口；而且子代理没有自己的 `historyPages`，
+   * 跟着主对话分页只会把主对话的历史拉进子代理面板。
+   */
+  paginated?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -794,6 +810,12 @@ export function MessageList({
    */
   const [follow] = useState(() => new ScrollFollow(true, BOTTOM_SLOP));
   const [limit, setLimit] = useState(VISIBLE_STEP);
+  /** 正在加载更早内容（本地展开或后端翻页）：挡住同一批滚动事件里重复触发。 */
+  const olderInFlight = useRef(false);
+  /** 空视口自动补历史：同一份状态只试一次，失败后不自己死循环重试。 */
+  const autoFillSig = useRef("");
+  /** 滚动事件监听注册得比 `loadEarlier` 早，通过 ref 读每次渲染最新的判定。 */
+  const maybeAutoLoadOlder = useRef<(force?: boolean) => void>(() => {});
   const [atBottom, setAtBottom] = useState(true);
   /** 不贴底时来了新内容：按钮上点一个提示点。 */
   const [unseen, setUnseen] = useState(false);
@@ -1023,7 +1045,14 @@ export function MessageList({
     scrollToItem(turn.id);
   };
 
-  const hidden = useMemo(() => windowStart(items, limit), [items, limit]);
+  /**
+   * 「只渲染最近一批」的窗口起点。`paginated=false`（子代理面板）时整份显示：
+   * 子代理基本只有一轮，没有「更早的历史」需要藏起来再加载。
+   */
+  const hidden = useMemo(
+    () => (paginated ? windowStart(items, limit) : 0),
+    [items, limit, paginated],
+  );
   const shown = useMemo(() => (hidden > 0 ? items.slice(hidden) : items), [items, hidden]);
   /**
    * 过程展示偏好决定「展开之后每一步怎么画」：detailed 完整卡片、standard 一步一行、
@@ -1105,7 +1134,9 @@ export function MessageList({
    * `pageId` 与 `sessionIdForImages` 同一口径：这份消息流属于哪条对话，就翻哪条
    * 的历史。订阅整格而不是整份 Record：别的对话翻页时不该让这一页重渲染。
    */
-  const pageId = sessionIdForImages;
+  const pageId = paginated ? sessionIdForImages : "";
+  const pageIdRef = useRef(pageId);
+  pageIdRef.current = pageId;
   const page = useAppStore((s) => (pageId ? s.historyPages[pageId] : undefined));
   const loadOlderPage = useAppStore((s) => s.loadOlderPage);
   /**
@@ -1408,6 +1439,8 @@ export function MessageList({
     setFabHeld(false);
     prevCount.current = items.length;
     prevLimit.current = VISIBLE_STEP;
+    olderInFlight.current = false;
+    autoFillSig.current = "";
     // 换对话：新会话的第一条 user 不是「刚发的」，别在挂载时额外触发一次强制贴底。
     lastUserSent.current = items[items.length - 1]?.kind === "user" ? items[items.length - 1].id : null;
     const el = scroller.current;
@@ -1504,11 +1537,21 @@ export function MessageList({
     lastHeight.current = height;
 
     /**
-     * **刚展开了更早的消息**：读者点的是「加载更早」，意思是「我要往上读」，所以
-     * 既不能把视口钉到底部（刚展开的内容全在视口上方，钉底就什么也看不到），也不能
-     * 继续跟随（接下来的新内容不该把他拽回来）。按展开前记下的那一行保持位置。
+     * **刚展开了更早的消息**：读者翻到了顶部，意思是「我要往上读」，所以既不能把
+     * 视口钉到底部（刚展开的内容全在视口上方，钉底就什么也看不到），也不能继续
+     * 跟随（接下来的新内容不该把他拽回来）。按展开前记下的那一行保持位置。
+     *
+     * 例外：后端翻页是异步的，读者在等这一页回来时可能已经滚回底部了——那时
+     * `follow.following` 为真，继续贴底就好，别把他拽回顶部。
      */
     if (openedEarlier) {
+      if (follow.following) {
+        follow.pin(el);
+        setAtBottom(true);
+        setUnseen(false);
+        anchor.current = null;
+        return;
+      }
       follow.release();
       setAtBottom(false);
       restoreAnchor();
@@ -1613,6 +1656,8 @@ export function MessageList({
     syncActiveTurn();
     // 停手后刷新锚点：下一次「收起过程」要靠它把视线钉住。
     if (!follow.following) captureAnchor();
+    // 滚到顶附近就自动加载更早的历史（放在停手后，不在滚动帧里插 DOM）。
+    maybeAutoLoadOlder.current();
   }, [measureTurns, syncActiveTurn, follow]);
 
   /**
@@ -1729,6 +1774,8 @@ export function MessageList({
       follow.pin(el);
       setAtBottom(true);
       setUnseen(false);
+      // 内容撑不满一屏时「到底」也就是「到顶」（没有滚动条）；读者往上拖过就补历史。
+      if (p.moved || movedPos) maybeAutoLoadOlder.current(true);
       return;
     }
     follow.release();
@@ -1736,6 +1783,9 @@ export function MessageList({
     // 位移再算一遍读者移动。
     follow.reset(metrics.top);
     setAtBottom(false);
+    // 触屏拖到顶松手：滚动可能已经停在顶部（甚至内容不够一屏、没有 scroll 事件），
+    // 在这里补一次自动加载的判定。
+    maybeAutoLoadOlder.current(true);
   }, [follow]);
 
   /**
@@ -1834,6 +1884,10 @@ export function MessageList({
       const t = e.target as Element | null;
       if (t && t.closest("input, textarea, [contenteditable='true']")) return;
       intent();
+      // 只有朝上的滚动键才检查历史加载；按向下键时人在看新内容，不该把旧历史拉出来。
+      if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
+        maybeAutoLoadOlder.current(true);
+      }
     };
     // `beforematch` 只对滚动区自己派发（查找命中会滚那个容器），就近挂。
     window.addEventListener("keydown", onKey);
@@ -1887,6 +1941,9 @@ export function MessageList({
     if (e.deltaY >= 0) return;
     follow.release();
     setAtBottom(false);
+    // 已经贴着顶（或内容不够一屏、滚轮不会触发 scroll 事件）时，滚轮这一下就是
+    // 唯一的上翻手势，直接检查要不要加载更早的历史。
+    maybeAutoLoadOlder.current(true);
   };
 
   const toBottom = () => {
@@ -1910,9 +1967,7 @@ export function MessageList({
   };
 
   const loadEarlier = () => {
-    // 展开更早的消息会把视口上方整段变高：先把视线所在的那一行记下来，
-    // 展开后由「内容变化」那个 layout effect 按它还原。
-    captureAnchor();
+    if (!paginated || olderInFlight.current) return;
     /**
      * 两级「更早」，按顺序都要照顾：
      *
@@ -1920,27 +1975,92 @@ export function MessageList({
      *     一份转录的尾部几轮就可能超过 `VISIBLE_STEP`，那时「加载更早」只是
      *     「把已经下载好的多显示几条」。
      *  ② **本地已经到底了，但后端还有更早的页**（`page.more`）：回后端要一页。
-     *     分页引入前这里就是死路——按钮消失或点了没反应。
      *
      * 顺序不能反：先要一页再放大窗口的话，新页会被 `VISIBLE_STEP` 的窗口挡在
-     * 外面，用户看到的是「点了、转了一下、什么都没出现」。
+     * 外面，用户看到的是「转了一下、什么都没出现」。
      */
     if (hidden > 0) {
+      // 展开更早的消息会把视口上方整段变高：先把视线所在的那一行记下来，
+      // 展开后由「内容变化」那个 layout effect 按它还原。
+      captureAnchor();
       // 按轮推进（不是固定 +80）：`windowStart` 只切在轮首，固定步长在长轮里会
-      // 算出同一个起点，点击空转。见 `lib/turns.nextOlderLimit`。
+      // 算出同一个起点，加载空转。见 `lib/turns.nextOlderLimit`。
+      olderInFlight.current = true;
       setLimit((n) => nextOlderLimit(items, n, VISIBLE_STEP));
       return;
     }
-    if (!page?.more || page.loading) return;
-    void loadOlderPage(pageId).then((loaded) => {
-      if (loaded <= 0) return;
+    if (!page?.more || page.loading || !pageId) return;
+    captureAnchor();
+    olderInFlight.current = true;
+    const requested = pageId;
+    void loadOlderPage(requested).then((loaded) => {
+      // 等页期间切了对话：这一页属于旧对话，别拿它去放大新对话的窗口。
+      if (pageIdRef.current !== requested) return;
+      if (loaded <= 0) {
+        olderInFlight.current = false;
+        return;
+      }
       // 装进来的整页都要可见：不能只加 `loaded`——如果加载前 `hidden === 0` 是
       // 靠「整页都落在第一轮/最后一轮里」取整出来的，原始切点其实仍大于 0，
       // 换上新页后它可能又落在某一轮中间，把刚拉回来的一截挡在窗口外。
-      const total = useAppStore.getState().items[pageId]?.length ?? 0;
+      const total = useAppStore.getState().items[requested]?.length ?? 0;
       setLimit((n) => Math.max(n + loaded, total));
     });
   };
+
+  /**
+   * 自动加载更早的内容。两个入口共用：
+   *
+   *   - **翻到顶**（`!follow.following && scrollTop <= OLDER_LOAD_TOP`）：读者在往上读；
+   *   - **内容连一屏都撑不满**（`scrollHeight <= clientHeight`）：根本没有滚动条可翻，
+   *     直接补到撑满视口或没有更早的为止（包括首屏只有几轮短对话的情况）。
+   *
+   * 触发点放在「滚动停手」与明确的上翻手势（滚轮 / 键盘 / 松手）上，不在每个
+   * scroll 帧里：加载会改 DOM（本地展开或前置一页），触屏惯性或连续滚动中途插入
+   * 新节点容易和合成器抢位置。停手时 `loadEarlier` 先捕获锚点，页面落地后由
+   * `openedEarlier` 那条 layout effect 按锚点还原——表现就是「翻到顶，上面的历史接上」。
+   *
+   * 撑不满一屏这条用签名挡住失败后的自动重试死循环：请求失败时 items / limit /
+   * 游标都没变，签名相同就不再自己重试；用户主动再做一次上翻手势（`force=true`）
+   * 仍可立即重试。
+   */
+  maybeAutoLoadOlder.current = (force = false) => {
+    if (!paginated || olderInFlight.current) return;
+    if (hidden <= 0 && !page?.more) return;
+    if (page?.loading) return;
+    const el = scroller.current;
+    if (!el) return;
+    const fits = el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight + 1;
+    if (!fits) {
+      // 贴着底时不触发：刚打开对话 / 自己发完消息，不该把历史全拉出来。
+      if (follow.following || el.scrollTop > OLDER_LOAD_TOP) return;
+    } else {
+      const sig = `${items.length}:${limit}:${hidden}:${page?.before ?? ""}`;
+      if (!force && autoFillSig.current === sig) return;
+      autoFillSig.current = sig;
+    }
+    loadEarlier();
+  };
+
+  // 本地窗口 / 后端翻页每变大一次（limit 变化）就放开下一次触发；失败时由 `.then`
+  // 里那条 `loaded <= 0` 分支放开，别让 `olderInFlight` 卡死。
+  useLayoutEffect(() => {
+    olderInFlight.current = false;
+  }, [limit, resetKey]);
+
+  // 窗口 / 分页状态变化后再看一眼：首屏内容撑不满一屏时在这里自动补更早的历史。
+  // 只认「撑不满一屏」这一种：翻到顶的加载交给滚动停手 / 上翻手势，别在
+  // `page.loading` 翻转时把一次失败自动重试成死循环。
+  useLayoutEffect(() => {
+    if (!paginated || olderInFlight.current) return;
+    if (hidden <= 0 && !page?.more) return;
+    if (page?.loading) return;
+    const el = scroller.current;
+    if (!el || el.scrollHeight <= 0 || el.scrollHeight > el.clientHeight + 1) return;
+    maybeAutoLoadOlder.current();
+    // `maybeAutoLoadOlder` 是 ref（每次渲染更新），这里只认它读的数据变化。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paginated, hidden, limit, items.length, page?.more, page?.loading, page?.before]);
 
   if (items.length === 0) {
     return (
@@ -1986,37 +2106,9 @@ export function MessageList({
           // 撑开」这条路，与上面那条 overflow-x-hidden 一起构成围栏。
           className={`mx-auto w-full min-w-0 max-w-[820px] px-4 pb-2 pt-6 md:px-6 md:pb-3 md:pt-8 ${turns.length >= 2 ? "md:pr-10" : ""}`}
         >
-          {/*
-            「加载更早」按钮与消息行之间那 20px 间距原来由**同一个** `space-y-5` 容器提供
-            （容器里放的是按钮和每一轮的 Fragment）。行树抽成 `TurnRows` 之后它自己是一个
-            兄弟节点，所以这一层容器要留着：`space-y-5` 只作用于直接子元素，套在按钮自己
-            身上是无效的（它只有一个子元素）。`TurnRows` 内部还有一层，负责轮与轮之间的
-            间距——两层各管一段，缺一层就会有一处贴在一起。
-          */}
+          {/* 更早的历史不再摆「加载更多」按钮：翻到顶部时自动加载（见 `maybeAutoLoadOlder`）。
+              `TurnRows` 自己带一层 `space-y-5` 负责轮与轮之间的间距。 */}
           <ReadAloudGroupContext.Provider value={sessionIdForImages || "default"}>
-          <div className={dense ? "" : "space-y-5"}>
-            {/* 「加载更多」有两个来源，按 `loadEarlier` 里的顺序判：
-                  ① 本地窗口还没放满（`hidden > 0`）——不联网，只是多显示几条；
-                  ② 本地到底了但后端还有更早的页（`page.more`）——回后端要一页。
-                两者都没有时整块不渲染（不再摆一个点了没反应的按钮）。 */}
-            {(hidden > 0 || page?.more) && (
-              <div className={`flex justify-center ${dense ? "mt-3" : ""}`}>
-                <button
-                  type="button"
-                  onClick={loadEarlier}
-                  disabled={page?.loading === true}
-                  className="rounded-full border border-line-strong bg-canvas px-3 py-1 chat-secondary text-muted transition hover:bg-panel-strong hover:text-ink disabled:opacity-60"
-                >
-                  {page?.loading
-                    ? t("加载中", "Loading")
-                    : /* 不写条数：这一页到底翻开多少条，用户点了才知道——本地窗口这一边
-                         是「再来一批」（`VISIBLE_STEP`），后端那一边是「再来一页」，
-                         而转录是按轮切页的，一轮可能是 3 行也可能是 300 行。写死一个
-                         数字（原来写 80）在第二级永远是错的。 */
-                      t("加载更多", "Load more")}
-                </button>
-              </div>
-            )}
             <TurnRows
               spans={spans}
               shown={shown}
@@ -2032,7 +2124,6 @@ export function MessageList({
               onToggleTurn={toggleTurn}
               onFork={forkFromReply}
             />
-          </div>
           </ReadAloudGroupContext.Provider>
           {/* 末尾留一小段呼吸：最后一条回答的用量行贴着输入区会很挤，但不必再给 24px。 */}
           <div className="h-1" />

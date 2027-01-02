@@ -19,8 +19,9 @@ vi.mock("../../lib/runtime", () => ({
 vi.mock("../chat/MessageList", () => ({
   // `running` 挂成 data 属性：面板必须把自己那份「在不在跑」传进去（见 SubagentPanel
   // 里 running 的注释），漏传的话子代理还在干活却会被收起来。
-  MessageList: ({ items, running }: { items: Item[]; running?: boolean }) => (
-    <div data-running={String(running)}>
+  // `paginated` 同理：子代理面板必须关掉分页窗口（整份历史直接显示、没有加载入口）。
+  MessageList: ({ items, running, paginated }: { items: Item[]; running?: boolean; paginated?: boolean }) => (
+    <div data-running={String(running)} data-paginated={String(paginated)}>
       {items.map((it) => (
         <p key={it.id} data-kind={it.kind}>
           {it.kind === "user" || it.kind === "assistant" || it.kind === "thinking" ? it.text : `<${it.kind}>`}
@@ -126,8 +127,17 @@ describe("SubagentPanel 的运行状态取自子代理自己", () => {
   });
 });
 
-// 手机窄屏上右栏是贴着屏幕底边的抽屉；不留安全区的话最后一条内容 /「加载更多」
-// 会被 iPhone 的 Home Indicator 压住。值走 `--ccweb-safe-bottom`（平板以上清零）。
+// 子代理基本只有一轮：面板不按 80 条窗口藏历史，也不出现「加载更多」入口。
+describe("SubagentPanel 不截断历史", () => {
+  it("传给 MessageList 的 paginated 是 false", async () => {
+    render(<SubagentPanel sessionId="s1" agentId="a1" />);
+    const box = await screen.findByText("你负责审查后端");
+    expect(box.parentElement?.dataset.paginated).toBe("false");
+  });
+});
+
+// 手机窄屏上右栏是贴着屏幕底边的抽屉；不留安全区的话最后一条内容会被 iPhone 的
+// Home Indicator 压住。值走 `--ccweb-safe-bottom`（平板以上清零）。
 describe("SubagentPanel 移动端底部安全区", () => {
   it("根节点留出 --ccweb-safe-bottom", async () => {
     const { container } = render(<SubagentPanel sessionId="s1" agentId="a1" />);

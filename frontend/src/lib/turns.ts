@@ -30,7 +30,7 @@ function firstLine(text: string): string {
  *
  * 为什么不能数 `items`（`turnsOf`）：回放只下发尾部几轮（后端 `PageTurns=8`），
  * `items` 里只有那几轮，于是底栏写着「8 轮」而磁盘上有 22 轮——用户往上翻、
- * 点「加载更早」才一格一格涨上去。同一个界面里轨迹面板（读整份 `turns`）报的是
+ * 翻到顶自动加载更早的历史才一格一格涨上去。同一个界面里轨迹面板（读整份 `turns`）报的是
  * 22 轮，两处对不上（用户截图报的正是这个）。会话累计用量早就走的是同一条规矩
  * （后端 `usage` 整份下发，见 `UsageStats`），轮数没跟上。
  *
@@ -132,7 +132,7 @@ export function windowStart(items: Item[], limit: number): number {
 }
 
 /**
- * 本地还有没显示完的行时，点一次「加载更多」之后的新 `limit`。
+ * 本地还有没显示完的行时，自动加载更早内容之后的新 `limit`。
  *
  * **不能直接给 `limit` 加固定条数**（原来写的是 `+VISIBLE_STEP`）：`windowStart`
  * 的切点只落在轮首，而长对话里一轮（用户消息 + 思考/工具卡片 + 回复）经常超过

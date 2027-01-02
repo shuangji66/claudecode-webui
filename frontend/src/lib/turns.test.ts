@@ -112,7 +112,7 @@ describe("windowStart（只渲染最近一批）", () => {
   });
 });
 
-describe("nextOlderLimit（「加载更多」按轮推进）", () => {
+describe("nextOlderLimit（自动加载更早的历史按轮推进）", () => {
   /** 造一轮：用户消息 + `tools` 条过程 + 回复。 */
   function turn(id: string, seq: number, tools: number): Item[] {
     const out: Item[] = [user(`${id}-u`, `问题 ${id}`, seq)];
@@ -219,7 +219,7 @@ describe("turnsOf 把唤醒通知当轮锚点", () => {
 // 底栏「N 轮」取**整份**轮清单，不是数已加载的几轮。
 //
 // 回归用例（用户截图）：一条 22 轮真对话，回放只下发尾部 8 轮，底栏写「8 轮」，
-// 而同一个界面的轨迹面板写「共 22 轮」；只有点「加载更早」翻上去，底栏才一格一格涨。
+// 而同一个界面的轨迹面板写「共 22 轮」；只有翻到顶自动加载更早的历史，底栏才一格一格涨。
 // 会话累计 token 早就是整份下发的（`UsageStats`），轮数没跟上。
 describe("totalTurnCount（底栏轮数不受分页影响）", () => {
   /** 只造轮头，够 `isTurnHead` 认就行。 */

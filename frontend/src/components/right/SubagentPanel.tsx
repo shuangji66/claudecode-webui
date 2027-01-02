@@ -178,7 +178,7 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
 
   // 底部安全区走 `--ccweb-safe-bottom`（平板以上由 `RightSidebar` 清零，见
   // frontend/docs/pitfalls/ui-motion-settings.md 10.1）：手机窄屏抽屉贴着屏幕底边，
-  // 不留的话 iPhone 的 Home Indicator 会压住最后一条消息 /「加载更多」。
+  // 不留的话 iPhone 的 Home Indicator 会压住最后一条消息。
   const rootClass = "flex h-full min-h-0 flex-col pb-[calc(var(--ccweb-safe-bottom)+8px)]";
   if (state === "loading") {
     return (
@@ -224,6 +224,9 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
           // 子代理的 Write / Edit 也在主轮的工具流里，主轮的改动卡已经算过；这里再画
           // 一张就是同一批文件报两遍（见 `MessageList.changedFiles` 的注释）。
           changedFiles={false}
+          // 子代理基本只有一轮，整份转录直接显示：不按 80 条窗口截断，也不出现
+          // 「加载更多」入口（分页只属于主对话，子代理没有自己的 `historyPages`）。
+          paginated={false}
         />
       </div>
     </div>
