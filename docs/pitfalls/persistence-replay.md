@@ -53,7 +53,8 @@
   **「加载更早」有两级，顺序不能反**：先放大本地窗口（`hidden > 0`，不联网），
   本地到底了才回后端要一页。反过来先要页再放大，新页会被 `VISIBLE_STEP` 的窗口挡在
   外面，用户看到「转了一下、什么都没出现」。两级都由「向上翻到顶」自动触发
-  （`MessageList` 的 `maybeAutoLoadOlder`），不再有手动「加载更多」按钮。
+  （内容不足一屏时直接补到撑满，见 `MessageList` 的 `maybeAutoLoadOlder`），
+  不再有手动「加载更多」按钮。
   追加上来的旧页**必须重排 `seq`**（`lib/transcript.prependOlderPage`）：两边的 seq
   都是从 0 数出来的，混在一起 `lib/turns` 的刻度跳转会指错轮。
   **注入摘要只保留 `row >= 窗口首行`**（`lib/transcript.mergeInjections`）：后端按

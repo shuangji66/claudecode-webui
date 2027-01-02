@@ -424,6 +424,28 @@ describe("MessageList 自动加载更早的历史", () => {
 
     expect(await screen.findByText("更早的问题")).toBeInTheDocument();
   });
+
+  // 内容不满一屏时滚轮在 onWheel 里被早退（不能把「回到底部」按钮唤出来），
+  // 但它仍是一次明确的上翻手势：要能触发加载更早的历史。
+  it("内容不满一屏时向上滚轮照样加载更早的历史，且不显示回到底部按钮", async () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: { s1: "ready" },
+      sessions: [],
+      items: { s1: many(5) },
+      historyPages: { s1: pageState(true) },
+    });
+    statProbe.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/history/transcript")) return olderPage;
+      return {};
+    });
+    render(<StoreList />);
+    const el = sizedScroller(400, 500);
+    fireEvent.wheel(el, { deltaY: -40 });
+
+    expect(await screen.findByText("更早的问题")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+  });
 });
 
 describe("MessageList 轮次刻度", () => {

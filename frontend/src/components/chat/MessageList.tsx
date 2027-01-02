@@ -1976,12 +1976,15 @@ export function MessageList({
       }
     }
     if (e.deltaY >= 0) return;
-    // 内容不满一屏时滚轮什么也滚不动：不解除跟随、也不显示按钮。
-    if (!sc || sc.scrollHeight - sc.clientHeight <= 1) return;
+    // 内容不满一屏时滚轮什么也滚不动：不解除跟随、也不显示按钮；但这仍然是
+    // 一次明确的上翻手势，要检查能不能自动补更早的历史。
+    if (!sc || sc.scrollHeight - sc.clientHeight <= 1) {
+      maybeAutoLoadOlder.current(true);
+      return;
+    }
     follow.release();
     setAtBottom(false);
-    // 已经贴着顶（或内容不够一屏、滚轮不会触发 scroll 事件）时，滚轮这一下就是
-    // 唯一的上翻手势，直接检查要不要加载更早的历史。
+    // 已经贴着顶时，滚轮这一下就是唯一的上翻手势，直接检查要不要加载更早的历史。
     maybeAutoLoadOlder.current(true);
   };
 
