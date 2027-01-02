@@ -196,6 +196,87 @@ function readMap(): DraftMap {
   }
 }
 
+/**
+ * 最近一次 `moveDraft(from → to)` 的「搬迁账」：`from` → `{ to, at }`。
+ *
+ * 为什么要有它：`Composer` 判断「新键下那份草稿是不是本次发送搬过去的」时，只按
+ * 「新键草稿以发出的正文开头」来认会把**别的对话自己的草稿**误判成搬迁——
+ * 发送期间切到一条本来就有草稿、且恰好以发出正文开头的对话（发出「好」、那条是
+ * 「好的…」），`submit` 落定后就会把那条草稿的前缀当已发出内容截掉。
+ *
+ * 有了账本，判据变成「`sendKey → afterKey` 这条搬迁确实发生过」（`moveDraft` 是
+ * 唯一的写入点），再叠前缀比对；两条件都满足才认。
+ *
+ * 不进 `ccweb-drafts` 那张表：它是**过程状态**，不是草稿本身，写进表里会让
+ * `pruneDraftMap` 的「空草稿丢弃」与条目上限把它搅乱。
+ */
+const MOVE_KEY = "ccweb-draft-moves";
+
+type MoveMap = Record<string, { to: string; at: number }>;
+
+function readMoves(): MoveMap {
+  try {
+    const raw = localStorage.getItem(MOVE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: MoveMap = {};
+    for (const [from, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      const e = entry as { to?: unknown; at?: unknown } | null;
+      if (!e || typeof e.to !== "string" || typeof e.at !== "number") continue;
+      out[from] = { to: e.to, at: e.at };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeMoves(moves: MoveMap): void {
+  try {
+    if (Object.keys(moves).length === 0) localStorage.removeItem(MOVE_KEY);
+    else localStorage.setItem(MOVE_KEY, JSON.stringify(moves));
+  } catch {
+    // 记不下账本只会让「迁移判据」认不出来（草稿照旧留在原处，不丢字），不影响发送。
+  }
+}
+
+/**
+ * 记一笔「这个键的草稿被搬到哪儿去了」。
+ *
+ * 只保留最近 8 条（一次发送最多一条，留几条覆盖同一时刻的多次新建即可）；
+ * 同一 `from` 反复搬迁时覆盖成最新的那条。
+ */
+function noteMove(from: string, to: string, now: number): void {
+  const moves = readMoves();
+  moves[from] = { to, at: now };
+  const rows = Object.entries(moves).sort((a, b) => b[1].at - a[1].at).slice(0, 8);
+  writeMoves(Object.fromEntries(rows));
+}
+
+/**
+ * draftMovedTo 读出 `from` 的草稿最近被搬到了哪个键（没有搬迁账或已过期返回空串）。
+ *
+ * 过期即认不出来（与草稿同一寿命）：此时调用方退回「逐字相等」那条更严的判据
+ * （见 `Composer` 的 `migratedDraftIs`），不会误认。
+ */
+export function draftMovedTo(from: string, now: number = Date.now()): string {
+  if (!from) return "";
+  const entry = readMoves()[from];
+  if (!entry) return "";
+  if (now - entry.at > DRAFT_MAX_AGE_MS) return "";
+  return entry.to;
+}
+
+/** forgetDraftMove 抹掉一笔搬迁账（判据消费一次即止：一次发送只认一次迁移）。 */
+export function forgetDraftMove(from: string): void {
+  if (!from) return;
+  const moves = readMoves();
+  if (!(from in moves)) return;
+  delete moves[from];
+  writeMoves(moves);
+}
+
 function writeMap(map: DraftMap): void {
   try {
     if (Object.keys(map).length === 0) localStorage.removeItem(STORAGE_KEY);
@@ -298,6 +379,9 @@ export function moveDraft(from: string, to: string, now: number = Date.now()): v
   if (!moved) return;
   if (!(to in map)) map[to] = moved;
   writeMap(pruneDraftMap(map, now));
+  // 记一笔搬迁账：`Composer` 靠它精确认出「新键下那份草稿是这次发送搬过去的」，
+  // 而不只按「以发出的正文开头」猜（那会误伤别的对话本来就有的草稿）。
+  noteMove(from, to, now);
 }
 
 /**

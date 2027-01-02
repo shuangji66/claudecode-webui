@@ -5,7 +5,9 @@ import {
   MAX_DRAFT_ENTRIES,
   carryDraft,
   draftKeyFor,
+  draftMovedTo,
   dropDraft,
+  forgetDraftMove,
   moveDraft,
   pruneDraftMap,
   readDraft,
@@ -181,6 +183,29 @@ describe("drafts 的引用块", () => {
     moveDraft("ws:/work", "uuid-1");
     expect(readDraftContent("uuid-1")).toEqual({ text: "还没建会话时打的字", quotes: ["引文"] });
     expect(readDraftContent("ws:/work")).toEqual({ text: "", quotes: [] });
+  });
+
+  // 搬迁账：`Composer` 靠它精确认出「新键下那份草稿是这次发送搬过去的」，
+  // 不单凭「以发出的正文开头」猜（那会误伤别的对话本来就有的草稿）。
+  it("moveDraft 记下搬迁账，draftMovedTo 读得到、forgetDraftMove 消费一次即止", () => {
+    writeDraft("ws:/work", "要搬走的草稿");
+    moveDraft("ws:/work", "uuid-1");
+
+    expect(draftMovedTo("ws:/work")).toBe("uuid-1");
+    forgetDraftMove("ws:/work");
+    expect(draftMovedTo("ws:/work")).toBe("");
+  });
+
+  it("没搬过的键读不到搬迁账；源为空时不记账", () => {
+    expect(draftMovedTo("nobody")).toBe("");
+    moveDraft("ws:/empty", "uuid-2");
+    expect(draftMovedTo("ws:/empty")).toBe("");
+  });
+
+  it("搬迁账过期的认不出来（与草稿同一寿命）", () => {
+    writeDraft("ws:/work", "要搬走的草稿");
+    moveDraft("ws:/work", "uuid-1", Date.now() - DRAFT_MAX_AGE_MS - 1);
+    expect(draftMovedTo("ws:/work")).toBe("");
   });
 });
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Composer } from "./Composer";
-import { moveDraft, readDraft, writeDraft } from "../../lib/drafts";
+import { dropDraft, moveDraft, readDraft, writeDraft } from "../../lib/drafts";
 import { resetBusyEnterCache, setBusyEnter } from "../../lib/busyEnter";
 import { useAppStore } from "../../store/useAppStore";
 import { SystemDialogs } from "../common/SystemDialogs";
@@ -851,6 +851,89 @@ describe("Composer 草稿", () => {
 
       rerender(composerEl({ draftKey: "s-quote", cwd: "/ws", onSend }));
       await waitFor(() => expect(inputText()).toBe(""));
+    } finally {
+      useAppStore.setState({ activeId: null, currentWorkspace: "" } as never);
+    }
+  });
+
+  // 弱网（起进程 / 等 WS 握手要好几秒）下用户报的「发送后输入框还残留草稿」：
+  // 新对话页首条消息的 `onSend` 会 `moveDraft(ws:<目录>, 新 id)` 把**正在发送的**
+  // 正文搬到新键下，Composer 换键后把这份草稿恢复回输入框——此时用户看着「刚发出去
+  // 的那串」还在输入框里，很自然地接着在后面打下一句。等 `onSend` 落定时新键草稿已经
+  // 是「发出的正文 + 尾巴」：`movedTo` 的判据若要求逐字相等就判不中，整段（含已发出
+  // 的那句）都留在输入框，还被写回草稿。
+  it("发送等待期间换键并继续打字：已发出的前缀被清掉，只留新打的尾巴", async () => {
+    let rerenderKey: (key: string) => void = () => {};
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onSend = vi.fn(async () => {
+      moveDraft("ws:/work", "s-new");
+      useAppStore.setState({ activeId: "s-new", currentWorkspace: "/work" } as never);
+      await gate; // 模拟弱网：发送要等好几秒
+      return true;
+    });
+    const { rerender } = render(composerEl({ draftKey: "ws:/work", onSend }, onSend));
+    rerenderKey = (key) => rerender(composerEl({ draftKey: key, onSend }, onSend));
+    try {
+      typeInto("第一句");
+      pressKey({ key: "Enter" });
+      await waitFor(() => expect(onSend).toHaveBeenCalled());
+
+      // 换键渲染（新 id）落地，随后用户在「还在输入框里的那串」后面接着打。
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      rerenderKey("s-new");
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      typeInto("第一句第二句");
+
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      await waitFor(() => expect(inputText()).toBe("第二句"));
+      expect(readDraft("s-new")).toBe("第二句");
+    } finally {
+      useAppStore.setState({ activeId: null, currentWorkspace: "" } as never);
+    }
+  });
+
+  // 前缀判据不能单用：发送期间切到**另一条本来就有草稿**的对话，而那条草稿恰好以
+  // 发出的正文开头（发「好」，那条是「好的…」），只按前缀认就会把它的前缀当已发出
+  // 内容截掉。判据要叠上「`moveDraft` 确实把这一格搬到了那一格」的搬迁账。
+  it("发送期间切到另一条以发出正文开头的对话：那条草稿不被截断", async () => {
+    writeDraft("s2", "好的，这条是 s2 自己的草稿");
+    let rerenderKey: (key: string) => void = () => {};
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onSend = vi.fn(async () => {
+      await gate;
+      return true;
+    });
+    const { rerender } = render(composerEl({ draftKey: "s1", onSend }, onSend));
+    rerenderKey = (key) => rerender(composerEl({ draftKey: key, onSend }, onSend));
+    try {
+      typeInto("好");
+      pressKey({ key: "Enter" });
+      await waitFor(() => expect(onSend).toHaveBeenCalled());
+
+      // 等待期间 s1 的草稿被清掉（用户删光了字），并切到 s2。
+      dropDraft("s1");
+      useAppStore.setState({ activeId: "s2", currentWorkspace: "/work" } as never);
+      rerenderKey("s2");
+
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      expect(readDraft("s2")).toBe("好的，这条是 s2 自己的草稿");
+      expect(inputText()).toBe("好的，这条是 s2 自己的草稿");
     } finally {
       useAppStore.setState({ activeId: null, currentWorkspace: "" } as never);
     }

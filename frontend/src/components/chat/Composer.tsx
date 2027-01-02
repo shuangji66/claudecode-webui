@@ -11,7 +11,7 @@ import { MentionMenu } from "./MentionMenu";
 import { CommandMenu } from "./CommandMenu";
 import { commandIcon } from "./commandIcons";
 import { useMention, type MentionKeyEvent } from "./useMention";
-import { draftKeyFor, readDraft, readDraftContent, writeDraftContent } from "../../lib/drafts";
+import { draftKeyFor, draftMovedTo, forgetDraftMove, readDraft, readDraftContent, writeDraftContent } from "../../lib/drafts";
 import {
   readDraftAttachments,
   writeDraftAttachments,
@@ -151,6 +151,28 @@ function isContentId(id: string): boolean {
 function currentDraftKey(fallback: string): string {
   const s = useAppStore.getState();
   return draftKeyFor(s.activeId, s.currentWorkspace) || fallback;
+}
+
+/**
+ * 新键下那份草稿是不是「这次发出去的内容」搬过去的（可能还带着用户发送期间新打的尾巴）。
+ *
+ * **两个条件都要满足**：
+ *  1. `moveDraft` 确实把 `fromKey` 搬到了 `key`（`lib/drafts` 的搬迁账）；
+ *  2. 新键草稿以本次发出的正文开头（允许后面跟着用户等待期间新打的字）。
+ *
+ * 条件 1 不能省：只按前缀认会把**别的对话本来就有的草稿**误判成搬迁——发送期间切到
+ * 一条草稿是「好的…」的对话，而发出的是「好」，落定后就会把它的前缀当已发出内容截掉。
+ *
+ * 必须比 `blocksToPrompt(fromDraftForEditor(...))` 而不是落盘的 `text` 字段：带引用块时
+ * `text` 是不含引用展开的正文投影，与发出的 prompt 不等。`raw` 为空（纯附件消息）时
+ * 只认逐字相等——`startsWith("")` 恒真，按它判会把任何一条别的对话的草稿都当成这次搬迁。
+ */
+function migratedDraftIs(fromKey: string, key: string, raw: string): boolean {
+  if (!fromKey || !key || fromKey === key) return false;
+  if (draftMovedTo(fromKey) !== key) return false;
+  const there = blocksToPrompt(fromDraftForEditor(readDraftContent(key)));
+  if (there === raw) return true;
+  return raw !== "" && there.startsWith(raw);
 }
 
 /** 把某一格草稿读成编辑器值（首次挂载的懒初始化与换键 effect 共用）。 */
@@ -804,7 +826,11 @@ export function Composer({
     // 输入框于是残留一串和刚发出的一模一样的消息。
     const afterKey = currentDraftKey(draftKeyRef.current);
     // 判据要收紧：发送那一格的草稿已经不在了（被 moveDraft 摘走），且新一格的草稿
-    // 等于这次发出的内容——用户在这期间自己新打的字、别的对话自己的草稿都不会命中。
+    // 以这次发出的内容开头——用户在这期间自己新打的字、别的对话自己的草稿都不会命中。
+    // **必须是前缀而不是逐字相等**（用户报的「弱网时发送后输入框还残留草稿」）：
+    // 等待 `onSend` 的这几秒里输入框已经换到新键、显示着搬过来的那份正文（`moveDraft`
+    // 搬的），用户完全可能接着在它后面打下一句。这时新键的草稿是「发出的正文 + 尾巴」，
+    // 逐字相等会判不中 → 不清 → 整段（含已发出去的那句）留在输入框。
     // 比对走 `blocksToPrompt(fromDraftForEditor(...))` 而不是落盘的 `text` 字段：
     // 带引用块的消息落盘 `text` 是「不含引用展开的正文投影」，与发出的 prompt 不同。
     // 带内容地址的附件还要核对它们确实迁到了新键：纯图片消息没有正文可比对，只看正文
@@ -816,12 +842,15 @@ export function Composer({
       afterKey &&
       afterKey !== sendKey &&
       readDraft(sendKey) === "" &&
-      blocksToPrompt(fromDraftForEditor(readDraftContent(afterKey))) === raw &&
+      migratedDraftIs(sendKey, afterKey, raw) &&
       attachmentsMoved
         ? afterKey
         : "";
+    // 搬迁账消费一次即止：一次发送只认一次迁移，免得下一轮把同一笔账再算进来。
+    if (afterKey && afterKey !== sendKey) forgetDraftMove(sendKey);
     writeDraftContent(sendKey, { text: "", quotes: [] });
-    if (movedTo) writeDraftContent(movedTo, { text: "", quotes: [] });
+    // **迁移到的新键不能整份清掉**：它可能带着用户等待期间新打的尾巴（见上面那段）。
+    // 清空与保留都在下面 `clearsInput` 那一段里按「发出的前缀」精确处理。
     // 附件清单与正文同步清：这条消息已经带着这些附件发出去了，留在清单里会让
     // 下次打开这条对话时输入框又长出几个「已经发过的附件」。服务端的引用也一并
     // 释放。
