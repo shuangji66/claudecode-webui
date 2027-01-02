@@ -141,7 +141,27 @@ func setupStreamTest(t *testing.T, adapter Adapter, answer func() (string, error
 			return answer()
 		}})
 	}
+	t.Cleanup(func() { drainBackground(t, sup) })
 	return sup, s
+}
+
+// drainBackground 等 supervisor 的后台回复协程结束，再让测试清理临时目录。
+//
+// 轮末回复是异步的，最后一步才把待回复记录从 bots.json 删掉（原子写同目录临时
+// 文件 + rename）。测试看到卡片发出就返回时，这次写盘可能还在进行，t.TempDir 的
+// RemoveAll 会报 "directory not empty"。
+func drainBackground(t *testing.T, sup *Supervisor) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		sup.waitBackground()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待后台回复协程结束超时")
+	}
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {

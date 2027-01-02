@@ -272,6 +272,7 @@ func TestSupervisorStatusReactionLifecycle(t *testing.T) {
 		sup.UseAnswerProvider(AnswerProvider{After: func(string, string, int) (string, error) {
 			return "回答", nil
 		}})
+		t.Cleanup(func() { drainBackground(t, sup) })
 		got, _ := s.Get("b1")
 		return sup, s, got
 	}
@@ -350,6 +351,7 @@ func TestSupervisorStatusReactionFailureDoesNotBlockReply(t *testing.T) {
 		return DeliverResult{SessionID: "s1", ConversationID: "conv-1"}, nil
 	}}, t.TempDir(), log.New(io.Discard, "", 0))
 	sup.UseAnswerProvider(AnswerProvider{After: func(string, string, int) (string, error) { return "照常回答", nil }})
+	t.Cleanup(func() { drainBackground(t, sup) })
 	b, _ := s.Get("b1")
 	sup.handleInbound(b, Inbound{ChatID: "oc_1", Kind: "single", MsgID: "om_x", EventID: "ev_x", Text: "hi"})
 	sup.OnSessionTurnEnd("s1")

@@ -198,6 +198,12 @@ type Supervisor struct {
 	// recoverCancel 停掉启动时的待回复补发轮询（Stop 时调用；待回复记录保留到下次启动）。
 	recoverCancel context.CancelFunc
 	wg            sync.WaitGroup
+	// bgWG 跟踪「调用方不等待」的异步回复 / 错误回复 / 卡片收尾协程。
+	//
+	// 它们最后一步会把状态写回 bots.json（删待回复记录 / 刷新用户令牌）。测试看到
+	// 卡片发出就返回时，这次原子写可能还在进行，t.TempDir 清理会撞上目录里的临时
+	// 文件（RemoveAll: directory not empty）。测试清理用 waitBackground 等它们退出。
+	bgWG sync.WaitGroup
 	// larkAuthMu 串行化飞书用户身份令牌的刷新：refresh_token 一次性，并发刷新
 	// 会让后一个拿着已经失效的 refresh_token 失败，还会互相覆盖写回。
 	larkAuthMu sync.Mutex
@@ -478,6 +484,20 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 	return sup
 }
 
+// goBackground 起一个调用方不等待的后台协程，并登记到 bgWG（测试收尾等它结束）。
+func (s *Supervisor) goBackground(fn func()) {
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		fn()
+	}()
+}
+
+// waitBackground 等待在途的后台协程结束。只给测试清理用。
+func (s *Supervisor) waitBackground() {
+	s.bgWG.Wait()
+}
+
 // SetApprover 接上审批回包（网关实现）。不接时 IM 审批整条链路关闭。
 func (s *Supervisor) SetApprover(a Approver) {
 	s.mu.Lock()
@@ -503,7 +523,7 @@ func (s *Supervisor) OnPermissionResolved(requestID string) {
 	}
 	s.removeTextInteractionByRequest(requestID)
 	// 异步更新卡片去掉按钮（UpdateCard 走外部网络，不能阻塞会话事件回调）。
-	go s.finishPendingCard(requestID, "已在其他端处理或已失效")
+	s.goBackground(func() { s.finishPendingCard(requestID, "已在其他端处理或已失效") })
 }
 
 // OnSessionClosed 清理某会话结束时仍挂着的 IM 审批卡片与文字交互。
@@ -511,7 +531,7 @@ func (s *Supervisor) OnSessionClosed(sessionID string) {
 	ids := s.removeSessionCards(sessionID)
 	for _, id := range ids {
 		id := id
-		go s.finishPendingCard(id, "会话已结束，审批已失效")
+		s.goBackground(func() { s.finishPendingCard(id, "会话已结束，审批已失效") })
 	}
 }
 
@@ -540,7 +560,7 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 	if err != nil {
 		if st == nil && s.hasDeliveredFiles(pr) {
 			// 模型只调了 present_files、没留正文：仍要把交付文件发出去。
-			go s.sendReply(pr, "")
+			s.goBackground(func() { s.sendReply(pr, "") })
 			return
 		}
 		if st != nil {
@@ -567,10 +587,10 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 		}
 	}
 	if st != nil {
-		go s.finishReply(pr, st, text)
+		s.goBackground(func() { s.finishReply(pr, st, text) })
 		return
 	}
-	go s.sendReply(pr, text)
+	s.goBackground(func() { s.sendReply(pr, text) })
 }
 
 // hasDeliveredFiles 判断这一轮有没有可发送的 present_files 交付文件。
@@ -1481,7 +1501,9 @@ func (s *Supervisor) handleInboundAt(b Bot, in Inbound, enqueueAtMs int64) {
 		// 这条消息也不进待接入表——那不是「接哪个聊天」的问题，是配置没做完。
 		s.log.Printf("机器人收到消息但没有默认工作区（%s），已忽略", b.Label)
 		reaction.fail()
-		go s.sendError(b, in, errors.New("这个机器人还没配置默认工作区，请在 Web 端的 BOT 页补上"))
+		s.goBackground(func() {
+			s.sendError(b, in, errors.New("这个机器人还没配置默认工作区，请在 Web 端的 BOT 页补上"))
+		})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -1494,7 +1516,7 @@ func (s *Supervisor) handleInboundAt(b Bot, in Inbound, enqueueAtMs int64) {
 	// 判成「没有内容」的话，最常见的那种用法恰好会被拒——所以两个都要看。
 	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
 		reaction.fail()
-		go s.sendError(b, in, errors.New("这条消息里没有可以投进对话的内容"))
+		s.goBackground(func() { s.sendError(b, in, errors.New("这条消息里没有可以投进对话的内容")) })
 		return
 	}
 	res, err := s.deliver.DeliverToChat(ctx, DeliverRequest{
@@ -1515,7 +1537,7 @@ func (s *Supervisor) handleInboundAt(b Bot, in Inbound, enqueueAtMs int64) {
 	if err != nil {
 		s.log.Printf("机器人投递失败（%s）: %v", b.Label, err)
 		reaction.fail()
-		go s.sendError(b, in, err)
+		s.goBackground(func() { s.sendError(b, in, err) })
 		return
 	}
 	// 首次投递时网关新建了对话：记回绑定（没有显式绑定就现建一条），下一轮直接复用
