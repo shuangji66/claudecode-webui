@@ -1168,7 +1168,7 @@ func TestPermissionReplyBroadcastsResolution(t *testing.T) {
 	if err := json.Unmarshal(ev.Data, &payload); err != nil {
 		t.Fatalf("结论载荷不是合法 JSON: %v", err)
 	}
-	if payload["request_id"] != "p7" {
+	if payload["request_id"] != "p7" || payload["outcome"] != "denied" {
 		t.Fatalf("结论载荷 = %+v", payload)
 	}
 	// 同一个 request_id 只广播一次：重复回包不该让其他设备反复抖动。
@@ -1316,7 +1316,7 @@ func TestControlCancelRequestWithdrawsPermission(t *testing.T) {
 	if err := json.Unmarshal(ev.Data, &payload); err != nil {
 		t.Fatalf("结论载荷不是合法 JSON: %v", err)
 	}
-	if payload["request_id"] != "p-cancel" {
+	if payload["request_id"] != "p-cancel" || payload["outcome"] != "cancelled" {
 		t.Fatalf("结论载荷 = %+v", payload)
 	}
 	// 撤掉之后挂起表里不该再有它：再来一条同 id 的 control_response 时，

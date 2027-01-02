@@ -85,6 +85,7 @@ import {
   IconTrash,
   IconWrench,
   IconChangeRequest,
+  IconWebhook,
 } from "../common/Icons";
 
 interface Props {
@@ -380,6 +381,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     { key: "plugins", label: t("插件", "Plugins"), icon: (size) => <IconPlugin size={size} />, onClick: () => onOpenFeature("plugins") },
     { key: "mcp", label: "MCP", icon: (size) => <IconGlobe size={size} />, onClick: () => onOpenFeature("mcp") },
     { key: "bots", label: "BOT", icon: (size) => <IconBot size={size} />, onClick: () => onOpenFeature("bots") },
+    { key: "webhooks", label: t("Webhook", "Webhook"), icon: (size) => <IconWebhook size={size} />, onClick: () => onOpenFeature("webhooks") },
     { key: "skills", label: t("技能中心", "Skills"), icon: (size) => <IconWrench size={size} />, onClick: () => onOpenFeature("skills") },
     { key: "review", label: t("代码评审", "Code Review"), icon: (size) => <IconChangeRequest size={size} />, onClick: () => onOpenFeature("review") },
     { key: "schedules", label: t("自动化任务", "Automations"), icon: (size) => <IconClock size={size} />, onClick: () => onOpenFeature("schedules") },

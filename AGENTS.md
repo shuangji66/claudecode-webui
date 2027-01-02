@@ -149,6 +149,7 @@
 | [runtimes.md](docs/pitfalls/runtimes.md) | 运行时注册制门面（内置托管统一接口）与自定义运行时（模型备货 + runtime_register 审批落位） |
 | [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器） |
 | [bots.md](docs/pitfalls/bots.md) | IM 机器人（飞书 / 钉钉 / QQ / Telegram 长轮询 / 微信 iLink、凭据判定、IM 侧审批、入站媒体与文件回传、扫码绑定、群聊记录） |
+| [webhooks.md](docs/pitfalls/webhooks.md) | Webhook 出站事件推送（基础生命周期事件、有界队列与重试保序、落盘、HMAC 签名、SSRF 与隐私开关、本机测试接收器） |
 
 前端侧的规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
 索引表在 [frontend/AGENTS.md](frontend/AGENTS.md) 第 2 节。**改到前端哪个域就读哪份**，别只看这一张表。

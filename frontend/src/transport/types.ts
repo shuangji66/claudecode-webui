@@ -2131,3 +2131,82 @@ export interface ConnectorCLIStatus {
   accounts: ConnectorCLIAccount[];
   flows: Record<string, ConnectorCLIFlow>;
 }
+
+// ── Webhook（`GET/POST/PATCH/DELETE /api/webhooks`） ──────────────────────────
+
+/** Webhook 的运行时状态（进程重启归零；投递记录 / 收件箱落盘）。 */
+export interface WebhookStatus {
+  /** idle / ok / failing。 */
+  state?: string;
+  pending: number;
+  delivered: number;
+  failed: number;
+  dropped: number;
+  last_attempt_at?: string;
+  last_status_code?: number;
+  last_error?: string;
+}
+
+/** 一条 Webhook 的对外视图：密钥只给 secret_set / 脱敏串，绝不回传明文。 */
+export interface WebhookInfo {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  retries: number;
+  include_content: boolean;
+  include_user_text: boolean;
+  allow_private: boolean;
+  enabled: boolean;
+  secret_set: boolean;
+  secret_mask?: string;
+  created_at: string;
+  updated_at: string;
+  status?: WebhookStatus;
+}
+
+export interface WebhooksPayload {
+  webhooks: WebhookInfo[];
+  /** 后端支持的事件 id 目录。 */
+  events: string[];
+  /** 本机测试接收器的虚拟地址（ccweb://inbox）。 */
+  test_inbox_url?: string;
+}
+
+/** 新增 / 修改 Webhook 的请求体；secret 留空 = 不修改，clear_secret = 清除。 */
+export interface WebhookInput {
+  name: string;
+  url: string;
+  secret?: string;
+  clear_secret?: boolean;
+  events: string[];
+  retries: number;
+  include_content: boolean;
+  include_user_text: boolean;
+  allow_private: boolean;
+  enabled: boolean;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  webhook_id: string;
+  webhook_name?: string;
+  event_id: string;
+  event_type: string;
+  /** delivered / failed。 */
+  status: string;
+  attempts: number;
+  http_status?: number;
+  error?: string;
+  at: string;
+  duration_ms?: number;
+}
+
+export interface WebhookInboxItem {
+  id: string;
+  webhook_id?: string;
+  event_id: string;
+  event_type: string;
+  received_at: string;
+  payload: unknown;
+}

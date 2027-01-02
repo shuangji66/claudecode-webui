@@ -53,6 +53,7 @@ import (
 	"ccweb/backend/internal/skills"
 	"ccweb/backend/internal/trimapi"
 	"ccweb/backend/internal/usagestat"
+	"ccweb/backend/internal/webhook"
 	"ccweb/backend/internal/workspace"
 )
 
@@ -247,6 +248,17 @@ func main() {
 	// 域名，复用全局代理（钉钉 / 飞书 / QQ 是境内平台，不受它影响，见 bot/proxy.go）。
 	bot.SetProxySource(proxyNow)
 
+	// Webhook 出站推送：配置与投递状态分开落盘（webhooks.json / webhooks-state.json）。
+	// 建不出来不影响启动：Webhook 页会显示「未启用」，其余功能照常。
+	webhookMgr, whErr := webhook.Open(cfg.WebhooksFile, cfg.WebhooksStateFile, logger,
+		webhook.WithProxySource(proxyNow),
+		webhook.WithVersion(cfg.Version),
+	)
+	if whErr != nil {
+		logger.Printf("Webhook 配置不可用: %v", whErr)
+		webhookMgr = nil
+	}
+
 	// 命令沙箱依赖：bwrap 由本应用托管（装在数据目录下），也可以来自系统 PATH。
 	// 启动时探测一次——**没有就自动把沙箱关掉**：缺 bwrap 时 claude 会直接拒绝
 	// 启动（`Sandbox required but unavailable`），那比「退回逐条审批」糟得多。
@@ -391,6 +403,10 @@ func main() {
 		if srv == nil {
 			return
 		}
+		// Webhook 旁路：把会话生命周期事件翻译成对外推送（非阻塞入队，不发 HTTP）。
+		// 必须排在 ObserveQueuePrompts 之前：result 之后待发送队列会立刻投递下一轮
+		// prompt，先取走旧的 run / 发完 completed，新 prompt 才不会挂到旧 runID 上。
+		srv.ObserveWebhookEvent(sid, ev)
 		// 待发送队列的轮末自动投递与 closed 释放锁（必须挂在这里：在 manager 事件
 		// 回调的主链上，漏挂会导致队列只落盘、永远不会被投递）。
 		srv.ObserveQueuePrompts(sid, ev)
@@ -658,6 +674,7 @@ func main() {
 		Attachments:   attachStore,
 		Schedules:     scheduleStore,
 		Bots:          botStore,
+		Webhooks:      webhookMgr,
 		// 个人技能挂在 claude 子进程的 HOME 下：process.CleanEnv 会把 HOME 改成
 		// CCWEB_CLAUDE_HOME，所以这里不能用自己的 ~/.claude/skills。
 		Skills:  skills.New(filepath.Join(cfg.ClaudeHome, ".claude", "skills")),
@@ -804,6 +821,9 @@ func main() {
 	go func() {
 		<-stop
 		stopWatch()
+		if webhookMgr != nil {
+			webhookMgr.Close()
+		}
 		if botSup != nil {
 			botSup.Stop()
 		}
@@ -814,6 +834,9 @@ func main() {
 	}()
 
 	if err := srv.ListenAndServe(); err != nil {
+		if webhookMgr != nil {
+			webhookMgr.Close()
+		}
 		logger.Printf("服务退出: %v", err)
 		os.Exit(1)
 	}

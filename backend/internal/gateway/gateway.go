@@ -50,6 +50,7 @@ import (
 	"ccweb/backend/internal/translate"
 	"ccweb/backend/internal/turnresume"
 	"ccweb/backend/internal/usagestat"
+	"ccweb/backend/internal/webhook"
 	"ccweb/backend/internal/workspace"
 )
 
@@ -122,6 +123,9 @@ type Deps struct {
 	Bots *bot.Store
 	// BotsSupervisor 维持机器人长连接；为 nil 时机器人配置可存但不会连。
 	BotsSupervisor *bot.Supervisor
+	// Webhooks 是会话生命周期事件的出站推送（配置 + 有界队列 + 重试 + 本机测试
+	// 收件箱）；为 nil 时 Webhook 接口返回 503，事件仍照常广播给前端。
+	Webhooks *webhook.Manager
 	// Claude 是 claude 版本管理（下载/切换）；为 nil 时部署相关路由返回 503。
 	Claude ClaudeDeployer
 	// Skills 管理 SKILL.md（个人/项目）；为 nil 时技能路由返回 503。
@@ -279,6 +283,9 @@ type Server struct {
 	// 装配层把 bot.Supervisor 的轮末回复挂上来（见 OnBotTurnEnd / finishPendingTurn）。
 	botTurnEndMu sync.Mutex
 	botTurnEnds  []func(sessionID string)
+
+	// webhookObs 是 Webhook 旁路观察者的状态：按会话记当前运行与挂起审批元数据。
+	webhookObs webhookObserver
 
 	// botStreamMu/botStreams 是每条会话当前这一轮的流式正文累计（见 bots_stream.go）。
 	// 只给绑定了飞书聊天、且这一轮有挂起回复的会话建条目；轮末 / 关闭 / `/clear` 清掉。
@@ -600,6 +607,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/bots/lark/user-auth", s.authed(s.handleLarkUserAuthPoll))
 	s.mux.HandleFunc("PATCH /api/bots/lark/user-auth", s.authed(s.handleLarkUserAuthToggle))
 	s.mux.HandleFunc("DELETE /api/bots/lark/user-auth", s.authed(s.handleLarkUserAuthClear))
+	// Webhook：会话生命周期事件出站推送（配置 / 测试发送 / 投递记录 / 本机测试
+	// 收件箱）。测试接收器是进程内虚拟地址 ccweb://inbox，不新开监听端口。
+	s.mux.HandleFunc("GET /api/webhooks", s.authed(s.handleListWebhooks))
+	s.mux.HandleFunc("POST /api/webhooks", s.authed(s.handleCreateWebhook))
+	s.mux.HandleFunc("PATCH /api/webhooks", s.authed(s.handleUpdateWebhook))
+	s.mux.HandleFunc("DELETE /api/webhooks", s.authed(s.handleDeleteWebhook))
+	s.mux.HandleFunc("POST /api/webhooks/test", s.authed(s.handleTestWebhook))
+	s.mux.HandleFunc("GET /api/webhooks/deliveries", s.authed(s.handleWebhookDeliveries))
+	s.mux.HandleFunc("GET /api/webhooks/inbox", s.authed(s.handleWebhookInbox))
+	s.mux.HandleFunc("DELETE /api/webhooks/inbox", s.authed(s.handleClearWebhookInbox))
 	s.mux.HandleFunc("GET /api/usage", s.authed(s.handleUsage))
 	s.mux.HandleFunc("GET /api/usage/settings", s.authed(s.handleUsageSettings))
 	s.mux.HandleFunc("POST /api/usage/settings", s.authed(s.handleUsageSettings))

@@ -14,6 +14,7 @@ const ModelsSettings = lazy(() => import("./settings/ModelsSettings").then((m) =
 const PluginsSettings = lazy(() => import("./PluginsSettings").then((m) => ({ default: m.PluginsSettings })));
 const McpSettings = lazy(() => import("./McpSettings").then((m) => ({ default: m.McpSettings })));
 const BotPage = lazy(() => import("./BotPage").then((m) => ({ default: m.BotPage })));
+const WebhookPage = lazy(() => import("./WebhookPage").then((m) => ({ default: m.WebhookPage })));
 const SkillsSettings = lazy(() => import("./SkillsSettings").then((m) => ({ default: m.SkillsSettings })));
 const SchedulePage = lazy(() => import("./SchedulePage").then((m) => ({ default: m.SchedulePage })));
 const UsagePage = lazy(() => import("./UsagePage").then((m) => ({ default: m.UsagePage })));
@@ -143,6 +144,13 @@ export function FeaturePage({
     return (
       <Suspense fallback={null}>
         <BotPage onClose={onClose} onOpenSidebar={onOpenSidebar} />
+      </Suspense>
+    );
+  }
+  if (view === "webhooks") {
+    return (
+      <Suspense fallback={null}>
+        <WebhookPage onClose={onClose} onOpenSidebar={onOpenSidebar} />
       </Suspense>
     );
   }

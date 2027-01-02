@@ -63,6 +63,13 @@ describe("侧栏功能区偏好", () => {
     expect([...loadHiddenFeatures()]).not.toContain("bots");
   });
 
+  // Webhook 是新增入口，按用户要求初始收在「更多」里（不固定到主列表）。
+  it("webhooks 是功能区入口，默认收进更多", () => {
+    expect(FEATURE_KEYS).toContain("webhooks");
+    expect(DEFAULT_HIDDEN).toContain("webhooks");
+    expect([...loadHiddenFeatures()]).toContain("webhooks");
+  });
+
   // 默认名单只对「盘上没有键」生效。升级之后老用户盘上有键（可能不含 bots），
   // 不能被新默认名单盖掉——那会把他手动固定的入口又收起来。
   it("盘上已有名单时不再套默认收起", () => {
