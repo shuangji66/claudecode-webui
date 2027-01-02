@@ -201,6 +201,14 @@
   `scrollTop = floor`，**完全没有处理惯性**——同一个坑它也在。真正值得抄的是它的
   `jump`：浏览器发起的平滑动画进行中，赋 `scrollTop` 会被那个动画覆盖，必须
   `scrollTo({behavior:'instant'})` 才中断得掉。
+- **「回到底部」按钮还必须看几何是否还有向下余量**：`follow.following` 只是跟随意图，
+  不能单独决定按钮显隐。读者先往上翻过（`following=false`），随后折叠过程 / 折叠思考块 /
+  视口变高让内容不满一屏，或浏览器把 `scrollTop` 夹到了新的底部——此时没有「回到底部」
+  可回，按钮却会一直挂着（还带上次流式内容留下的「有新内容」圆点，截图复现过）。
+  `MessageList.syncAtBottom` 在 layout effect（收起过程改了 `manual` / items）、容器尺寸
+  变化、内容尺寸变化（`useFollowGrowth` 的 `onSettled`，非跟随也要通知）与 `onScroll`
+  里按 `floor <= 1 || scrollTop >= floor - 1` 把按钮收回去；滚轮 / 键盘翻页在内容不满一屏
+  时也不解除跟随（没有可滚的位移，不能凭空把按钮唤出来）。
 - 新增任何滚动写入前先回答三件事：这次位移是谁造成的？程序化写入登记基准了吗？
   它在 layout 阶段还是 effect 阶段？
 

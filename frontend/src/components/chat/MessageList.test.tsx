@@ -206,6 +206,44 @@ describe("MessageList 长对话", () => {
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
   });
 
+  // 回归：读者先往上翻过（按钮已出现），随后过程收起 / 折叠卡片让内容短到不够一屏
+  // （或把 scrollTop 夹到了新的底部）：此时已经没有「回到底部」可回，按钮必须自己收起。
+  it("不贴底时内容收短到无需滚动，回到底部按钮消失", () => {
+    render(<MessageList items={many(5)} />);
+    const el = sizedScroller(1000, 500);
+    scrollUp(el);
+    expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
+
+    // 过程收起：内容 400 < 视口 500，浏览器把 scrollTop 夹回 0。
+    Object.defineProperty(el, "scrollHeight", { value: 400, configurable: true });
+    el.scrollTop = 0;
+    fireEvent.scroll(el);
+
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+  });
+
+  it("不贴底时内容收短（重排）后无需滚动，按钮消失", () => {
+    const { rerender } = render(<MessageList items={many(5)} />);
+    const el = sizedScroller(1000, 500);
+    scrollUp(el);
+    expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
+
+    // 内容 400 < 视口 500：没有可滚的余量；新的数组触发 MessageList 的 layout effect。
+    Object.defineProperty(el, "scrollHeight", { value: 400, configurable: true });
+    el.scrollTop = 0;
+    rerender(<MessageList items={many(5)} />);
+
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+  });
+
+  // 内容不满一屏时滚轮 / 键盘翻页根本滚不动：不能因为一次无效手势把按钮唤出来。
+  it("内容不满一屏时滚轮往上滚不显示回到底部按钮", () => {
+    render(<MessageList items={many(5)} />);
+    const el = sizedScroller(400, 500);
+    fireEvent.wheel(el, { deltaY: -40 });
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+  });
+
   // 惯性停在距底十几像素处时，用户已经觉得「到底了」；容差太小就永远恢复不了跟随。
   it("滚到距底一两个像素以内就恢复跟随", () => {
     render(<MessageList items={many(5)} />);

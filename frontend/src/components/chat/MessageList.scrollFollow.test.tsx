@@ -570,6 +570,34 @@ describe("内容变短时钉住读者视线", () => {
     // 退到后面的幸存行 q3：只补那 400px 的布局变化，q3 仍停在屏幕 100 处（800 → 400）。
     expect(el.scrollTop).toBe(400);
   });
+
+  // 读者先往上翻过、按钮已经挂出，随后手动折叠思考块让内容不满一屏：
+  // 这条路径不改 `items`（MessageList 的 layout effect 不会跑），靠内容尺寸观察补上。
+  it("不贴底时折叠思考块到无需滚动，回到底部按钮消失", async () => {
+    const el = await mountAndSettle([thinking, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+    // 展开思考块：内容变高，仍贴底跟随。
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
+    grow(el, 1400);
+    await fireResize();
+
+    // 往上翻：离开跟随，按钮出现。
+    el.scrollTop = 600;
+    fireEvent.scroll(el);
+    expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
+
+    // 折叠思考块：内容 400 < 视口 500，已经没有可滚的余量，按钮不该还挂着。
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
+    grow(el, 400);
+    el.scrollTop = 0;
+    // 尺寸回调在 rAF 里 setState，包一层 act 让状态落定。
+    await act(async () => {
+      await fireResize();
+    });
+
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+  });
 });
 
 // 触摸滚动一开始（滚动交给 compositor）、以及长按选择手势，浏览器都会发

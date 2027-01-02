@@ -180,6 +180,10 @@ export function withMomentumStopped(el: HTMLElement, write?: () => void): void {
  * （`ScrollFollow.pin`），否则下一次 scroll 事件会拿旧基准去比。不传就退回裸写。
  *
  * `enabled=false` 时整个跟随停用（例如过程组正文在手机上不限高、不是独立滚动区）。
+ *
+ * `onSettled` 在每次尺寸变化处理完之后调用（包括**不跟随时**）：不跟随不代表内容
+ * 不会变短（本地折叠思考块 / 工具卡片），调用方要靠它重新判断「回到底部」按钮还该
+ * 不该挂着——内容不满一屏时已经没有可回的位置了。
  */
 export function useFollowGrowth(
   scroll: RefObject<HTMLElement | null>,
@@ -187,14 +191,17 @@ export function useFollowGrowth(
   shouldFollow: () => boolean,
   enabled = true,
   pin?: (el: HTMLElement) => void,
+  onSettled?: () => void,
 ): void {
   const gate = useRef(shouldFollow);
   const write = useRef(pin);
+  const settled = useRef(onSettled);
   // **useLayoutEffect**：ResizeObserver 的回调可能在这一帧的绘制前跑，
   // 用 useEffect 更新会让它读到上一帧的意图（多跟/少跟一帧）。
   useLayoutEffect(() => {
     gate.current = shouldFollow;
     write.current = pin;
+    settled.current = onSettled;
   });
 
   useEffect(() => {
@@ -208,11 +215,14 @@ export function useFollowGrowth(
     const ro = new ResizeObserver(() => {
       window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(() => {
-        if (!gate.current()) return;
-        // 已经在底部就不必再写一次 scrollTop，免得打断正在进行的滚动。
-        if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return;
-        if (write.current) write.current(el);
-        else el.scrollTop = el.scrollHeight;
+        if (gate.current()) {
+          // 已经在底部就不必再写一次 scrollTop，免得打断正在进行的滚动。
+          if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+            if (write.current) write.current(el);
+            else el.scrollTop = el.scrollHeight;
+          }
+        }
+        settled.current?.();
       });
     });
     ro.observe(box);
