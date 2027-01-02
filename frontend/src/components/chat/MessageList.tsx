@@ -1420,6 +1420,26 @@ export function MessageList({
   }, [follow]);
 
   /**
+   * 把「回到底部」按钮的显示状态与真实几何对齐。
+   *
+   * 按钮的判据不能只看 `follow.following`：读者先往上翻过（`following=false`）之后，
+   * 内容若因为**折叠过程 / 收起折叠块 / 视口变高**变短到不满一屏，或浏览器把
+   * `scrollTop` 夹到新的底部，此时根本没有「回到底部」可回——`following` 却仍停在
+   * false（`ScrollFollow.sample` 有意不拿 clamp 改意图），按钮会一直挂在右下角
+   * （还带着上次流式内容点亮的「有新内容」圆点）。按几何补这一刀：没有向下余量、
+   * 或已经落在新的底部，就当已贴底。
+   */
+  const syncAtBottom = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+    const atEnd = floor <= 1 || el.scrollTop >= floor - 1;
+    const next = follow.following || atEnd;
+    setAtBottom(next);
+    if (next) setUnseen(false);
+  }, [follow]);
+
+  /**
    * 首次挂载与切换对话：**在绘制前**就贴到底。
    *
    * 以前这一步排在一个 rAF 里（`useEffect` 之后），长对话的表现是「先画出中间一段，
@@ -1484,6 +1504,8 @@ export function MessageList({
           setAtBottom(true);
           setUnseen(false);
         }
+        // 容器变高也可能让内容不再需要滚动（不跟随时尤其），按钮的显示要跟着几何走。
+        if (press.current === null) syncAtBottom();
         measureTurns(true); // 尺寸变了行高就变了，必须重量
         syncActiveTurn();
       });
@@ -1493,7 +1515,7 @@ export function MessageList({
       window.cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [measureTurns, syncActiveTurn]);
+  }, [measureTurns, syncActiveTurn, syncAtBottom]);
 
   /**
    * 每次 commit 后决定「视口该在哪」。这是滚动策略的全部分支，三件事按顺序判：
@@ -1587,6 +1609,9 @@ export function MessageList({
       if (openedEarlier || shrunk > 0) restoreAnchor();
       captureAnchor();
     }
+    // 收起过程 / 折叠卡片后内容可能已不满一屏（或 `scrollTop` 被夹到新的底部）：
+    // 跟随已被读者关掉时，按钮的显示不能还停在旧状态。
+    if (press.current === null) syncAtBottom();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, hidden, limit, manual, timing, running, dense]);
 
@@ -1602,6 +1627,11 @@ export function MessageList({
     true,
     // 落点要登记成归因基准，否则下一次 scroll 事件会拿旧基准去比。
     (el) => follow.pin(el),
+    // 本地折叠思考块 / 工具卡片不改 items，MessageList 的 layout effect 不会跑：
+    // 内容变短到不满一屏时也要把按钮收起来。
+    () => {
+      if (press.current === null) syncAtBottom();
+    },
   );
 
   // 展开更早的消息后把视口钉在原来那条消息上，别让它「跳一下」。
@@ -1679,11 +1709,15 @@ export function MessageList({
     }
     // 按住屏幕期间不结算：手指没动，跟随也不该在这里被改写（见 `press`）。
     if (press.current === null) follow.sample(metrics, movedByReader);
+    // 内容不满一屏、或浏览器把 `scrollTop` 夹到了新的底部（收起过程 / 折叠卡片）：
+    // 已经没有向下的余量，即便 `following` 仍是 false 也该把按钮收起来。
+    const atEnd = metrics.floor <= 1 || metrics.top >= metrics.floor - 1;
+    const settledAtBottom = follow.following || atEnd;
     // 这两个 setState 在值没变时会被 React 自己挡掉（`Object.is` 相同即跳过重渲染），
     // 不必再手写一层比较。真正会变的是 `syncActiveTurn` 里的 `activeTurn`——它一变
     // `MessageList` 就重渲染，所以行树才要单独 memo 成 `TurnRows`（见那里的注释）。
-    setAtBottom(follow.following);
-    if (follow.following) setUnseen(false);
+    setAtBottom(settledAtBottom);
+    if (settledAtBottom) setUnseen(false);
     if (rafPending.current === null) {
       rafPending.current = window.requestAnimationFrame(() => {
         rafPending.current = null;
@@ -1718,7 +1752,7 @@ export function MessageList({
         if (!press.current) return;
         press.current = null;
         follow.release();
-        setAtBottom(false);
+        syncAtBottom();
       }, 10_000);
     }
   };
@@ -1875,6 +1909,9 @@ export function MessageList({
     const el = scroller.current;
     if (!el) return;
     const intent = () => {
+      // 内容不满一屏时根本滚不动，也没有「回到底部」可回：一次无效的滚轮 /
+      // PageUp 不该把按钮唤出来。
+      if (el.scrollHeight - el.clientHeight <= 1) return;
       follow.release();
       setAtBottom(false);
     };
@@ -1939,6 +1976,8 @@ export function MessageList({
       }
     }
     if (e.deltaY >= 0) return;
+    // 内容不满一屏时滚轮什么也滚不动：不解除跟随、也不显示按钮。
+    if (!sc || sc.scrollHeight - sc.clientHeight <= 1) return;
     follow.release();
     setAtBottom(false);
     // 已经贴着顶（或内容不够一屏、滚轮不会触发 scroll 事件）时，滚轮这一下就是

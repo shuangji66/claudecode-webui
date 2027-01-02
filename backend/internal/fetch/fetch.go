@@ -324,6 +324,12 @@ func transportFor(opt Options) *http.Transport {
 	}
 }
 
+// IsPublicIP 报告一个地址是否属于「可以访问」的公网范围。
+//
+// 导出给其他出站组件（Webhook）复用同一套内网判据：两边各写一份名单迟早漂移，
+// 而漏掉一个 IPv6 过渡前缀就是 SSRF 绕过。规则见下方 isPublicIP 的注释。
+func IsPublicIP(ip net.IP) bool { return isPublicIP(ip) }
+
 // isPublicIP 报告一个地址是否属于「可以抓」的公网范围。
 //
 // 规则抄 dsh-free-search 的 ssrf.js（它们踩过的坑都在那份注释里）：

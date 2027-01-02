@@ -47,8 +47,26 @@ func (s *Session) ReplyPermission(requestID string, r PermissionReply) error {
 	}
 	s.noteResolvedPermission(requestID)
 	// 结论要广播给其他连接，否则他们那边的卡片永远挂着（同 forgetPermission）。
-	s.emitData(KindPermissionResolved, map[string]any{"request_id": requestID})
+	// outcome 是给旁路观察者（Webhook 等）看的：真正做决定的这一路才知道是
+	// allowed 还是 denied，CLI 之后不会再发任何东西说明结论。旧前端只读
+	// request_id，多出来的字段会被忽略（additive）。
+	allow := r.Allow
+	outcome := "denied"
+	if allow {
+		outcome = "allowed"
+	}
+	s.emitData(KindPermissionResolved, resolvedPayload(requestID, outcome, &allow))
 	return nil
+}
+
+// resolvedPayload 统一 permission.resolved 的载荷形状，避免三处广播点各自拼一份。
+// outcome: allowed / denied / cancelled；allow 只在真正回包时有。
+func resolvedPayload(requestID, outcome string, allow *bool) map[string]any {
+	m := map[string]any{"request_id": requestID, "outcome": outcome}
+	if allow != nil {
+		m["allow"] = *allow
+	}
+	return m
 }
 
 // PendingPermissions 返回仍在等待用户决定的审批请求（原始载荷，按到达顺序）。
@@ -134,7 +152,7 @@ func (s *Session) forgetPermission(requestID string) {
 		return
 	}
 	s.noteResolvedPermission(requestID)
-	s.emitData(KindPermissionResolved, map[string]any{"request_id": requestID})
+	s.emitData(KindPermissionResolved, resolvedPayload(requestID, "cancelled", nil))
 }
 
 // dropPermission 只动挂起表，不发事件；返回是否真的摘掉了一条。
@@ -228,7 +246,7 @@ func (s *Session) clearPermissions() {
 	}
 	s.permMu.Unlock()
 	for _, id := range ids {
-		s.emitData(KindPermissionResolved, map[string]any{"request_id": id})
+		s.emitData(KindPermissionResolved, resolvedPayload(id, "cancelled", nil))
 	}
 }
 

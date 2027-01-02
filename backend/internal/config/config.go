@@ -76,6 +76,14 @@ type Config struct {
 	// （AppSecret / clientSecret），单独一份 0600 文件更容易收紧权限、也更容易
 	// 在界面上解释「删掉这个文件等于撤销所有绑定」。
 	BotsFile string
+	// WebhooksFile 是 Webhook 配置（接收地址 / 签名密钥 / 事件订阅）的持久化路径
+	// （CCWEB_WEBHOOKS_FILE）。与 settings.json 分开：里面有签名密钥，且增删改是
+	// 列表粒度，不适合和全局设置共用一份整替换的文件。
+	WebhooksFile string
+	// WebhooksStateFile 是 Webhook 的待投递队列、最近投递记录与测试收件箱的落盘路径
+	// （CCWEB_WEBHOOKS_STATE_FILE）。与配置分开：事件投递会频繁改写它，配置只在用户
+	// 保存时变一次。
+	WebhooksStateFile string
 	// BrowserDir 是内置浏览器运行时（playwright 包 + 内核，支持在线更新）的根目录
 	// （CCWEB_BROWSER_DIR）。MCP 子命令 `ccweb mcp-browser` 读同一份路径。
 	BrowserDir string
@@ -284,6 +292,8 @@ func Load(version string) Config {
 		ConversationsFile: EnvOr("CONVERSATIONS_FILE", filepath.Join(dataDir, "conversations.json")),
 		SchedulesFile:     EnvOr("SCHEDULES_FILE", filepath.Join(dataDir, "schedules.json")),
 		BotsFile:          EnvOr("BOTS_FILE", filepath.Join(dataDir, "bots.json")),
+		WebhooksFile:      EnvOr("WEBHOOKS_FILE", filepath.Join(dataDir, "webhooks.json")),
+		WebhooksStateFile: EnvOr("WEBHOOKS_STATE_FILE", filepath.Join(dataDir, "webhooks-state.json")),
 		BrowserDir:        EnvOr("BROWSER_DIR", filepath.Join(dataDir, "browser")),
 		OfficeDir:         EnvOr("OFFICE_DIR", filepath.Join(dataDir, "office")),
 		OfficePreviewDir:  EnvOr("OFFICE_PREVIEW_DIR", filepath.Join(dataDir, "office-preview")),
