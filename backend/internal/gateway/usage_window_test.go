@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,11 +78,14 @@ func TestUsageProjectionWindowFromDeclaredSettingsBeforeResult(t *testing.T) {
 
 func TestUsageProjectionWindowFromGatewayModelsList(t *testing.T) {
 	// 模拟 wb2api：模型条目只有 context_window 对象（没有 context_length），或提供 context_length。
-	var hits int
+	// 上游窗口必须与默认兜底 1M 不同，否则「等到 1M」会在后台拉取完成前就命中默认值，
+	// 测试变成竞态（CI 上看到过 before=0 after=1）。
+	const upstreamWindow = 131_072
+	var hits atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
+		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"data":[{"id":"kimi-flash","context_length":1000000}]}`)
+		_, _ = fmt.Fprintf(w, `{"data":[{"id":"kimi-flash","context_length":%d}]}`, upstreamWindow)
 	}))
 	defer upstream.Close()
 
@@ -107,26 +111,27 @@ func TestUsageProjectionWindowFromGatewayModelsList(t *testing.T) {
 	var saved history.UsageState
 	for time.Now().Before(deadline) {
 		rec, _ := store.Get("s1")
+		saved = history.UsageState{}
 		_ = json.Unmarshal(rec.Usage, &saved)
-		if saved.ContextWindow == 1_000_000 {
+		if saved.ContextWindow == upstreamWindow {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	st := srv.usageSnapshotForSession("s1")
-	if st == nil || st.ContextWindow != 1_000_000 || st.ContextTokens != 42000 {
+	if st == nil || st.ContextWindow != upstreamWindow || st.ContextTokens != 42000 {
 		t.Fatalf("网关列表查到的窗口未回填: %+v", st)
 	}
-	if saved.ContextWindow != 1_000_000 {
+	if saved.ContextWindow != upstreamWindow {
 		t.Fatalf("回填后的窗口未落盘: %+v", saved)
 	}
 
 	// 缓存命中：下一次再触发 fill 不应再去打上游 HTTP。
-	before := hits
+	before := hits.Load()
 	srv.fillUsageWindow("s1", &st.ContextWindow)
 	time.Sleep(50 * time.Millisecond)
-	if hits != before {
-		t.Fatalf("缓存有效期内不应重复请求模型列表: before=%d after=%d", before, hits)
+	if after := hits.Load(); after != before {
+		t.Fatalf("缓存有效期内不应重复请求模型列表: before=%d after=%d", before, after)
 	}
 }
 
