@@ -179,10 +179,10 @@ export function WebhookPage({ onClose, onOpenSidebar }: { onClose: () => void; o
       actions={
         <>
           <Button variant="secondary" size="sm" onClick={() => openNew(true)} disabled={busy}>
-            {t("使用本机测试接收器", "Use local test receiver")}
+            {t("测试接收器", "Test receiver")}
           </Button>
           <Button variant="primary" size="sm" icon={<IconPlus size={14} />} onClick={() => openNew(false)} disabled={busy}>
-            {t("添加 Webhook", "Add webhook")}
+            {t("添加", "Add")}
           </Button>
         </>
       }
@@ -228,13 +228,13 @@ export function WebhookPage({ onClose, onOpenSidebar }: { onClose: () => void; o
             <>
               <p className="mb-3 text-[11.5px] leading-relaxed text-muted">
                 {t(
-                  "把会话生命周期事件发送到外部系统，不阻塞聊天执行。不同 Webhook 并行投递，同一 Webhook 按事件顺序投递；待投递队列与投递记录落盘，重启后继续。",
-                  "Sends session lifecycle events to external systems without blocking chat execution. Different webhooks deliver in parallel; each webhook keeps event order. Pending deliveries and history are persisted across restarts.",
+                  "把会话事件推送到外部系统，不阻塞聊天。按 Webhook 并行、按序投递，并落盘保存。",
+                  "Pushes session events to external systems without blocking chat. Deliveries run in parallel per webhook, keep order, and persist.",
                 )}
               </p>
               {data.webhooks.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-line-strong px-4 py-8 text-center text-[12px] text-muted">
-                  {t("还没有 Webhook。点击「添加 Webhook」开始订阅事件。", "No webhooks yet. Click “Add webhook” to start subscribing.")}
+                  {t("还没有 Webhook。点击「添加」开始订阅事件。", "No webhooks yet. Click “Add” to subscribe to events.")}
                 </div>
               ) : (
                 <ul className="space-y-2">
@@ -325,7 +325,7 @@ export function WebhookPage({ onClose, onOpenSidebar }: { onClose: () => void; o
             <>
               <div className="mb-3 flex items-center justify-between gap-2">
                 <p className="text-[11.5px] leading-relaxed text-muted">
-                  {t("最近 50 条投递结果，落盘在数据目录（重启后仍在）。", "Latest 50 delivery results, persisted in the data directory across restarts.")}
+                  {t("最近 50 条投递结果。", "Latest 50 delivery results.")}
                 </p>
                 <Button variant="secondary" size="sm" icon={<IconRefresh size={13} />} onClick={() => void loadDeliveries()}>
                   {t("刷新", "Refresh")}
@@ -350,8 +350,8 @@ export function WebhookPage({ onClose, onOpenSidebar }: { onClose: () => void; o
               <div className="mb-3 flex items-center justify-between gap-2">
                 <p className="text-[11.5px] leading-relaxed text-muted">
                   {t(
-                    `内置测试接收器最近收到的 ${inbox.length} 条事件。记录落盘在数据目录，重启后仍在。`,
-                    `The built-in test receiver has captured ${inbox.length} events. They are persisted in the data directory across restarts.`,
+                    `本机测试接收器最近收到 ${inbox.length} 条事件。`,
+                    `The built-in test receiver captured ${inbox.length} events.`,
                   )}
                 </p>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -366,8 +366,8 @@ export function WebhookPage({ onClose, onOpenSidebar }: { onClose: () => void; o
               {inbox.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-line-strong px-4 py-8 text-center text-[12px] text-muted">
                   {t(
-                    "还没有收到事件。添加一个地址为 ccweb://inbox 的 Webhook，或点「使用本机测试接收器」快速创建。",
-                    "No events captured yet. Add a webhook with URL ccweb://inbox, or click “Use local test receiver” to create one quickly.",
+                    "还没有收到事件。点「测试接收器」快速创建一个 ccweb://inbox Webhook。",
+                    "No events yet. Click “Test receiver” to create a ccweb://inbox webhook quickly.",
                   )}
                 </div>
               ) : (

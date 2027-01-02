@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("Webhook 页", () => {
-  it("没有 Webhook 时给出空态；「使用本机测试接收器」预填虚拟地址并可保存", async () => {
+  it("没有 Webhook 时给出空态；「测试接收器」预填虚拟地址并可保存", async () => {
     let created = false;
     vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === "/api/webhooks" && init?.method === "POST") {
@@ -61,7 +61,7 @@ describe("Webhook 页", () => {
     render(<WebhookPage onClose={() => {}} />);
     expect(await screen.findByText(/还没有 Webhook/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "使用本机测试接收器" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试接收器" }));
     const dialog = await screen.findByRole("dialog", { name: "添加 Webhook" });
     expect(within(dialog).getByLabelText("名称")).toHaveValue("本机测试接收器");
     expect(within(dialog).getByLabelText("接收地址")).toHaveValue("ccweb://inbox");
@@ -178,7 +178,7 @@ describe("Webhook 页", () => {
     vi.mocked(apiFetch).mockResolvedValue(EMPTY);
     render(<WebhookPage onClose={() => {}} />);
     await screen.findByText(/还没有 Webhook/);
-    fireEvent.click(screen.getByRole("button", { name: "添加 Webhook" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
     const dialog = await screen.findByRole("dialog", { name: "添加 Webhook" });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/名称不能为空/);

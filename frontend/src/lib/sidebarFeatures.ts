@@ -29,6 +29,32 @@ export const DEFAULT_HIDDEN: readonly FeatureKey[] = ["plugins", "webhooks", "sk
 /** 取消固定的偏好键（值是被隐藏的入口 id 数组）。 */
 const HIDDEN_KEY = "ccweb-sidebar-feature-hidden";
 
+/**
+ * Webhook 入口默认收进「更多」的一次性迁移标记。
+ *
+ * DEFAULT_HIDDEN 只对盘上还没有偏好键的新用户生效；老用户的键已经存在，名单里
+ * 不会有后来新增的 webhooks，升级后它会直接出现在主列表上。首次读到旧名单时
+ * 把 webhooks 补进隐藏名单并写下标记；之后用户手动把它固定回来（从名单里删掉
+ * webhooks），下一次加载就完全按用户存的来，不会再被收回。
+ */
+const WEBHOOK_HIDDEN_MIGRATION_KEY = "ccweb-sidebar-feature-webhook-hidden-v1";
+
+function webhookHiddenMigrated(): boolean {
+  try {
+    return localStorage.getItem(WEBHOOK_HIDDEN_MIGRATION_KEY) === "1";
+  } catch {
+    return true;
+  }
+}
+
+function markWebhookHiddenMigrated(): void {
+  try {
+    localStorage.setItem(WEBHOOK_HIDDEN_MIGRATION_KEY, "1");
+  } catch {
+    // 存不下时保持默认收起的效果即可；下一次还会再做一次加法，不会把 webhook 露出来。
+  }
+}
+
 export function isFeatureKey(value: unknown): value is FeatureKey {
   return typeof value === "string" && (FEATURE_KEYS as readonly string[]).includes(value);
 }
@@ -43,9 +69,20 @@ export function loadHiddenFeatures(): Set<FeatureKey> {
   try {
     const raw = localStorage.getItem(HIDDEN_KEY);
     // 键不存在 = 这个用户还没动过偏好 → 用默认收起名单；
-    // 键存在（哪怕是 `[]`）= 用户已经调过 → 完全按他存的来。
-    if (raw === null) return new Set(DEFAULT_HIDDEN);
-    return new Set(parseHiddenFeatures(JSON.parse(raw)));
+    // 键存在（哪怕是 `[]`）= 用户已经调过 → 按他存的来（新入口只做一次默认收起的迁移）。
+    if (raw === null) {
+      // 默认名单本身已经收起 webhook，同时记下迁移完成：新用户随后把它固定回来
+      // 时名单里没有 webhook 了，下一次加载不能因为「还没迁移」又给塞回去。
+      markWebhookHiddenMigrated();
+      return new Set(DEFAULT_HIDDEN);
+    }
+    const hidden = new Set(parseHiddenFeatures(JSON.parse(raw)));
+    if (!webhookHiddenMigrated()) {
+      hidden.add("webhooks");
+      saveHiddenFeatures(hidden);
+      markWebhookHiddenMigrated();
+    }
+    return hidden;
   } catch {
     return new Set(DEFAULT_HIDDEN);
   }
@@ -56,6 +93,8 @@ export function saveHiddenFeatures(hidden: Iterable<FeatureKey>): void {
     // 按固定顺序写，同一个集合不会因为插入顺序不同写出不同的字符串。
     const list = FEATURE_KEYS.filter((key) => new Set(hidden).has(key));
     localStorage.setItem(HIDDEN_KEY, JSON.stringify(list));
+    // 用户显式改过偏好（例如把 webhook 从隐藏名单里删掉）之后，迁移不能再动它。
+    markWebhookHiddenMigrated();
   } catch {
     /* 隐私模式：偏好存不下，按默认（全固定）显示 */
   }
