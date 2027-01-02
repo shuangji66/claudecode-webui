@@ -525,178 +525,182 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
         </div>
       )}
 
-      <div className="dsh-scroll-none flex h-[42px] shrink-0 items-center gap-1 overflow-x-auto overscroll-x-contain border-b border-line px-2 pointer-coarse:h-[48px]">
-        <button
-          type="button"
-          onClick={() => {
-            diffSeq.current += 1;
-            // 换页签是「换一份列表」，不该把上一页的位置搬到这一页。
-            resetListScroll();
-            setMode("changes");
-            setLocalScopeOpen(false);
-            setDiff(null);
-          }}
-          aria-pressed={mode === "changes" && diff?.kind !== "commit"}
-          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-            mode === "changes" && diff?.kind !== "commit" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-          }`}
-        >
-          {t("变更", "Changes")}
-          {totalCount > 0 && (
-            <span className="ml-1 rounded-full bg-brand/12 px-1.5 text-[10px] text-brand">{totalCount}</span>
+      <div className="flex h-[42px] shrink-0 items-stretch border-b border-line pr-2 pointer-coarse:h-[48px]">
+        <div className="thin-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain px-2">
+          <button
+            type="button"
+            onClick={() => {
+              diffSeq.current += 1;
+              // 换页签是「换一份列表」，不该把上一页的位置搬到这一页。
+              resetListScroll();
+              setMode("changes");
+              setLocalScopeOpen(false);
+              setDiff(null);
+            }}
+            aria-pressed={mode === "changes" && diff?.kind !== "commit"}
+            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+              mode === "changes" && diff?.kind !== "commit" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+            }`}
+          >
+            {t("变更", "Changes")}
+            {totalCount > 0 && (
+              <span className="ml-1 rounded-full bg-brand/12 px-1.5 text-[10px] text-brand">{totalCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              diffSeq.current += 1;
+              resetListScroll();
+              setMode("history");
+              setLocalScopeOpen(false);
+              setDiff(null);
+            }}
+            aria-pressed={mode === "history"}
+            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+              mode === "history" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+            }`}
+          >
+            {t("历史", "History")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetListScroll();
+              setDiff(null);
+              setLocalScopeOpen(false);
+              setMode((m) => (m === "worktrees" ? "changes" : "worktrees"));
+            }}
+            aria-pressed={mode === "worktrees"}
+            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+              mode === "worktrees" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+            }`}
+            title={t("管理工作树与切换查看目录", "Manage worktrees and inspect them")}
+          >
+            {t("工作树", "Trees")}
+          </button>
+          {forgeEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                resetListScroll();
+                setDiff(null);
+                setLocalScopeOpen(false);
+                setMode((m) => (m === "prs" ? "changes" : "prs"));
+              }}
+              aria-pressed={mode === "prs"}
+              className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+                mode === "prs" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+              }`}
+              title={t("变更请求（GitHub PR / GitLab MR）", "Change requests (PR / MR)")}
+            >
+              {t("PR/MR", "PR/MR")}
+            </button>
           )}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            diffSeq.current += 1;
-            resetListScroll();
-            setMode("history");
-            setLocalScopeOpen(false);
-            setDiff(null);
-          }}
-          aria-pressed={mode === "history"}
-          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-            mode === "history" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-          }`}
-        >
-          {t("历史", "History")}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            resetListScroll();
-            setDiff(null);
-            setLocalScopeOpen(false);
-            setMode((m) => (m === "worktrees" ? "changes" : "worktrees"));
-          }}
-          aria-pressed={mode === "worktrees"}
-          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-            mode === "worktrees" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-          }`}
-          title={t("管理工作树与切换查看目录", "Manage worktrees and inspect them")}
-        >
-          {t("工作树", "Trees")}
-        </button>
-        {forgeEnabled && (
+          {forgeEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                resetListScroll();
+                setDiff(null);
+                setLocalScopeOpen(false);
+                setMode((m) => (m === "issues" ? "changes" : "issues"));
+              }}
+              aria-pressed={mode === "issues"}
+              className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+                mode === "issues" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+              }`}
+              title={t("议题（GitHub Issues / GitLab Issues）", "Issues (GitHub / GitLab)")}
+            >
+              {t("议题", "Issues")}
+            </button>
+          )}
+          {githubEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                resetListScroll();
+                setDiff(null);
+                setLocalScopeOpen(false);
+                setMode((m) => (m === "discussions" ? "changes" : "discussions"));
+              }}
+              aria-pressed={mode === "discussions"}
+              className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+                mode === "discussions" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+              }`}
+              title={t("GitHub Discussions", "GitHub Discussions")}
+            >
+              {t("讨论", "Discussions")}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
-              resetListScroll();
               setDiff(null);
-              setLocalScopeOpen(false);
-              setMode((m) => (m === "prs" ? "changes" : "prs"));
+              setLocalScopeOpen((v) => !v);
             }}
-            aria-pressed={mode === "prs"}
+            aria-pressed={localScopeOpen}
+            aria-label={t("范围对比", "Scope diff")}
+            title={t("对比分支分叉点或指定暂存/未提交范围", "Compare against a base branch fork point or scope")}
             className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-              mode === "prs" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+              localScopeOpen ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
             }`}
-            title={t("变更请求（GitHub PR / GitLab MR）", "Change requests (PR / MR)")}
           >
-            {t("PR/MR", "PR/MR")}
+            {t("对比", "Diff")}
           </button>
-        )}
-        {forgeEnabled && (
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={() => {
-              resetListScroll();
-              setDiff(null);
-              setLocalScopeOpen(false);
-              setMode((m) => (m === "issues" ? "changes" : "issues"));
-            }}
-            aria-pressed={mode === "issues"}
-            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-              mode === "issues" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-            }`}
-            title={t("议题（GitHub Issues / GitLab Issues）", "Issues (GitHub / GitLab)")}
-          >
-            {t("议题", "Issues")}
-          </button>
-        )}
-        {githubEnabled && (
-          <button
-            type="button"
-            onClick={() => {
-              resetListScroll();
-              setDiff(null);
-              setLocalScopeOpen(false);
-              setMode((m) => (m === "discussions" ? "changes" : "discussions"));
-            }}
-            aria-pressed={mode === "discussions"}
-            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-              mode === "discussions" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-            }`}
-            title={t("GitHub Discussions", "GitHub Discussions")}
-          >
-            {t("讨论", "Discussions")}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => {
-            setDiff(null);
-            setLocalScopeOpen((v) => !v);
-          }}
-          aria-pressed={localScopeOpen}
-          aria-label={t("范围对比", "Scope diff")}
-          title={t("对比分支分叉点或指定暂存/未提交范围", "Compare against a base branch fork point or scope")}
-          className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
-            localScopeOpen ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-          }`}
-        >
-          {t("对比", "Diff")}
-        </button>
-        <button
-          type="button"
-          onClick={() => void pullRemote()}
-          disabled={busy || !git?.upstream || git?.detached || groups.conflicts.length > 0}
-          className="ml-auto shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
-          aria-label={t("拉取", "Pull")}
-          aria-busy={busy || undefined}
-          title={!git?.upstream ? t("没有上游分支，无法拉取", "No upstream branch to pull") : t("拉取", "Pull")}
-        >
-          <IconGitPull size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
-        </button>
-        {forgeEnabled && (
-          <button
-            type="button"
-            onClick={() => void pushRemote(false)}
-            disabled={busy || !git?.branch || git?.detached}
+            onClick={() => void pullRemote()}
+            disabled={busy || !git?.upstream || git?.detached || groups.conflicts.length > 0}
             className="shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
-            aria-label={t("推送到远端", "Push to remote")}
+            aria-label={t("拉取", "Pull")}
             aria-busy={busy || undefined}
+            title={!git?.upstream ? t("没有上游分支，无法拉取", "No upstream branch to pull") : t("拉取", "Pull")}
+          >
+            <IconGitPull size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+          </button>
+          {forgeEnabled && (
+            <button
+              type="button"
+              onClick={() => void pushRemote(false)}
+              disabled={busy || !git?.branch || git?.detached}
+              className="shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
+              aria-label={t("推送到远端", "Push to remote")}
+              aria-busy={busy || undefined}
+              title={
+                git?.detached
+                  ? t("分离 HEAD 不能推送", "Cannot push in detached HEAD")
+                  : git?.upstream
+                    ? t(`推送 ${git.branch} → ${git.upstream}`, `Push ${git.branch} → ${git.upstream}`)
+                    : t("推送分支到 origin 并建立跟踪", "Push branch to origin and set upstream")
+              }
+            >
+              <IconGitPush size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void refreshAll()}
+            disabled={fetching || busy}
+            className="shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-50 pointer-coarse:p-2"
+            aria-label={t("刷新 Git 状态", "Refresh git status")}
+            aria-busy={fetching || undefined}
             title={
-              git?.detached
-                ? t("分离 HEAD 不能推送", "Cannot push in detached HEAD")
-                : git?.upstream
-                  ? t(`推送 ${git.branch} → ${git.upstream}`, `Push ${git.branch} → ${git.upstream}`)
-                  : t("推送分支到 origin 并建立跟踪", "Push branch to origin and set upstream")
+              fetching
+                ? t("正在从远端获取…", "Fetching from remote…")
+                : git?.upstream && !git?.detached
+                  ? t("刷新（同时从远端获取）", "Refresh (also fetches from remote)")
+                  : t("刷新", "Refresh")
             }
           >
-            <IconGitPush size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+            <IconRetry
+              size={14}
+              className={`pointer-coarse:h-4 pointer-coarse:w-4 ${gitLoading || fetching ? "opacity-50" : ""}`}
+            />
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => void refreshAll()}
-          disabled={fetching || busy}
-          className="shrink-0 rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-50 pointer-coarse:p-2"
-          aria-label={t("刷新 Git 状态", "Refresh git status")}
-          aria-busy={fetching || undefined}
-          title={
-            fetching
-              ? t("正在从远端获取…", "Fetching from remote…")
-              : git?.upstream && !git?.detached
-                ? t("刷新（同时从远端获取）", "Refresh (also fetches from remote)")
-                : t("刷新", "Refresh")
-          }
-        >
-          <IconRetry
-            size={14}
-            className={`pointer-coarse:h-4 pointer-coarse:w-4 ${gitLoading || fetching ? "opacity-50" : ""}`}
-          />
-        </button>
+        </div>
       </div>
 
       {(gitError || actionError) && (
