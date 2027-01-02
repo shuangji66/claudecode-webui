@@ -12,6 +12,8 @@ import { IconGitBranch, IconGitCommit, IconGitPull, IconGitPush, IconRetry } fro
 import { GitErrorBar } from "./GitErrorBar";
 import { WorktreesTab } from "./WorktreesTab";
 import { PullRequestsPanel } from "./PullRequestsPanel";
+import { IssuesPanel } from "./IssuesPanel";
+import { DiscussionsPanel } from "./DiscussionsPanel";
 import { LocalScopePanel } from "./LocalScopePanel";
 import { ChangeGroup } from "./GitChangeGroup";
 import { HistoryList } from "./GitHistoryList";
@@ -27,7 +29,7 @@ interface Props {
   onQuoted?: () => void;
 }
 
-type Mode = "changes" | "history" | "worktrees" | "prs";
+type Mode = "changes" | "history" | "worktrees" | "prs" | "issues" | "discussions";
 
 /**
  * 打开的是「一处改动」还是「一次提交」。
@@ -117,13 +119,20 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
   /** 「分支」范围差异面板：覆盖在列表之上，点返回关闭。 */
   const [localScopeOpen, setLocalScopeOpen] = useState(false);
 
-  // GitHub / GitLab 开关都关闭时 PR/MR 标签隐藏；若当前正停在 PR/MR 页签，自动退回「变更」。
+  // GitHub / GitLab 开关都关闭时 PR/MR 与议题标签隐藏；若当前正停在这两个页签，自动退回「变更」。
   useEffect(() => {
-    if (!forgeEnabled && mode === "prs") {
+    if (!forgeEnabled && (mode === "prs" || mode === "issues")) {
       setMode("changes");
       setDiff(null);
     }
   }, [forgeEnabled, mode]);
+  // 讨论（GitHub Discussions）只随 GitHub 开关显示；关闭 GitHub 时退回「变更」。
+  useEffect(() => {
+    if (!githubEnabled && mode === "discussions") {
+      setMode("changes");
+      setDiff(null);
+    }
+  }, [githubEnabled, mode]);
   /** 主仓库根（进入某个 worktree 查看时保留，便于一键回到主目录）。 */
 
   const [message, setMessage] = useState("");
@@ -587,6 +596,42 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
             {t("PR/MR", "PR/MR")}
           </button>
         )}
+        {forgeEnabled && (
+          <button
+            type="button"
+            onClick={() => {
+              resetListScroll();
+              setDiff(null);
+              setLocalScopeOpen(false);
+              setMode((m) => (m === "issues" ? "changes" : "issues"));
+            }}
+            aria-pressed={mode === "issues"}
+            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+              mode === "issues" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+            }`}
+            title={t("议题（GitHub Issues / GitLab Issues）", "Issues (GitHub / GitLab)")}
+          >
+            {t("议题", "Issues")}
+          </button>
+        )}
+        {githubEnabled && (
+          <button
+            type="button"
+            onClick={() => {
+              resetListScroll();
+              setDiff(null);
+              setLocalScopeOpen(false);
+              setMode((m) => (m === "discussions" ? "changes" : "discussions"));
+            }}
+            aria-pressed={mode === "discussions"}
+            className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
+              mode === "discussions" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
+            }`}
+            title={t("GitHub Discussions", "GitHub Discussions")}
+          >
+            {t("讨论", "Discussions")}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -690,6 +735,10 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
         </div>
       ) : mode === "prs" && forgeEnabled ? (
         <PullRequestsPanel cwd={repoRoot || cwd} active={active} sessionId={sessionId} onQuoted={onQuoted} />
+      ) : mode === "issues" && forgeEnabled ? (
+        <IssuesPanel cwd={repoRoot || cwd} active={active} sessionId={sessionId} onQuoted={onQuoted} />
+      ) : mode === "discussions" && githubEnabled ? (
+        <DiscussionsPanel cwd={repoRoot || cwd} active={active} sessionId={sessionId} onQuoted={onQuoted} />
       ) : diff || diffLoading || diffError ? (
         <div className="flex min-h-0 flex-1 flex-col">
           {diffLoading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取差异…", "Loading diff…")}</p>}
@@ -886,7 +935,7 @@ function GitPanelBody({ cwd, active, sessionId, onQuoted, viewWorktree, onViewWo
         </>
       )}
 
-      {repo && !diff && mode !== "worktrees" && mode !== "prs" && (
+      {repo && !diff && mode !== "worktrees" && mode !== "prs" && mode !== "issues" && mode !== "discussions" && (
         <div className="shrink-0 border-t border-line px-2 py-1.5 pointer-coarse:py-2">
           <div className="flex items-center gap-1.5">
             <IconGitBranch size={13} className="shrink-0 text-muted pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />

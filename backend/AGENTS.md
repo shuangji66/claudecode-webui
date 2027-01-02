@@ -43,7 +43,7 @@ internal/attachstore  附件字节：内容寻址（sha256）+ 按草稿键记�
 internal/fsapi       工作区内文件树/文本预览/原始字节（路径围栏 + 符号链接校验）
 internal/gitctl      Git 面板后端：repos/status/diff/stage/commit/log/branch/pull/push/sync
 internal/clitool     托管 gh / glab / lark-cli / dws / wecom-cli 安装、版本与配置目录（只调 InstalledPath 的二进制）
-internal/forge       GitHub PR / GitLab MR 适配（只调托管 CLI，不查 PATH）
+internal/forge       GitHub / GitLab 的 PR/MR、Issue 与 GitHub Discussions 适配（只调托管 CLI，不查 PATH）
 internal/bot         IM 机器人（飞书 / 钉钉 / QQ / Telegram / 微信，凭据判定与媒体收发）
 internal/timeline    时间线与任务树（schedule 等配套域见根 AGENTS 坑库索引）
 internal/terminal    Linux PTY 会话（/dev/ptmx + ioctl，零依赖）

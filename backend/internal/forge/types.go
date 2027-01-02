@@ -20,12 +20,18 @@ type Service struct {
 	Glab  *clitool.Manager
 	Proxy func() string
 
-	mu          sync.Mutex
-	snapCache   map[string]snapCacheEntry
-	diffCache   map[string]diffCacheEntry
-	cmtCache    map[string]cmtCacheEntry
-	viewerCache map[string]viewerCacheEntry
-	authCache   map[string]authStatusCacheEntry
+	mu             sync.Mutex
+	snapCache      map[string]snapCacheEntry
+	diffCache      map[string]diffCacheEntry
+	cmtCache       map[string]cmtCacheEntry
+	viewerCache    map[string]viewerCacheEntry
+	authCache      map[string]authStatusCacheEntry
+	issueListCache map[string]issueListCacheEntry
+	issueCache     map[string]issueDetailCacheEntry
+	issueCmtCache  map[string]issueCommentsCacheEntry
+	discListCache  map[string]discussionListCacheEntry
+	discCache      map[string]discussionDetailCacheEntry
+	discCmtCache   map[string]discussionCommentsCacheEntry
 }
 
 type snapCacheEntry struct {
@@ -53,11 +59,17 @@ type viewerCacheEntry struct {
 func NewService(gh, glab *clitool.Manager) *Service {
 	return &Service{
 		GH: gh, Glab: glab,
-		snapCache:   make(map[string]snapCacheEntry),
-		diffCache:   make(map[string]diffCacheEntry),
-		cmtCache:    make(map[string]cmtCacheEntry),
-		authCache:   make(map[string]authStatusCacheEntry),
-		viewerCache: make(map[string]viewerCacheEntry),
+		snapCache:      make(map[string]snapCacheEntry),
+		diffCache:      make(map[string]diffCacheEntry),
+		cmtCache:       make(map[string]cmtCacheEntry),
+		authCache:      make(map[string]authStatusCacheEntry),
+		viewerCache:    make(map[string]viewerCacheEntry),
+		issueListCache: make(map[string]issueListCacheEntry),
+		issueCache:     make(map[string]issueDetailCacheEntry),
+		issueCmtCache:  make(map[string]issueCommentsCacheEntry),
+		discListCache:  make(map[string]discussionListCacheEntry),
+		discCache:      make(map[string]discussionDetailCacheEntry),
+		discCmtCache:   make(map[string]discussionCommentsCacheEntry),
 	}
 }
 

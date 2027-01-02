@@ -331,6 +331,154 @@ export function fetchForgePulls(
   return apiFetch(`/api/forge/pulls?${q.toString()}`);
 }
 
+/* ------------------------------------------------------------------ issues */
+
+export interface IssueRef {
+  forge: "github" | "gitlab" | string;
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  url: string;
+}
+
+export interface IssueListItem {
+  ref: IssueRef;
+  title: string;
+  state: string;
+  author?: string;
+  labels?: string[];
+  updated_at?: string;
+}
+
+export interface IssueDetail {
+  ref: IssueRef;
+  title: string;
+  body?: string;
+  state: string;
+  author?: string;
+  labels?: string[];
+  assignees?: string[];
+  created_at?: string;
+  updated_at?: string;
+  closed_at?: string;
+  fetched_at: string;
+}
+
+export interface IssueCommentItem {
+  author: string;
+  body: string;
+  url?: string;
+  created_at?: string;
+}
+
+export type IssueStateFilter = "open" | "closed" | "all";
+
+export function fetchForgeIssues(
+  cwd: string,
+  state: IssueStateFilter,
+  refresh = false,
+): Promise<{
+  repo: { forge: string; host: string; owner: string; name: string } | null;
+  issues: IssueListItem[];
+  disabled?: boolean;
+  error: string;
+}> {
+  const q = new URLSearchParams({ cwd, state });
+  if (refresh) q.set("refresh", "1");
+  return apiFetch(`/api/forge/issues?${q.toString()}`);
+}
+
+export function fetchIssue(ref: IssueRef, refresh = false): Promise<IssueDetail> {
+  return apiFetch<IssueDetail>(`/api/forge/issue?url=${encodeURIComponent(ref.url)}${refresh ? "&refresh=1" : ""}`);
+}
+
+export function fetchIssueComments(ref: IssueRef, refresh = false): Promise<{ comments: IssueCommentItem[] }> {
+  return apiFetch<{ comments: IssueCommentItem[] }>(
+    `/api/forge/issue/comments?url=${encodeURIComponent(ref.url)}${refresh ? "&refresh=1" : ""}`,
+  );
+}
+
+/* ------------------------------------------------------------ discussions */
+
+export interface DiscussionRef {
+  forge: "github" | string;
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  url: string;
+}
+
+export interface DiscussionListItem {
+  ref: DiscussionRef;
+  title: string;
+  state: string;
+  category?: string;
+  author?: string;
+  answered?: boolean;
+  labels?: string[];
+  updated_at?: string;
+}
+
+export interface DiscussionDetail {
+  ref: DiscussionRef;
+  title: string;
+  body?: string;
+  state: string;
+  category?: string;
+  author?: string;
+  labels?: string[];
+  answered?: boolean;
+  answer_chosen_at?: string;
+  answer_chosen_by?: string;
+  created_at?: string;
+  updated_at?: string;
+  closed_at?: string;
+  fetched_at: string;
+}
+
+export interface DiscussionCommentItem {
+  id?: string;
+  author: string;
+  body: string;
+  url?: string;
+  created_at?: string;
+  is_answer?: boolean;
+  replies?: DiscussionCommentItem[];
+  replies_total_count?: number;
+}
+
+export type DiscussionStateFilter = IssueStateFilter;
+
+export function fetchForgeDiscussions(
+  cwd: string,
+  state: DiscussionStateFilter,
+  refresh = false,
+): Promise<{
+  repo: { forge: string; host: string; owner: string; name: string } | null;
+  discussions: DiscussionListItem[];
+  disabled: boolean;
+  error: string;
+}> {
+  const q = new URLSearchParams({ cwd, state });
+  if (refresh) q.set("refresh", "1");
+  return apiFetch(`/api/forge/discussions?${q.toString()}`);
+}
+
+export function fetchDiscussion(ref: DiscussionRef, refresh = false): Promise<DiscussionDetail> {
+  return apiFetch<DiscussionDetail>(`/api/forge/discussion?url=${encodeURIComponent(ref.url)}${refresh ? "&refresh=1" : ""}`);
+}
+
+export function fetchDiscussionComments(
+  ref: DiscussionRef,
+  refresh = false,
+): Promise<{ comments: DiscussionCommentItem[]; total?: number }> {
+  return apiFetch<{ comments: DiscussionCommentItem[]; total?: number }>(
+    `/api/forge/discussion/comments?url=${encodeURIComponent(ref.url)}${refresh ? "&refresh=1" : ""}`,
+  );
+}
+
 export function trackForgePR(cwd: string, url: string, sessionId = ""): Promise<{ ok: boolean; ref: PRRef }> {
   return apiFetch("/api/forge/pulls/track", {
     method: "POST",

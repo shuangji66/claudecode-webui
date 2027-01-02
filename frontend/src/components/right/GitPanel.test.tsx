@@ -974,3 +974,53 @@ describe("GitPanel PR/MR 标签显隐", () => {
     expect(screen.getByRole("button", { name: /变更/ })).toHaveAttribute("aria-pressed", "true");
   });
 });
+
+describe("GitPanel 议题标签显隐", () => {
+  it("GitHub 与 GitLab 开关都关闭时隐藏议题标签；开启任一开关后显示；关闭开关时从议题退回变更", async () => {
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: false },
+    }));
+    const { unmount } = render(<GitPanel cwd={CWD} active />);
+    await screen.findByRole("button", { name: "工作树" });
+    expect(screen.queryByRole("button", { name: "议题" })).toBeNull();
+    unmount();
+
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: true, gitlab_enabled: false },
+    }));
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: "议题" }));
+    expect(screen.getByRole("button", { name: "议题" })).toHaveAttribute("aria-pressed", "true");
+
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: false },
+    }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "议题" })).toBeNull());
+    expect(screen.getByRole("button", { name: /变更/ })).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("GitPanel 讨论标签仅随 GitHub 开关显示", () => {
+  it("只开 GitLab 时隐藏讨论；开 GitHub 后显示；关闭 GitHub 时从讨论退回变更", async () => {
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: true },
+    }));
+    const { unmount } = render(<GitPanel cwd={CWD} active />);
+    await screen.findByRole("button", { name: "工作树" });
+    expect(screen.queryByRole("button", { name: "讨论" })).toBeNull();
+    unmount();
+
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: true, gitlab_enabled: true },
+    }));
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: "讨论" }));
+    expect(screen.getByRole("button", { name: "讨论" })).toHaveAttribute("aria-pressed", "true");
+
+    useAppStore.setState((s) => ({
+      settings: { ...(s.settings as NonNullable<typeof s.settings>), github_enabled: false, gitlab_enabled: true },
+    }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "讨论" })).toBeNull());
+    expect(screen.getByRole("button", { name: /变更/ })).toHaveAttribute("aria-pressed", "true");
+  });
+});
