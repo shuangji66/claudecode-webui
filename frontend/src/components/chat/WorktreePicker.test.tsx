@@ -47,7 +47,9 @@ describe("WorktreePicker 勾选与缓存", () => {
 
     expect(useAppStore.getState().newChatWorktree).toEqual({ branch: "", from: "refs/heads/main" });
     expect(readWorktreeDraft("/repo")).toEqual({ branch: "", from: "refs/heads/main" });
-    expect(screen.getByRole("button", { name: "基于 main" })).toBeTruthy();
+    const trigger = screen.getByRole("button", { name: "基于 main" });
+    // 开关在前、依赖它的基准分支选择器在后。
+    expect(checkbox.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("缓存里的基准分支已不存在时回落到当前分支并更新缓存", async () => {

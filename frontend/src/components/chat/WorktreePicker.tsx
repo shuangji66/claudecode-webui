@@ -214,41 +214,6 @@ export function WorktreePicker({ disabled = false }: { disabled?: boolean }) {
 
   return (
     <div className="flex w-full flex-wrap items-center gap-1.5">
-      {checked && value && (
-        <>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={(e) => {
-              const el = e.currentTarget;
-              if (anchor === el) {
-                closeMenu();
-                return;
-              }
-              setQuery("");
-              setAnchor(el);
-            }}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            title={triggerTitle}
-            className="flex max-w-full items-center gap-1.5 rounded-full bg-panel-strong/70 px-2.5 py-1 text-[11.5px] text-ink-2 hover:bg-panel-strong disabled:opacity-40"
-          >
-            {value.branch ? (
-              <>
-                <span className="max-w-[9rem] truncate font-mono text-ink">{value.branch}</span>
-                <span className="max-w-[9rem] truncate text-muted">· {baseText}</span>
-              </>
-            ) : (
-              <span className="max-w-[12rem] truncate">{baseText}</span>
-            )}
-            <IconChevronDown
-              size={11}
-              className={`shrink-0 text-faint transition-transform ${open ? "rotate-180" : ""}`}
-            />
-          </button>
-        </>
-      )}
-
       <label
         className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] select-none ${
           disabled ? "opacity-40" : "cursor-pointer"
@@ -268,6 +233,39 @@ export function WorktreePicker({ disabled = false }: { disabled?: boolean }) {
         <IconGitBranch size={12} className="shrink-0" />
         <span>{t("独立工作树", "Separate worktree")}</span>
       </label>
+
+      {checked && value && (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={(e) => {
+            const el = e.currentTarget;
+            if (anchor === el) {
+              closeMenu();
+              return;
+            }
+            setQuery("");
+            setAnchor(el);
+          }}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          title={triggerTitle}
+          className="flex max-w-full items-center gap-1.5 rounded-full bg-panel-strong/70 px-2.5 py-1 text-[11.5px] text-ink-2 hover:bg-panel-strong disabled:opacity-40"
+        >
+          {value.branch ? (
+            <>
+              <span className="max-w-[9rem] truncate font-mono text-ink">{value.branch}</span>
+              <span className="max-w-[9rem] truncate text-muted">· {baseText}</span>
+            </>
+          ) : (
+            <span className="max-w-[12rem] truncate">{baseText}</span>
+          )}
+          <IconChevronDown
+            size={11}
+            className={`shrink-0 text-faint transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+      )}
 
       {checked && value && (
         <WorktreeBranchDialog
