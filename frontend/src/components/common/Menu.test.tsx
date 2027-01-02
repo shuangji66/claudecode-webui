@@ -180,17 +180,19 @@ describe("menuHeight", () => {
       { group: undefined },
       { group: undefined },
     ];
-    expect(menuHeight(items)).toBe(8 * 30 + 3 * 23 + 8);
+    expect(menuHeight(items)).toBe(8 * 30 + 3 * 23 + 10);
   });
 
-  it("同一分组只在第一项前多一行，空菜单只有内边距", () => {
-    expect(menuHeight([])).toBe(8);
-    expect(menuHeight([{ group: "a" }, { group: "a" }])).toBe(30 * 2 + 23 + 8);
+  it("同一分组只在第一项前多一行，空菜单只有内边距与边框", () => {
+    expect(menuHeight([])).toBe(10);
+    expect(menuHeight([{ group: "a" }, { group: "a" }])).toBe(30 * 2 + 23 + 10);
   });
 
-  it("带 meta 的两行项按 44px 估算", () => {
-    // 子代理列表：标题一行 + 类型一行。按 30 算会让下沿被裁、或凭空多一条滚动条。
-    expect(menuHeight([{ group: undefined }, { group: undefined, meta: "Explore" }])).toBe(30 + 44 + 8);
+  it("带 meta 的两行项按 45px 估算（含边框，不再被裁出滚动条）", () => {
+    // 子代理列表 / 模式选择器：标题一行 + 类型一行。按 30 或 44 算会让下沿被裁、
+    // 凭空多一条滚动条（模式选择器的 3 项正好差约 3px）。
+    expect(menuHeight([{ group: undefined }, { group: undefined, meta: "Explore" }])).toBe(30 + 45 + 10);
+    expect(menuHeight([{ meta: "a" }, { meta: "b" }, { meta: "c" }])).toBe(3 * 45 + 10);
   });
 });
 

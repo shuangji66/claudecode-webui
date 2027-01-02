@@ -448,20 +448,23 @@ export function toggleAnchor(current: HTMLElement | null, next: HTMLElement): HT
 /**
  * 菜单的估算高度（用于决定向下/向上展开，以及给出的 maxHeight）。
  *
- * 必须把分组标题算进去：漏算时估算比真实内容矮，maxHeight 会把菜单裁出一条
- * 滚动条——「空间明明够却在滚」就是这个估算漏掉 group 的结果。行高按
- * `py-1.5 + 11.5px 字`（≈28px）与 `pt-1.5 + 10px 字 + pb-0.5`（≈23px）取整数。
+ * 必须把分组标题和面板边框算进去：漏算时估算比真实内容矮，maxHeight 会把菜单裁出
+ * 一条滚动条——「空间明明够却在滚」就是这个估算漏掉项的结果。行高按
+ * `py-1.5 + 11.5px 字 × 1.5 行高`（29.25px）与
+ * `py-1.5 + 11.5px×1.5 + 10px×1.5`（44.25px）向上取整，
+ * 分组标题 `pt-1.5 + 10px×1.5 + pb-0.5`（23px 精确），再算 `p-1`（8px）与边框（2px）。
+ * 两行项按 44 估会差 0.25px/项，3 项叠加就被裁出滚动条（模式选择器踩过）。
  */
 export function menuHeight(items: Pick<MenuItem, "group" | "meta">[]): number {
   const ITEM_H = 30;
-  // 带 meta 的两行项：py-1.5 + 11.5px 主行 + 10px 次行 ≈ 44px。
-  const ITEM_META_H = 44;
+  // 带 meta 的两行项：py-1.5 + 11.5px 主行 + 10px 次行 ≈ 44.25px，向上取 45。
+  const ITEM_META_H = 45;
   const GROUP_H = 23;
   const rows = items.reduce(
     (h, item, i) => h + (item.meta ? ITEM_META_H : ITEM_H) + (item.group && item.group !== items[i - 1]?.group ? GROUP_H : 0),
     0,
   );
-  return rows + 8; // 面板 p-1 的上下内边距
+  return rows + 10; // 面板 p-1 的上下内边距（8） + border 上下（2）
 }
 
 /**
