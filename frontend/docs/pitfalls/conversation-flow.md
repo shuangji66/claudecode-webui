@@ -329,6 +329,15 @@
     里的 `SKIP_SELECTION_FOCUS_TAG` **不能删**：这一档只该换内容，用户没有表达过
     「我要打字」。需要焦点的地方都是显式的（`Mod+Alt+E`、插入引用之后、点输入框），
     走 `ComposerEditorHandle.focus()`，那条路不带这个标签。
+    **光有它还不够**：Chromium / WebKit 把 DOM Selection 设进 contenteditable 时，
+    浏览器自己就会把焦点移进去（不经过 `rootElement.focus()`）。切对话时重建把选区
+    建在正文末尾，提交时 `$updateDOMSelection` 一设 DOM 选区就把焦点吸进输入框，
+    手机上软键盘自己弹起来、桌面切完对话光标已经在输入框里（实测 Playwright 复现）。
+    所以未聚焦时的重建必须再带 `skip-dom-selection`（`ComposerEditor` 的
+    `rebuildUpdateTags(focused)`：只有本来就在聚焦中的重建——`applyDraft` / 斜杠命令
+    等程序化替换——才更新 DOM 选区，光标才跟得上）。首帧恢复草稿同理：`InitialContent`
+    若在 `setRootElement` 之前执行（那时根元素还没挂上）不能建选区，否则挂载根元素
+    那次提交会把选区设进 DOM、冷启动带着草稿直接弹键盘。
     改这一处时两边都要试：切对话不弹键盘 **且** 快捷键仍能聚焦。
     **移动端输入框聚焦时，点输入卡上的其它按钮也必须不丢焦点、不收软键盘，且一次就触发**：
     不能用「点完按钮再把焦点抢回输入框」来补（键盘已经收起又弹起，闪一下半屏）。统一走

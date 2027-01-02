@@ -54,6 +54,7 @@ import {
   KEY_DOWN_COMMAND,
   PASTE_COMMAND,
   PASTE_TAG,
+  SKIP_DOM_SELECTION_TAG,
   SKIP_SELECTION_FOCUS_TAG,
   SKIP_SCROLL_INTO_VIEW_TAG,
   $addUpdateTag,
@@ -182,7 +183,7 @@ export function $readBlocks(): ComposerBlock[] {
  * **按 `para` 段号分组**：同一段号里的块（正文 / 引用 / 正文）按顺序追加进**同一个**
  * 段落，引用就还是行内的、与文字同一行。没有段号的老草稿退回「一块一段」。
  */
-export function $applyBlocks(value: ComposerValue): void {
+export function $applyBlocks(value: ComposerValue, withSelection = true): void {
   const root = $getRoot();
   root.clear();
   const blocks = value.blocks.length > 0 ? value.blocks : [];
@@ -192,10 +193,12 @@ export function $applyBlocks(value: ComposerValue): void {
     // 空段落；它的文本是空串，不参与 `$readBlocks` 的投影。
     const paragraph = $createParagraphNode();
     root.append(paragraph);
-    const selection = $createRangeSelection();
-    selection.anchor.set(paragraph.getKey(), 0, "element");
-    selection.focus.set(paragraph.getKey(), 0, "element");
-    $setSelection(selection);
+    if (withSelection) {
+      const selection = $createRangeSelection();
+      selection.anchor.set(paragraph.getKey(), 0, "element");
+      selection.focus.set(paragraph.getKey(), 0, "element");
+      $setSelection(selection);
+    }
     return;
   }
   // 段号 → 段落。同一段的块共享它；没有段号的块各起一段。
@@ -219,6 +222,12 @@ export function $applyBlocks(value: ComposerValue): void {
   // **在树内就把选区建好**（最后一个段落的末尾）：重建之后的另一次 update 里设选区
   // 会被 Lexical 的规范化吃掉（实测 `getCaret()` 读回 0）。这里建在同一个 update 的
   // 同一个状态里，提交时选区与内容一起落定。
+  //
+  // `withSelection=false` 只用于**根节点还没挂上**的首帧恢复：带选区提交时
+  // `setRootElement` 会把 DOM Selection 设进 contenteditable，未聚焦的浏览器
+  // （Chromium / WebKit）会把焦点一并吸进去（冷启动带着草稿直接弹键盘）。
+  // 没有选区时这次提交不碰 DOM，后续聚焦 / 首次交互再按常规落光标。
+  if (!withSelection) return;
   const last = root.getLastChild();
   if (last !== null && $isElementNode(last)) {
     const selection = $createRangeSelection();
@@ -234,6 +243,33 @@ export function $applyBlocks(value: ComposerValue): void {
     }
     $setSelection(selection);
   }
+}
+
+/**
+ * 外部整份重建（切对话 / 首帧恢复草稿）的 update 标签。
+ *
+ * **未聚焦时必须带 `skip-dom-selection`**：只在 `skip-selection-focus` 里拦掉
+ * Lexical 自己的 `rootElement.focus()` 不够——Chromium / WebKit 把 DOM Selection
+ * 设进 contenteditable 时，浏览器本身就会把焦点移到那个可编辑区（实测点侧栏切对话、
+ * 刷新恢复草稿都会把焦点抢进输入框、手机上弹出软键盘）。`SKIP_DOM_SELECTION_TAG`
+ * 让这次 update 完全不碰 DOM 选区（编辑器内部的选区仍由 `$applyBlocks` 建好，
+ * 下次聚焦后 Lexical 会按它同步）。
+ *
+ * 已聚焦时**不能**跳 DOM 选区：`applyDraft` / 斜杠命令等程序化替换会先
+ * `handle.focus()` 再重建，光标要求跟着落到新内容里（`@` 补全靠选区判断 token）。
+ */
+export function rebuildUpdateTags(focused: boolean): string[] {
+  const tags: string[] = [HISTORY_MERGE_TAG, SKIP_SELECTION_FOCUS_TAG];
+  if (!focused) tags.push(SKIP_DOM_SELECTION_TAG);
+  return tags;
+}
+
+/** 焦点此刻是否在编辑器根节点内。 */
+function editorHasFocus(editor: LexicalEditor): boolean {
+  const root = editor.getRootElement();
+  if (root === null) return false;
+  const active = root.ownerDocument.activeElement;
+  return active !== null && root.contains(active);
 }
 
 /**
@@ -537,6 +573,8 @@ function Bridge({
     if (revision === revisionRef.current) return;
     revisionRef.current = revision;
     applying.current = true;
+    // 重建前先记下焦点是否在编辑器里（见 rebuildUpdateTags 的说明）。
+    const focused = editorHasFocus(editor);
     // 光标由 `$applyBlocks` 在树内建好（新内容末尾）。以前这里先记下「重建前的
     // 光标」再在另一次 update 里落回去，但那次 update 的选区会被 Lexical 的规范化
     // 吃掉（实测读回 0 或旧长度）——`@` 补全据此判 token，进入目录后查不到
@@ -558,7 +596,11 @@ function Bridge({
       // 这一档要的只是**换内容**，用户没有表达过「我要打字」，不该由重建替他决定。
       // 需要焦点的地方都是显式的（`Mod+Alt+E`、插入引用之后、点输入框），走
       // `ComposerEditorHandle.focus()`，那条路不带这个标签。
-      { tag: ["history-merge", SKIP_SELECTION_FOCUS_TAG], discrete: true },
+      //
+      // **未聚焦时还必须带 `skip-dom-selection`**：即使拦住了显式 focus，浏览器也会
+      // 因为这次 update 设置了 DOM Selection 而把焦点吸进 contenteditable（见
+      // rebuildUpdateTags）。聚焦中的重建（程序化替换）仍走 DOM 选区更新，光标才跟得上。
+      { tag: rebuildUpdateTags(focused), discrete: true },
     );
     applying.current = false;
     // 重建之后再上报一次光标：`applying` 期间所有上报都被挡掉了，外面那个 `caret`
@@ -1091,7 +1133,19 @@ function InitialContent({ initial }: { initial: ComposerValue }) {
     if (done.current) return;
     done.current = true;
     if (initial.blocks.length === 0) return;
-    editor.update(() => $applyBlocks(initial), { tag: "history-merge", discrete: true });
+    // 首帧恢复草稿同样不能碰 DOM 选区：未聚焦时 Chromium / WebKit 会因设置 DOM
+    // Selection 把焦点吸进输入框（冷启动带着草稿直接弹软键盘）。
+    //
+    // **根节点尚未挂上时不建选区**：React 提交阶段这个 layout effect 可能先于
+    // `ContentEditable` 的 ref（`setRootElement`）执行，带选区的 pending state 会在
+    // 挂载根节点那次提交里被 `$updateDOMSelection` 设进 DOM → 浏览器吸走焦点
+    // （实测：刷新恢复草稿直接把光标放进输入框）。此时省掉选区，等挂载后的 revision
+    // 重建或用户首次点击再落光标。
+    const hasRoot = editor.getRootElement() !== null;
+    editor.update(() => $applyBlocks(initial, hasRoot), {
+      tag: rebuildUpdateTags(hasRoot && editorHasFocus(editor)),
+      discrete: true,
+    });
   }, [editor, initial]);
   return null;
 }

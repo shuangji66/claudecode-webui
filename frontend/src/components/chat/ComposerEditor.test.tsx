@@ -11,7 +11,12 @@
 import { describe, expect, it } from "vitest";
 import { act, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
-import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import {
+  HISTORY_MERGE_TAG,
+  SKIP_DOM_SELECTION_TAG,
+  SKIP_SELECTION_FOCUS_TAG,
+} from "lexical";
+import { ComposerEditor, rebuildUpdateTags, type ComposerEditorHandle } from "./ComposerEditor";
 import type { ComposerBlock } from "../../lib/composerValue";
 
 function setup(initialText = "") {
@@ -241,6 +246,33 @@ function placeDomCaretAtEnd(el: HTMLElement): void {
   // 同步触发一次 selectionchange，让 Lexical 把选区收进 EditorState。
   document.dispatchEvent(new Event("selectionchange"));
 }
+
+describe("ComposerEditor 外部重建的焦点策略", () => {
+  // Chromium / WebKit 把 DOM Selection 设进 contenteditable 时会顺带把焦点移进去，
+  // 即使没调 `rootElement.focus()`。只带 `SKIP_SELECTION_FOCUS_TAG` 拦不住这一步：
+  // 切对话 / 首帧恢复草稿时未聚焦，必须连 DOM 选区一起跳过。
+  it("未聚焦的重建带 skip-dom-selection，不把焦点吸进输入框", () => {
+    const tags = rebuildUpdateTags(false);
+    expect(tags).toContain(HISTORY_MERGE_TAG);
+    expect(tags).toContain(SKIP_SELECTION_FOCUS_TAG);
+    expect(tags).toContain(SKIP_DOM_SELECTION_TAG);
+  });
+
+  // 已聚焦时的重建（`applyDraft`、斜杠命令等程序化替换）不能跳 DOM 选区：
+  // 光标要跟着落到新内容末尾，`@` 补全靠编辑器选区判断 token。
+  it("聚焦中的重建不跳 DOM 选区，光标仍随新内容更新", () => {
+    const tags = rebuildUpdateTags(true);
+    expect(tags).toContain(HISTORY_MERGE_TAG);
+    expect(tags).toContain(SKIP_SELECTION_FOCUS_TAG);
+    expect(tags).not.toContain(SKIP_DOM_SELECTION_TAG);
+  });
+
+  it("首帧恢复草稿不自动聚焦输入框，内容照常铺好", () => {
+    const { ed, container } = setupFromBlocks([{ kind: "text", text: "冷启动草稿" }]);
+    expect(ed.getText()).toBe("冷启动草稿");
+    expect(document.activeElement).not.toBe(container.querySelector('[role="textbox"]'));
+  });
+});
 
 describe("ComposerEditor 纯文本约束（不加粗等富文本格式）", () => {
   it("Ctrl/Cmd + B / I / U 都不产生加粗、斜体、下划线节点", async () => {
