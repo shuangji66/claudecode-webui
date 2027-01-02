@@ -14,11 +14,14 @@ import {
 } from "./sidebarFeatures";
 
 const KEY = "ccweb-sidebar-feature-hidden";
+const MIGRATION_KEY = "ccweb-sidebar-feature-webhook-hidden-v1";
 
 describe("侧栏功能区偏好", () => {
   beforeEach(() => {
     localStorage.clear();
     resetHiddenFeaturesCache();
+    // 默认认为 webhook 迁移已经做过；迁移用例自己删掉这个标记。
+    localStorage.setItem(MIGRATION_KEY, "1");
   });
 
   // 首次安装只收起低频的四项；用户一改偏好（盘上有键，哪怕是 []）就完全按他的来。
@@ -71,11 +74,40 @@ describe("侧栏功能区偏好", () => {
   });
 
   // 默认名单只对「盘上没有键」生效。升级之后老用户盘上有键（可能不含 bots），
-  // 不能被新默认名单盖掉——那会把他手动固定的入口又收起来。
-  it("盘上已有名单时不再套默认收起", () => {
+  // 不能被新默认名单盖掉——那会把他手动固定的入口又收起来；只会迁移性地补收
+  // 一次 webhook。
+  it("盘上已有名单时不再套默认收起，只一次性补收 webhook", () => {
+    localStorage.removeItem(MIGRATION_KEY);
     localStorage.setItem(KEY, JSON.stringify(["usage"]));
-    expect([...loadHiddenFeatures()]).toEqual(["usage"]);
-    expect([...loadHiddenFeatures()]).not.toContain("bots");
+    const hidden = [...loadHiddenFeatures()];
+    expect(hidden).toContain("usage");
+    expect(hidden).toContain("webhooks");
+    expect(hidden).not.toContain("bots");
+    expect(localStorage.getItem(MIGRATION_KEY)).toBe("1");
+  });
+
+  it("老用户把 webhook 固定回来后不会被再次收回", () => {
+    localStorage.removeItem(MIGRATION_KEY);
+    localStorage.setItem(KEY, JSON.stringify(["usage"]));
+    resetHiddenFeaturesCache();
+    expect([...loadHiddenFeatures()]).toContain("webhooks");
+
+    // 用户取消固定：从隐藏名单里删掉 webhooks 并落盘。
+    saveHiddenFeatures(["usage"]);
+    resetHiddenFeaturesCache();
+    const after = [...loadHiddenFeatures()];
+    expect(after).toEqual(["usage"]);
+    expect(after).not.toContain("webhooks");
+  });
+
+  it("新用户把 webhook 固定回来后刷新不会被再次收回", () => {
+    localStorage.removeItem(MIGRATION_KEY);
+    resetHiddenFeaturesCache();
+    expect(hiddenFeaturesSnapshot().has("webhooks")).toBe(true);
+
+    toggleHiddenFeature("webhooks");
+    resetHiddenFeaturesCache();
+    expect(hiddenFeaturesSnapshot().has("webhooks")).toBe(false);
   });
 
   // 侧栏同时存在两个实例（桌面常驻 + 移动端抽屉）：偏好必须共享，
