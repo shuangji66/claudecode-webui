@@ -231,12 +231,18 @@ func (s *Server) sendQueuedItem(sid string, item queueprompt.Item, steer bool) e
 	s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
 	interjected := steer && (sess.State() == session.StateBusy || sess.State() == session.StateStarting)
 	var promptID string
+	var runID string
+	var runStarted bool
+	// 已有运行（插话）时 prepareWebhookRun 沿用原 runID、不报 started；新运行
+	// 写完 stdin 失败由 cancelWebhookRun 撤销，所以这里统一先登记。
+	runID, runStarted = s.prepareWebhookRun(sess.CurrentID())
 	if interjected {
 		promptID, err = sess.PromptInterjectID(item.Text, atts)
 	} else {
 		promptID, err = sess.PromptWithAttachmentsID(item.Text, atts)
 	}
 	if err != nil {
+		s.cancelWebhookRun(sess.CurrentID(), runID, runStarted)
 		return err
 	}
 	// 没人亲手在浏览器里点「发」，气泡靠 prompt.echo 广播（先发气泡再做磁盘 touch）。
@@ -244,6 +250,7 @@ func (s *Server) sendQueuedItem(sid string, item queueprompt.Item, steer bool) e
 	echo.ID = promptID
 	echo.At = time.Now().UnixMilli()
 	s.broadcastPromptEcho(sess, echo)
+	s.noteWebhookUserMessage(sess, promptID, item.Text, atts, "queue", interjected, runID, runStarted)
 	if info, ok := s.conversationInfo(sid); ok {
 		created := s.touchConversation(info)
 		s.noteConversationMessage(info.ID, time.Now())

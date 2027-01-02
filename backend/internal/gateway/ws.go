@@ -609,17 +609,28 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		// priority=now 是「插话」：立刻写进 stdin 并要求 CLI 在当前回合读到它。
 		// 只认这一个值——别的取值语义（later）前端用不到，静默降级会骗人。
 		var promptID string
+		var runID string
+		var runStarted bool
 		switch cmd.Priority {
 		case "":
 			// 写 stdin 之前拍一份仓库基线：轮末改动卡据此算「这一轮改了哪些文件」，
 			// 把 Bash / 子代理 / MCP 的改动也算进去（见 turn_changes.go）。
 			s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
+			// Webhook 运行登记必须在 Prompt 之前：session.prompt 会先同步广播
+			// state=busy，晚登记会被 observer 当成一次没有 prompt 的新运行。
+			runID, runStarted = s.prepareWebhookRun(sess.CurrentID())
 			promptID, err = sess.PromptWithAttachmentsUUID(cmd.Text, atts, cmd.UUID)
 		case "now":
+			// 插话也要先登记：已有运行会沿用原 run；空闲时 priority=now 实际是
+			// 新开一轮，不登记就会靠 observer 的合成 run 兜底且写失败留下孤儿。
+			runID, runStarted = s.prepareWebhookRun(sess.CurrentID())
 			promptID, err = sess.PromptInterjectUUID(cmd.Text, atts, cmd.UUID)
 		default:
 			s.sendError(c, fmt.Sprintf("未知的 priority %q（只支持 now）", cmd.Priority))
 			return
+		}
+		if err != nil {
+			s.cancelWebhookRun(sess.CurrentID(), runID, runStarted)
 		}
 		if err == nil {
 			// 广播必须**先于**下面所有记账工作（touchConversation 会读改写整个
@@ -634,6 +645,7 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			echo.ID = promptID
 			echo.At = time.Now().UnixMilli()
 			s.broadcastPromptEcho(sess, echo)
+			s.noteWebhookUserMessage(sess, promptID, cmd.Text, atts, "web", cmd.Priority == "now", runID, runStarted)
 			// 首条消息把对话落进持久化列表；**只有用户真的发话才推进列表时间**
 			// （打开对话不算，见 `noteConversationMessage`）。
 			if info, ok := s.conversationInfo(id); ok {

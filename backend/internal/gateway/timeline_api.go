@@ -241,15 +241,21 @@ func (s *Server) deliverTimelinePrompt(id, text string) error {
 	s.NoteTurnStart(sess.CurrentID(), sess.CurrentCwd())
 	var promptID string
 	interjected := sess.State() == session.StateBusy
+	var runID string
+	var runStarted bool
+	// 与网页发消息同一条路径：已有运行（插话）沿用原 runID，新运行写失败即撤销。
+	runID, runStarted = s.prepareWebhookRun(sess.CurrentID())
 	if interjected {
 		promptID, err = sess.PromptInterjectID(text, nil)
 	} else {
 		promptID, err = sess.PromptID(text)
 	}
 	if err != nil {
+		s.cancelWebhookRun(sess.CurrentID(), runID, runStarted)
 		return err
 	}
 	s.broadcastPromptEchoText(sess, text, promptID, nil, interjected)
+	s.noteWebhookUserMessage(sess, promptID, text, nil, "timeline", interjected, runID, runStarted)
 	if info, ok := s.conversationInfo(id); ok {
 		s.touchConversation(info)
 	}

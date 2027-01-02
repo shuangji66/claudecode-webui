@@ -132,6 +132,17 @@ export function IconSettings(props: Props) {
   );
 }
 
+/** Webhook：两条相扣的链环，代表把事件推送到外部地址。 */
+export function IconWebhook(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M9.5 14.5 14.5 9.5" />
+      <path d="M7.8 12.2 5.6 14.4a3 3 0 0 0 4.2 4.2l2.2-2.2" />
+      <path d="M16.2 11.8l2.2-2.2a3 3 0 0 0-4.2-4.2l-2.2 2.2" />
+    </Svg>
+  );
+}
+
 export function IconSend(props: Props) {
   return (
     <Svg {...props}>
