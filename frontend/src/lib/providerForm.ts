@@ -260,6 +260,47 @@ export function buildProviderPatches(forms: ProviderForm[]): ProviderPatch[] {
   });
 }
 
+/**
+ * 用选择弹窗的勾选结果更新提供商的模型列表（对齐 DSH 的「更新列表」）。
+ *
+ * 勾选的模型就是新的模型列表：
+ * - 目录里**取消勾选**的已添加模型被移除（连同它的元数据）；
+ * - 目录本次**没列出**的已添加模型保持不变（手动添加的，或网关这次没返回的）；
+ * - 已保留的模型保持原顺序与用户填过的元数据，缺的字段用目录种子补齐；
+ * - 新勾选的模型按目录顺序追加，元数据用种子预填（缺图片能力时按支持处理）。
+ *
+ * 种子只填缺不覆盖：用户手填过的显示名 / 窗口 / 输出上限不能被下一次拉目录改掉。
+ */
+export function applyModelSelection(
+  currentModels: readonly string[],
+  currentMeta: Record<string, ModelSpec>,
+  catalogIds: readonly string[],
+  picked: readonly string[],
+  seeds: Record<string, Partial<ModelSpec>> = {},
+): { models: string[]; modelMeta: Record<string, ModelSpec> } {
+  const catalog = new Set(catalogIds);
+  const pickedSet = new Set(picked);
+  const models = currentModels.filter((id) => !catalog.has(id) || pickedSet.has(id));
+  const kept = new Set(models);
+  for (const id of catalogIds) {
+    if (!pickedSet.has(id) || kept.has(id)) continue;
+    kept.add(id);
+    models.push(id);
+  }
+  const modelMeta: Record<string, ModelSpec> = {};
+  for (const id of models) {
+    const seed = seeds[id];
+    const base = currentMeta[id] ?? { reasoning_efforts: [], supports_image: seed?.supports_image ?? true };
+    modelMeta[id] = {
+      ...base,
+      name: base.name || seed?.name,
+      context_window: base.context_window ?? seed?.context_window,
+      max_output_tokens: base.max_output_tokens ?? seed?.max_output_tokens,
+    };
+  }
+  return { models, modelMeta };
+}
+
 /** 所有已添加模型（跨提供商），供对话页选择。 */
 export interface ModelOption {
   provider: string;

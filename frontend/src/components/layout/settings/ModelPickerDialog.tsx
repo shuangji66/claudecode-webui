@@ -1,9 +1,12 @@
-// 「获取可用模型」的选择弹窗：搜索 + 全选 + 勾选，确认时才把结果写进提供商。
+// 「获取可用模型」的选择弹窗：搜索 + 全选 + 勾选，确认时用勾选结果更新提供商的模型列表。
 //
 // 以前这一整块是嵌在提供商卡片里的内联面板（`max-h-52` 的一小条）：网关常返回
 // 几十上百个模型（实测一个中转给 9~40 个，官方目录更多），在卡片里滚那一小条
 // 既看不清、又会把下面的模型列表挤到屏幕外。抽成弹窗后选择区拿到整块高度，
 // 并且能在确认前反复改选（取消不改任何配置）。
+//
+// 语义对齐 DSH：勾选的模型即为模型列表——已添加的默认勾上，取消勾选的会从列表移除；
+// 目录本次没列出的已添加模型（手动添加的 / 网关这次没返回的）保持不动。
 
 import { useEffect, useMemo, useState } from "react";
 import { useT } from "../../../lib/i18n";
@@ -25,7 +28,7 @@ export function ModelPickerDialog({
   error,
   attempts,
   raw,
-  onAdd,
+  onUpdate,
 }: {
   open: boolean;
   onClose: () => void;
@@ -48,7 +51,7 @@ export function ModelPickerDialog({
   attempts: { path: string; status: number; note: string }[];
   raw: string;
   /** 只回传勾选的 model id；元数据由调用方按网关字段补。 */
-  onAdd: (ids: string[]) => void;
+  onUpdate: (ids: string[]) => void;
 }) {
   const t = useT();
   const [search, setSearch] = useState("");
@@ -84,6 +87,12 @@ export function ModelPickerDialog({
     });
   };
 
+  // 「更新列表」会移除目录里取消勾选的已添加模型。选区为空时只要还有能移除的就仍可确认
+  // （本项目的空列表就是「没有模型」，不像 DSH 那样表示继承整份目录）。
+  const catalogIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
+  const wouldRemove = selected.some((id) => catalogIds.has(id) && !picked.has(id));
+  const nothingToApply = picked.size === 0 && !wouldRemove;
+
   return (
     <Dialog
       open={open}
@@ -93,13 +102,15 @@ export function ModelPickerDialog({
       description={
         source === "local"
           ? t(
-            "本地预置目录：这个提供商还没填 API 地址或密钥。条目来自 DSH 的模型目录，未必都已开通——加进来后可以用模型行的 ✓ 逐条验证。填好凭据再获取，就会改为读端点自己的列表。",
-            "Local preset catalog: this provider has no API base URL or key yet. Entries come from the DSH model catalog and may not all be enabled — verify them one by one with the ✓ on each model row. Fill in the credentials and fetch again to read the endpoint's own list.",
+            "本地预置目录：这个提供商还没填 API 地址或密钥。条目来自 DSH 的模型目录，未必都已开通——更新列表后可以用模型行的 ✓ 逐条验证。填好凭据再获取，就会改为读端点自己的列表。",
+            "Local preset catalog: this provider has no API base URL or key yet. Entries come from the DSH model catalog and may not all be enabled — after updating the list, verify them one by one with the ✓ on each model row. Fill in the credentials and fetch again to read the endpoint's own list.",
           )
           : providerName
-            ? // 「已在列表里的默认勾选」要说出来，否则用户会以为那些是被网关标出来的。
-              t(`从「${providerName}」的网关目录里挑选；已经添加过的默认勾选。`, `Pick from the gateway catalog of "${providerName}"; already-added models start checked.`)
-            : t("从网关目录里挑选；已经添加过的默认勾选。", "Pick from the gateway catalog; already-added models start checked.")
+            ? t(
+              `以下是「${providerName}」的可用模型，勾选的模型即为模型列表。`,
+              `Available models of "${providerName}"; the checked ones are the model list.`,
+            )
+            : t("以下是模型提供商的可用模型，勾选的模型即为模型列表。", "Available models of the provider; the checked ones are the model list.")
       }
       size="lg"
       bodyScroll={false}
@@ -112,8 +123,8 @@ export function ModelPickerDialog({
           <Button variant="ghost" onClick={onClose}>
             {t("取消", "Cancel")}
           </Button>
-          <Button variant="primary" disabled={picked.size === 0} onClick={() => onAdd([...picked])}>
-            {t("添加所选", "Add selected")}
+          <Button variant="primary" disabled={nothingToApply} onClick={() => onUpdate([...picked])}>
+            {t("更新列表", "Update list")}
           </Button>
         </div>
       }

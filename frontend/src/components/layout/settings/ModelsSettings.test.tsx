@@ -210,7 +210,7 @@ describe("模型页凭证输入框的自动填充", () => {
       expect(screen.getByText("已选 3 个")).toBeInTheDocument();
 
       await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: "添加所选" }));
+        fireEvent.click(screen.getByRole("button", { name: "更新列表" }));
       });
       // 弹窗关闭，三条都进了提供商的模型列表
       expect(screen.queryByRole("dialog", { name: "选择模型" })).toBeNull();
@@ -242,6 +242,106 @@ describe("模型页凭证输入框的自动填充", () => {
       });
       expect(await screen.findByRole("dialog", { name: "选择模型" })).toBeInTheDocument();
       expect(screen.getByText("已选 1 个")).toBeInTheDocument();
+    });
+
+    // 勾选的模型即模型列表：取消勾选的已添加模型被移除；目录没列出的（手动添加的）
+    // 保持不动；已保留的模型保留用户填过的值，只补目录里缺的字段。
+    it("更新列表会移除取消勾选的已添加模型、保留目录未列出的模型并预填新勾选的", async () => {
+      useAppStore.setState({
+        settings: {
+          providers: [
+            {
+              id: "gw",
+              name: "网关",
+              base_url: "https://gw.example",
+              models: ["cn:hy4std", "cn:hy4flash-free", "manual-model"],
+              model_meta: {
+                "cn:hy4std": { name: "我的 Hy4", context_window: 123000, supports_image: true, reasoning_efforts: [] },
+                "manual-model": { name: "手动", supports_image: true, reasoning_efforts: [] },
+              },
+            },
+          ],
+          selected: { provider: "gw", model: "", effort: "" },
+          permission_mode: "default",
+          locale: "zh",
+          font_size: 15,
+        } as never,
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => (String(input).includes("/api/settings/models") ? catalog() : new Response("{}", { status: 200 }))),
+      );
+      await act(async () => {
+        render(<ModelsSettings />);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /获取可用模型/ }));
+      });
+      expect(await screen.findByRole("dialog", { name: "选择模型" })).toBeInTheDocument();
+
+      // 取消勾选一条已添加的模型，勾选一条新的。
+      await act(async () => {
+        fireEvent.click(screen.getByRole("checkbox", { name: /cn:hy4flash-free/ }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("checkbox", { name: /global:hy4std/ }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "更新列表" }));
+      });
+
+      expect(screen.queryByRole("dialog", { name: "选择模型" })).toBeNull();
+      expect(screen.queryByText("cn:hy4flash-free")).toBeNull();
+      expect(screen.getByText("cn:hy4std")).toBeInTheDocument();
+      expect(screen.getByText("manual-model")).toBeInTheDocument();
+      expect(screen.getByText("global:hy4std")).toBeInTheDocument();
+
+      // 保留的模型没被目录里的 960000 覆盖。
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /cn:hy4std/ }));
+      });
+      expect(screen.getByLabelText("上下文窗口")).toHaveValue("123K");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /cn:hy4std/ }));
+      });
+      // 新勾选的模型带上了目录给的窗口。
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /global:hy4std/ }));
+      });
+      expect(screen.getByLabelText("上下文窗口")).toHaveValue("960K");
+    });
+
+    it("取消勾选全部已添加模型后仍可确认清空列表", async () => {
+      useAppStore.setState({
+        settings: {
+          providers: [{ id: "gw", name: "网关", base_url: "https://gw.example", models: ["cn:hy4std"], model_meta: {} }],
+          selected: { provider: "gw", model: "", effort: "" },
+          permission_mode: "default",
+          locale: "zh",
+          font_size: 15,
+        } as never,
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => (String(input).includes("/api/settings/models") ? catalog() : new Response("{}", { status: 200 }))),
+      );
+      await act(async () => {
+        render(<ModelsSettings />);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /获取可用模型/ }));
+      });
+      expect(await screen.findByRole("dialog", { name: "选择模型" })).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("checkbox", { name: /cn:hy4std/ }));
+      });
+      const update = screen.getByRole("button", { name: "更新列表" });
+      expect(update).not.toBeDisabled();
+      await act(async () => {
+        fireEvent.click(update);
+      });
+      expect(screen.queryByText("cn:hy4std")).toBeNull();
+      expect(screen.getByText(/还没有模型/)).toBeInTheDocument();
     });
   });
 
@@ -297,7 +397,7 @@ describe("模型页凭证输入框的自动填充", () => {
       fireEvent.click(screen.getByRole("button", { name: "全选" }));
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "添加所选" }));
+      fireEvent.click(screen.getByRole("button", { name: "更新列表" }));
     });
     for (const id of ["mimo-v2.6-flash", "mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed"]) {
       expect(screen.getByText(id)).toBeInTheDocument();

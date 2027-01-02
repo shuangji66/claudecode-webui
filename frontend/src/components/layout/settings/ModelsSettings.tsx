@@ -5,6 +5,7 @@ import { useModelsStore } from "../../../store/useModelsStore";
 import { useT } from "../../../lib/i18n";
 import {
   EFFORT_LEVELS,
+  applyModelSelection,
   blankProvider,
   buildProviderPatches,
   formatCapacity,
@@ -437,8 +438,8 @@ function ProviderCard({
     setManual("");
   };
 
-  /** 弹窗确认：把勾选的 id 连同候选给的名称/容量一起写进提供商。 */
-  const addPicked = (ids: string[]) => {
+  /** 弹窗确认：勾选的模型即模型列表——新增勾选的、移除取消勾选的已添加模型。 */
+  const applyPicked = (ids: string[]) => {
     const seeds: Record<string, Partial<ModelSpec>> = {};
     for (const m of catalog) {
       if (!ids.includes(m.id)) continue;
@@ -455,7 +456,19 @@ function ProviderCard({
         if (seed !== undefined) seeds[id] = { ...seeds[id], ...seed };
       }
     }
-    addModels(ids, seeds);
+    const next = applyModelSelection(
+      provider.models,
+      provider.modelMeta,
+      catalog.map((m) => m.id),
+      ids,
+      seeds,
+    );
+    onChange({
+      models: next.models,
+      modelMeta: next.modelMeta,
+      // 删掉的正好是子代理模型时一并清空：留着悬空 ID 只会让 CLI 派不出子代理。
+      ...(provider.subagentModel && !next.models.includes(provider.subagentModel) ? { subagentModel: "" } : {}),
+    });
     setPicking(false);
     setLocalPick(null);
   };
@@ -712,7 +725,7 @@ function ProviderCard({
             error={catalogError}
             attempts={catalogAttempts}
             raw={catalogRaw}
-            onAdd={addPicked}
+            onUpdate={applyPicked}
           />
 
           <div className="mt-2 space-y-1.5">

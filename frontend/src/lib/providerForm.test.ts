@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allModelOptions,
+  applyModelSelection,
   blankProvider,
   buildProviderPatches,
   findOption,
@@ -242,6 +243,52 @@ describe("模型能力元数据", () => {
     };
     const s = normalizeSettings(raw)!;
     expect(s.providers[0].model_meta).toEqual({ m1: { name: undefined, reasoning_efforts: [], supports_image: false }, m2: { name: undefined, reasoning_efforts: [], supports_image: false } });
+  });
+});
+
+describe("applyModelSelection", () => {
+  const seeds = {
+    kept: { name: "目录名", context_window: 999, max_output_tokens: 512 },
+    fresh: { name: "Fresh", context_window: 4096, max_output_tokens: 2048 },
+  };
+
+  it("移除取消勾选的已添加模型，保留目录未列出的模型", () => {
+    const current = {
+      models: ["gone", "unlisted", "kept"],
+      modelMeta: {
+        gone: { name: "Gone", supports_image: true, reasoning_efforts: [] },
+        unlisted: { name: "手动", max_output_tokens: 512, supports_image: true, reasoning_efforts: [] },
+        kept: { name: "用户改的名", context_window: 111, supports_image: true, reasoning_efforts: ["high"] },
+      },
+    };
+    const out = applyModelSelection(current.models, current.modelMeta, ["gone", "stays", "kept", "fresh"], ["kept", "fresh"], seeds);
+    expect(out.models).toEqual(["unlisted", "kept", "fresh"]);
+    expect(out.modelMeta.gone).toBeUndefined();
+    // 目录未列出的已添加模型保持不动。
+    expect(out.modelMeta.unlisted).toEqual(current.modelMeta.unlisted);
+    // 已保留的模型保留用户填过的值，只补缺失字段（max_output_tokens）。
+    expect(out.modelMeta.kept).toEqual({
+      name: "用户改的名",
+      context_window: 111,
+      max_output_tokens: 512,
+      supports_image: true,
+      reasoning_efforts: ["high"],
+    });
+    // 新勾选的按目录顺序追加，元数据用种子预填。
+    expect(out.modelMeta.fresh).toEqual({
+      name: "Fresh",
+      context_window: 4096,
+      max_output_tokens: 2048,
+      supports_image: true,
+      reasoning_efforts: [],
+    });
+  });
+
+  it("没有新勾选时也能清空列表，但目录未列出的模型仍保留", () => {
+    const out = applyModelSelection(["a", "manual"], {}, ["a", "b"], []);
+    expect(out.models).toEqual(["manual"]);
+    expect(out.modelMeta).toEqual({ manual: { reasoning_efforts: [], supports_image: true } });
+    expect(applyModelSelection(["a"], {}, ["a"], []).models).toEqual([]);
   });
 });
 
