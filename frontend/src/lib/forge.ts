@@ -582,6 +582,26 @@ export function fetchViewerPRList(
   return apiFetch(`/api/forge/viewer-list?${q.toString()}`);
 }
 
+export function fetchViewerIssueList(
+  forgeKind: "github" | "gitlab",
+  filter: ViewerFilter,
+  refresh = false,
+): Promise<{ issues: IssueListItem[] }> {
+  const q = new URLSearchParams({ forge: forgeKind, filter });
+  if (refresh) q.set("refresh", "1");
+  return apiFetch(`/api/forge/viewer-issues?${q.toString()}`);
+}
+
+export function fetchViewerDiscussionList(
+  forgeKind: "github" | "gitlab",
+  filter: ViewerFilter,
+  refresh = false,
+): Promise<{ discussions: DiscussionListItem[] }> {
+  const q = new URLSearchParams({ forge: forgeKind, filter });
+  if (refresh) q.set("refresh", "1");
+  return apiFetch(`/api/forge/viewer-discussions?${q.toString()}`);
+}
+
 export function forgePRState(pr: PRRef, action: "draft" | "close" | "reopen"): Promise<{ ok: boolean }> {
   return apiFetch("/api/forge/pr/state", {
     method: "POST",

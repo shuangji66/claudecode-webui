@@ -32,6 +32,9 @@ type Service struct {
 	discListCache  map[string]discussionListCacheEntry
 	discCache      map[string]discussionDetailCacheEntry
 	discCmtCache   map[string]discussionCommentsCacheEntry
+	/* 跨仓库视角列表的议题/讨论缓存（key 与 viewerCache 同构，值类型不同） */
+	viewerIssueCache map[string]viewerIssueCacheEntry
+	viewerDiscCache  map[string]viewerDiscCacheEntry
 }
 
 type snapCacheEntry struct {
@@ -56,20 +59,32 @@ type viewerCacheEntry struct {
 	expires time.Time
 }
 
+type viewerIssueCacheEntry struct {
+	items   []IssueListItem
+	expires time.Time
+}
+
+type viewerDiscCacheEntry struct {
+	items   []DiscussionListItem
+	expires time.Time
+}
+
 func NewService(gh, glab *clitool.Manager) *Service {
 	return &Service{
 		GH: gh, Glab: glab,
-		snapCache:      make(map[string]snapCacheEntry),
-		diffCache:      make(map[string]diffCacheEntry),
-		cmtCache:       make(map[string]cmtCacheEntry),
-		authCache:      make(map[string]authStatusCacheEntry),
-		viewerCache:    make(map[string]viewerCacheEntry),
-		issueListCache: make(map[string]issueListCacheEntry),
-		issueCache:     make(map[string]issueDetailCacheEntry),
-		issueCmtCache:  make(map[string]issueCommentsCacheEntry),
-		discListCache:  make(map[string]discussionListCacheEntry),
-		discCache:      make(map[string]discussionDetailCacheEntry),
-		discCmtCache:   make(map[string]discussionCommentsCacheEntry),
+		snapCache:        make(map[string]snapCacheEntry),
+		diffCache:        make(map[string]diffCacheEntry),
+		cmtCache:         make(map[string]cmtCacheEntry),
+		authCache:        make(map[string]authStatusCacheEntry),
+		viewerCache:      make(map[string]viewerCacheEntry),
+		issueListCache:   make(map[string]issueListCacheEntry),
+		issueCache:       make(map[string]issueDetailCacheEntry),
+		issueCmtCache:    make(map[string]issueCommentsCacheEntry),
+		discListCache:    make(map[string]discussionListCacheEntry),
+		discCache:        make(map[string]discussionDetailCacheEntry),
+		discCmtCache:     make(map[string]discussionCommentsCacheEntry),
+		viewerIssueCache: make(map[string]viewerIssueCacheEntry),
+		viewerDiscCache:  make(map[string]viewerDiscCacheEntry),
 	}
 }
 

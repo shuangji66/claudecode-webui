@@ -13,11 +13,13 @@ interface Props {
   issueRef: IssueRef;
   active: boolean;
   onBack: () => void;
+  /** 桌面双栏/整页并排时隐藏返回按钮（与 PRDetailView 同一约定）。 */
+  showBack?: boolean;
   onQuoted?: () => void;
 }
 
 /** 议题详情（只读：正文 + 评论；P1 不提供评论/关闭等写操作）。 */
-export function IssueDetailView({ scope, issueRef, active, onBack, onQuoted }: Props) {
+export function IssueDetailView({ scope, issueRef, active, onBack, showBack = true, onQuoted }: Props) {
   const t = useT();
   const requestQuote = useAppStore((s) => s.requestQuote);
   const bucket = useIssuesBucket(scope);
@@ -83,14 +85,16 @@ export function IssueDetailView({ scope, issueRef, active, onBack, onQuoted }: P
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2 py-1.5">
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-md p-0.5 text-muted hover:bg-black/5 hover:text-ink"
-          aria-label={t("返回列表", "Back to list")}
-        >
-          <IconChevronLeft size={15} />
-        </button>
+        {showBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="rounded-md p-0.5 text-muted hover:bg-black/5 hover:text-ink"
+            aria-label={t("返回列表", "Back to list")}
+          >
+            <IconChevronLeft size={15} />
+          </button>
+        )}
         <span className="font-mono text-[11.5px] text-brand">Issue #{issueRef.number}</span>
         {detail && (
           <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${detail.state === "OPEN" ? "bg-ok/10 text-ok" : "bg-panel-strong text-muted"}`}>

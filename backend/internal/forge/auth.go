@@ -96,6 +96,8 @@ func (s *Service) invalidateAuthStatus(tool string) {
 	clear(s.discListCache)
 	clear(s.discCache)
 	clear(s.discCmtCache)
+	clear(s.viewerIssueCache)
+	clear(s.viewerDiscCache)
 }
 
 // AuthStatus 汇总 gh 或 glab 已登录主机列表。

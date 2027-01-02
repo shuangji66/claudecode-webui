@@ -501,6 +501,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/forge/pr/ready", s.authed(s.handleForgeReady))
 	s.mux.HandleFunc("POST /api/forge/pr/merge", s.authed(s.handleForgeMerge))
 	s.mux.HandleFunc("GET /api/forge/viewer-list", s.authed(s.handleForgeViewerList))
+	s.mux.HandleFunc("GET /api/forge/viewer-issues", s.authed(s.handleForgeViewerIssues))
+	s.mux.HandleFunc("GET /api/forge/viewer-discussions", s.authed(s.handleForgeViewerDiscussions))
 	s.mux.HandleFunc("POST /api/forge/pr/state", s.authed(s.handleForgeChangeState))
 	s.mux.HandleFunc("POST /api/forge/pr/auto-merge", s.authed(s.handleForgeAutoMerge))
 	s.mux.HandleFunc("POST /api/forge/pr/update-branch", s.authed(s.handleForgeUpdateBranch))

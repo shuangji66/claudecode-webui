@@ -132,8 +132,8 @@ type ghUserRef struct {
 	Login string `json:"login"`
 }
 
-// ghLabelNames 兼容 GitHub CLI 的 labels 形态（对象 {name} 或纯字符串）。
-func ghLabelNames(raw []json.RawMessage) []string {
+// labelNames 兼容 GitHub CLI 的 labels 形态（对象 {name} 或纯字符串）。
+func labelNames(raw []json.RawMessage) []string {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -256,7 +256,7 @@ func (s *Service) ListDiscussions(ctx context.Context, repo RepoRemote, state st
 			Ref:   DiscussionRef{Forge: "github", Host: repo.Host, Owner: repo.Owner, Repo: repo.Name, Number: it.Number, URL: url},
 			Title: it.Title, State: ghDiscussionState(it), Category: ghDiscussionCategoryName(it.Category),
 			Author: ghDiscussionAuthor(it.Author), Answered: it.Answered,
-			Labels: ghLabelNames(it.Labels), UpdatedAt: it.UpdatedAt,
+			Labels: labelNames(it.Labels), UpdatedAt: it.UpdatedAt,
 		})
 	}
 	return items, nil
@@ -282,7 +282,7 @@ func (s *Service) Discussion(ctx context.Context, ref DiscussionRef) (*Discussio
 	detail := &DiscussionDetail{
 		Ref: ref, Title: raw.Title, Body: raw.Body, State: ghDiscussionState(raw),
 		Category: ghDiscussionCategoryName(raw.Category), Author: ghDiscussionAuthor(raw.Author),
-		Labels: ghLabelNames(raw.Labels), Answered: raw.Answered,
+		Labels: labelNames(raw.Labels), Answered: raw.Answered,
 		AnswerChosenAt: raw.AnswerChosenAt, AnswerChosenBy: ghDiscussionAuthor(raw.AnswerChosenBy),
 		CreatedAt: raw.CreatedAt, UpdatedAt: raw.UpdatedAt, ClosedAt: raw.ClosedAt,
 		FetchedAt: time.Now(),

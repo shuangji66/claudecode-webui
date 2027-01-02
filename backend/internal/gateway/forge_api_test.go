@@ -109,6 +109,8 @@ func TestForgeRoutesRejectUnauthenticatedTCPTraffic(t *testing.T) {
 		{http.MethodPost, "/api/forge/pr/ready"},
 		{http.MethodPost, "/api/forge/pr/merge"},
 		{http.MethodGet, "/api/forge/viewer-list"},
+		{http.MethodGet, "/api/forge/viewer-issues"},
+		{http.MethodGet, "/api/forge/viewer-discussions"},
 		{http.MethodPost, "/api/forge/pr/state"},
 		{http.MethodPost, "/api/forge/pr/auto-merge"},
 		{http.MethodPost, "/api/forge/pr/update-branch"},

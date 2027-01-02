@@ -668,9 +668,12 @@ export function PRDetailView({ prRef, initial = null, initialTab = "overview", o
               className="w-full"
               icon={<IconChat size={12} />}
               onClick={() =>
-                requestQuote(
-                  `${noun} #${detail.ref.number}: ${detail.title}\n${detail.ref.url}\n（分支：${detail.head_branch} → ${detail.base_branch}，最新提交 ${detail.head_sha.slice(0, 8)}）`,
-                )
+                {
+                  requestQuote(
+                    `${noun} #${detail.ref.number}: ${detail.title}\n${detail.ref.url}\n（分支：${detail.head_branch} → ${detail.base_branch}，最新提交 ${detail.head_sha.slice(0, 8)}）`,
+                  );
+                  onQuoted?.();
+                }
               }
             >
               {t("引用到对话，让模型继续处理", "Quote to chat for the model")}
